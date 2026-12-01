@@ -39,6 +39,18 @@ Branch `fork/floating-fixes`.
   that stay in the tree while invisible. That may eventually replace both `PrevTilingSlot` and the closed-windows
   cache. Keep these changes small so they're easy to drop.
 
+Branch `fork/desk-restore`, stacked on `fork/floating-fixes`.
+
+- **Done, needs a real-world test: desk memory.** See `Sources/AppBundle/desk/`.
+  - `DeskState.swift` holds the pure model and the restore planner. They're unit-tested, because the test
+    infrastructure can't simulate multiple monitors (upstream #1490).
+  - `deskMemory.swift` covers recording after each layout, restoring once displays settle (1.5 s), saving to
+    `~/.local/state/aerospace/desk-memory.json`, and bringing off-screen floating windows back.
+  - Displays are identified by UUID (`MonitorInfo.displayId`).
+- **Known limit: tiling layouts aren't saved to disk.** Within a session they're preserved anyway, because a
+  workspace keeps its tree when it moves between monitors. After restarting AeroSpace, the tiling trees are
+  rebuilt as usual. Only workspace placement and floating windows are restored.
+
 ## 1. Floating window fixes
 
 - **Popups from tiled apps float.** A rule that tiles an app (Outlook, Slack, ...) applies only to its main
