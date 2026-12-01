@@ -51,6 +51,60 @@ Branch `fork/desk-restore`, stacked on `fork/floating-fixes`.
   workspace keeps its tree when it moves between monitors. After restarting AeroSpace, the tiling trees are
   rebuilt as usual. Only workspace placement and floating windows are restored.
 
+Branch `fork/sticky`, stacked on `fork/desk-restore`.
+
+- **Done, needs a real-world test: the `sticky on|off|toggle` command.** Sticky windows follow the visible
+  workspace of their monitor (`moveStickyWindowsToVisibleWorkspaces` in `refreshModel_nonCancellable`) without
+  becoming any workspace's most recent window. `layout tiling` clears sticky.
+
+Branch `fork/scratchpad`, stacked on `fork/sticky`.
+
+- **Done, needs a real-world test: the `scratchpad <name>` command and `[scratchpad.<name>]` config.**
+  - Hiding uses macOS-native app hide, so cmd-H and Tinycast's second press both dismiss the scratchpad.
+  - `onNativeFocusChangedForScratchpads` (called from `updateFocusCache`) summons the window to the focused
+    workspace when the app is activated in any way, and hides the app on click-away.
+  - New scratchpad windows skip `on-window-detected`.
+
+Branch `fork/border`, stacked on `fork/scratchpad`.
+
+- **Done, needs a real-world test: `[focused-border]`.** It's an overlay `NSWindow` ordered above the focused
+  window (`FocusedWindowBorder.swift`), updated at the end of every refresh session.
+- **Risk to check live:** `NSWindow.order(.above, relativeTo:)` with another app's window number. If macOS
+  ignores it, the border would show above everything at the normal window level.
+
+## Live test checklist
+
+1. Run the debug build in place of the installed AeroSpace. Quit the installed one, run `./run-debug.sh`, and
+   grant Accessibility to Terminal.
+2. Hide and unhide a tiled app (Caps+key twice). It should return to the same spot.
+3. Undock and redock. Workspace 5 should return to the secondary monitor, and floating windows to their positions.
+4. Run `sticky` on a Zoom or Teams window, then switch workspaces.
+5. Run `scratchpad aside`: Caps+S, click away, Caps+S again, cmd-tab.
+6. Check that the border follows focus, is hidden while dragging, and sits under windows in front.
+7. Time window detection per app (upstream #1615).
+
+## Config to add once running the fork
+
+```toml
+[scratchpad.aside]
+app-id = 'at.studio.AsideBrowser'
+
+[focused-border]
+width = 4
+color = '#88C0D0'
+floating-color = '#EBCB8B'
+
+[[on-window-detected]] # before the catch-all floating rule
+if.app-id = 'us.zoom.xos'
+if.window-title-regex-substring = 'meeting'
+run = 'sticky on'
+
+[mode.main.binding]
+alt-shift-s = 'sticky'
+```
+
+Remove the Aside `on-window-detected` rule. Scratchpad apps ignore it anyway.
+
 ## 1. Floating window fixes
 
 - **Popups from tiled apps float.** A rule that tiles an app (Outlook, Slack, ...) applies only to its main
