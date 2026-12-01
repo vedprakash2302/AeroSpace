@@ -147,7 +147,8 @@ private var deskMemoryFileUrl: URL {
         let monitor = workspace.workspaceMonitorInfo
         for window in workspace.floatingWindows {
             guard let window = window as? MacWindow, let key = window.deskWindowKey, let savedWindow = saved[key],
-                  savedWindow.workspace == workspace.name, savedWindow.monitor == monitor.displayId else { continue }
+                  savedWindow.workspace == workspace.name || window.isSticky,
+                  savedWindow.monitor == monitor.displayId else { continue }
             window.restoreFloatingFrame(savedWindow.rect.toAbsolute(in: monitor.visibleRect), monitorRect: monitor.rect)
             restored.insert(key)
         }

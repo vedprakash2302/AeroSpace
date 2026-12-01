@@ -5,6 +5,8 @@ open class Window: TreeNode, Hashable {
     let windowId: OpaqueWindowId
     let app: any AbstractApp
     var lastFloatingSize: CGSize?
+    /// Sticky windows are always floating and shown on every workspace of their monitor. See: StickyCommand
+    var isSticky: Bool = false
     /// The last known frame of a floating window on a visible workspace. Used by desk memory
     var lastObservedFloatingRect: Rect?
     var isFullscreen: Bool = false
