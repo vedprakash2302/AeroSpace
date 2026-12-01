@@ -63,6 +63,7 @@ struct Config: Withable {
     var onModeChanged: Shell<any Command> = .empty
     /// Scratchpad name -> scratchpad
     var scratchpads: [String: Scratchpad] = [:]
+    var focusedBorder: FocusedBorderConfig = FocusedBorderConfig()
 }
 
 struct FocusFollowsMouse: Withable {

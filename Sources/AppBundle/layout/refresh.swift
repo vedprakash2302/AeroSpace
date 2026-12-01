@@ -52,6 +52,7 @@ func runHeavyCompleteRefreshSession(
                 try await layoutWorkspaces()
                 recordDeskState()
             }
+            try await updateFocusedWindowBorder()
         }
     }
     switch res {
@@ -88,6 +89,7 @@ func runLightSession<T>(
         if focusBefore != focusAfter {
             focusAfter?.nativeFocus() // syncFocusToMacOs
         }
+        try await updateFocusedWindowBorder()
         if !event.isFocusFollowsMouse { scheduleCancellableCompleteRefreshSession(event) }
         return result
     }

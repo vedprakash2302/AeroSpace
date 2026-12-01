@@ -425,6 +425,29 @@ The floating window parent container is determined as the smallest tiling contai
 
 This technique eliminates the need for an additional binding for focusing floating windows.
 
+[#sticky-windows-and-scratchpads]
+=== Sticky windows and scratchpads
+
+* xref:commands.adoc#sticky[sticky] makes a floating window visible on every workspace of its monitor (e.g. a video call window)
+* xref:commands.adoc#scratchpad[scratchpad] shows an app floating over the focused workspace on demand, and hides it once something else is focused (e.g. a chat or notes app)
+
+[#focused-border]
+=== Focused window border
+
+AeroSpace can draw a border around the focused window.
+The border is disabled unless `width` is set.
+
+[source,toml]
+----
+[focused-border]
+width = 4                     # In points. 0 disables the border
+color = '#88C0D0'             # '#RRGGBB' or '#RRGGBBAA'
+floating-color = '#EBCB8B'    # Optional. Color for floating windows. Defaults to 'color'
+radius = 10                   # Optional. Corner radius. Default: 10
+----
+
+The border is hidden while windows are dragged with the mouse, and for macOS native fullscreen windows.
+
 [#emulation-of-virtual-workspaces]
 == Emulation of virtual workspaces
 
@@ -778,6 +801,22 @@ You can specify multiple patterns as an array.
 The first matching pattern will be used
 
 xref:commands.adoc#move-workspace-to-monitor[move-workspace-to-monitor] command has no effect for workspaces that have monitor assignment
+
+[#desk-memory]
+=== Desk memory
+
+AeroSpace remembers the arrangement for every set of connected monitors (a "desk"), e.g. "laptop only", "office: laptop + 2 external monitors".
+When the same set of monitors is connected again (docking, undocking, waking up from sleep), AeroSpace restores:
+
+* Which workspaces are on which monitor
+* Which workspace is visible on each monitor
+* Positions and sizes of floating windows
+
+Monitor assignments from `workspace-to-monitor-force-assignment` take precedence over the remembered arrangement.
+The focused workspace is never hidden by the restore.
+Floating windows that end up off-screen after a monitor is disconnected are moved back to the screen.
+
+The memory is stored in `~/.local/state/aerospace/desk-memory.json`
 
 == Dialog heuristics
 
