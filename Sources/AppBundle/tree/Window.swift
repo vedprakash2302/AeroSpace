@@ -5,6 +5,8 @@ open class Window: TreeNode, Hashable {
     let windowId: OpaqueWindowId
     let app: any AbstractApp
     var lastFloatingSize: CGSize?
+    /// The last known frame of a floating window on a visible workspace. Used by desk memory
+    var lastObservedFloatingRect: Rect?
     var isFullscreen: Bool = false
     var noOuterGapsInFullscreen: Bool = false
     var layoutReason: LayoutReason = .standard

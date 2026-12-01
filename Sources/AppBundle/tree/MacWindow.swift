@@ -203,6 +203,33 @@ final class MacWindow: Window {
         prevUnhiddenProportionalPositionInsideWorkspaceRect != nil
     }
 
+    /// The frame that a floating window hidden in the corner will get once it's unhidden. See ``unhideFromCorner``
+    @MainActor
+    func floatingFrameAfterUnhide(monitorRect: Rect) -> Rect? {
+        guard let p = prevUnhiddenProportionalPositionInsideWorkspaceRect, let size = lastFloatingSize else { return nil }
+        return Rect(
+            topLeftX: monitorRect.topLeftX + monitorRect.width * p.x,
+            topLeftY: monitorRect.topLeftY + monitorRect.height * p.y,
+            width: size.width,
+            height: size.height,
+        )
+    }
+
+    /// Moves a floating window to `rect`. If the window is hidden in the corner, the frame is applied once it's unhidden
+    @MainActor
+    func restoreFloatingFrame(_ rect: Rect, monitorRect: Rect) {
+        lastFloatingSize = rect.size
+        if isHiddenInCorner {
+            prevUnhiddenProportionalPositionInsideWorkspaceRect = Point(
+                x: (rect.topLeftX - monitorRect.topLeftX) / monitorRect.width,
+                y: (rect.topLeftY - monitorRect.topLeftY) / monitorRect.height,
+            )
+        } else {
+            lastObservedFloatingRect = rect
+            setAxFrame(rect.topLeftCorner, rect.size)
+        }
+    }
+
     override func getAxSize(_ cm: CancellationMode) async throws -> CGSize? {
         try await macApp.getAxSize(windowId, cm)
     }

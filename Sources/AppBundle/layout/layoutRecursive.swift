@@ -81,6 +81,7 @@ extension Window {
     fileprivate func layoutFloatingWindow(_ context: LayoutContext, _ windowRect: Rect?) {
         let workspace = context.workspace
         let currentMonitor = windowRect?.center.monitorApproximation
+        lastObservedFloatingRect = windowRect
         if let currentMonitor, let windowRect, workspace != currentMonitor.visibleWorkspace {
             let windowTopLeftCorner = windowRect.topLeftCorner
             let xProportion = (windowTopLeftCorner.x - currentMonitor.visibleRect.topLeftX) / currentMonitor.visibleRect.width
@@ -96,10 +97,12 @@ extension Window {
             newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
 
             setAxFrame(Point(x: newX, y: newY), nil)
+            lastObservedFloatingRect = Rect(topLeftX: newX, topLeftY: newY, width: windowWidth, height: windowHeight)
         }
         if isFullscreen {
             layoutFullscreen(context)
             isFullscreen = false
+            lastObservedFloatingRect = nil
         }
     }
 

@@ -4,6 +4,7 @@ import Common
 private struct MonitorInfoImpl {
     let monitorAppKitNsScreenScreensId: Int
     let name: String
+    let displayId: String
     let rect: Rect
     let visibleRect: Rect
     let isMain: Bool
@@ -19,6 +20,8 @@ protocol MonitorInfo: AeroAny {
     /// The index in NSScreen.screens array. 1-based index
     var monitorAppKitNsScreenScreensId: Int { get }
     var name: String { get }
+    /// Stable identifier of the physical display (survives reconnects and rearrangements)
+    var displayId: String { get }
     var rect: Rect { get }
     var visibleRect: Rect { get }
     var width: CGFloat { get }
@@ -30,6 +33,7 @@ final class LazyMonitorInfo: MonitorInfo {
     private let screen: NSScreen
     let monitorAppKitNsScreenScreensId: Int
     let name: String
+    let displayId: String
     let width: CGFloat
     let height: CGFloat
     let isMain: Bool
@@ -39,6 +43,7 @@ final class LazyMonitorInfo: MonitorInfo {
     init(monitorAppKitNsScreenScreensId: Int, isMain: Bool, _ screen: NSScreen) {
         self.monitorAppKitNsScreenScreensId = monitorAppKitNsScreenScreensId
         self.name = screen.localizedName
+        self.displayId = screen.stableDisplayId
         self.width = screen.frame.width // Don't call rect because it would cause recursion during mainMonitor init
         self.height = screen.frame.height // Don't call rect because it would cause recursion during mainMonitor init
         self.screen = screen
@@ -63,10 +68,24 @@ extension NSScreen {
         MonitorInfoImpl(
             monitorAppKitNsScreenScreensId: monitorAppKitNsScreenScreensId,
             name: localizedName,
+            displayId: stableDisplayId,
             rect: rect,
             visibleRect: visibleRect,
             isMain: isMainScreen,
         )
+    }
+
+    /// Display UUID. Unlike CGDirectDisplayID and the index in NSScreen.screens, it doesn't change when the display is
+    /// reconnected
+    fileprivate var stableDisplayId: String {
+        guard let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return "name:\(localizedName)"
+        }
+        let cgDisplayId = CGDirectDisplayID(number.uint32Value)
+        guard let uuid = unsafe CGDisplayCreateUUIDFromDisplayID(cgDisplayId)?.takeRetainedValue() else {
+            return "cg:\(cgDisplayId)"
+        }
+        return CFUUIDCreateString(nil, uuid) as String
     }
 
     fileprivate var isMainScreen: Bool {
@@ -89,6 +108,7 @@ private let testMonitorInfoRect = Rect(topLeftX: 0, topLeftY: 0, width: 1920, he
 private let testMonitorInfo = MonitorInfoImpl(
     monitorAppKitNsScreenScreensId: 1,
     name: "Test Monitor",
+    displayId: "test-monitor",
     rect: testMonitorInfoRect,
     visibleRect: testMonitorInfoRect,
     isMain: true,

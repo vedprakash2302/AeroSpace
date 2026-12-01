@@ -47,7 +47,11 @@ func runHeavyCompleteRefreshSession(
             updateTrayText()
             SecureInputPanel.shared.refresh()
             try await normalizeLayoutReason()
-            if shouldLayoutWorkspaces { try await layoutWorkspaces() }
+            try await restoreDeskIfDisplaysChanged()
+            if shouldLayoutWorkspaces {
+                try await layoutWorkspaces()
+                recordDeskState()
+            }
         }
     }
     switch res {

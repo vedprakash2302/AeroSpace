@@ -1,0 +1,181 @@
+import AppKit
+import Common
+
+/// Docking, undocking and waking up from sleep reconfigure displays in several steps.
+/// Wait for the set of displays to stay unchanged for this long before restoring a desk
+private let deskSettleDelay: Duration = .milliseconds(1500)
+private let deskMemorySaveDelay: Duration = .seconds(2)
+
+@MainActor private var _deskMemory: [String: DeskState]? = nil
+/// The desk whose memory is being recorded. nil until the first desk is restored
+@MainActor private var currentDeskKey: String? = nil
+@MainActor private var lastDisplayChange: ContinuousClock.Instant? = nil
+@MainActor private var saveDeskMemoryJob: Task<(), any Error>? = nil
+
+private var deskMemoryFileUrl: URL {
+    FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/state/aerospace/desk-memory.json")
+}
+
+@MainActor private var deskMemory: [String: DeskState] {
+    get {
+        if let _deskMemory { return _deskMemory }
+        let loaded = (try? Data(contentsOf: deskMemoryFileUrl))
+            .flatMap { try? JSONDecoder().decode([String: DeskState].self, from: $0) } ?? [:]
+        _deskMemory = loaded
+        return loaded
+    }
+    set {
+        _deskMemory = newValue
+        saveDeskMemoryJob?.cancel()
+        saveDeskMemoryJob = Task.startUnstructured { @MainActor in
+            try await Task.sleep(for: deskMemorySaveDelay)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(newValue)
+            try FileManager.default.createDirectory(at: deskMemoryFileUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: deskMemoryFileUrl, options: .atomic)
+        }
+    }
+}
+
+@MainActor func onDisplayConfigurationChanged() {
+    lastDisplayChange = .now
+    Task.startUnstructured { @MainActor in
+        try await Task.sleep(for: deskSettleDelay)
+        if isDisplayConfigurationSettled {
+            scheduleCancellableCompleteRefreshSession(.globalObserver("didChangeScreenParameters"))
+        }
+    }
+}
+
+@MainActor private var isDisplayConfigurationSettled: Bool {
+    lastDisplayChange.map { $0.duration(to: .now) >= deskSettleDelay } ?? true
+}
+
+@MainActor private func computeDeskKey(_ monitors: [MonitorInfo]) -> String {
+    deskKey(displayIds: monitors.map(\.displayId))
+}
+
+/// Restores the remembered arrangement once the set of connected displays changes (and on startup)
+@MainActor func restoreDeskIfDisplaysChanged() async throws {
+    if isUnitTest { return }
+    let monitors = globalUnsortedMonitorInfos
+    let key = computeDeskKey(monitors)
+    if key == currentDeskKey || !isDisplayConfigurationSettled { return }
+    currentDeskKey = key
+
+    let monitorsById = Dictionary(monitors.map { ($0.displayId, $0) }, uniquingKeysWith: { first, _ in first })
+    var restoredFloatingWindows: Set<String> = []
+    if let saved = deskMemory[key] {
+        let plan = planDeskRestore(
+            saved: saved,
+            current: DeskState(monitors: currentDeskMonitorStates(monitors)),
+            focusedWorkspace: globalFocus.workspace.name,
+            isValidAssignment: { workspace, monitor in
+                guard let forced = Workspace.get(byName: workspace).forceAssignedMonitorInfo else { return true }
+                return forced.displayId == monitor
+            },
+        )
+        for binding in plan.bindings {
+            _ = monitorsById[binding.monitor]?.bindWorkspace(Workspace.get(byName: binding.workspace))
+        }
+        for (monitor, workspace) in plan.visibleWorkspaces {
+            _ = monitorsById[monitor]?.setVisibleWorkspace(Workspace.get(byName: workspace))
+        }
+        restoredFloatingWindows = restoreFloatingWindows(saved.floatingWindows)
+    }
+    try await bringOffscreenFloatingWindowsBack(except: restoredFloatingWindows)
+}
+
+/// Records the arrangement of the current desk. Must be called after the layout, so that floating window frames are fresh
+@MainActor func recordDeskState() {
+    if isUnitTest { return }
+    guard let currentDeskKey, isDisplayConfigurationSettled else { return }
+    let monitors = globalUnsortedMonitorInfos
+    guard computeDeskKey(monitors) == currentDeskKey else { return } // Displays changed, but not yet restored
+
+    var observed: [String: DeskFloatingWindow] = [:]
+    var aliveUnobserved: Set<String> = []
+    for workspace in Workspace.all {
+        let monitor = workspace.workspaceMonitorInfo
+        for window in workspace.floatingWindows {
+            guard let window = window as? MacWindow, let key = window.deskWindowKey else { continue }
+            let rect = window.isHiddenInCorner
+                ? window.floatingFrameAfterUnhide(monitorRect: monitor.rect)
+                : window.lastObservedFloatingRect
+            if let rect {
+                observed[key] = DeskFloatingWindow(
+                    monitor: monitor.displayId,
+                    workspace: workspace.name,
+                    rect: RelativeRect(rect, in: monitor.visibleRect),
+                )
+            } else {
+                aliveUnobserved.insert(key)
+            }
+        }
+    }
+    let previous = deskMemory[currentDeskKey]
+    let state = DeskState(
+        monitors: currentDeskMonitorStates(monitors),
+        floatingWindows: mergeDeskFloatingWindows(
+            observed: observed,
+            previous: previous?.floatingWindows ?? [:],
+            aliveUnobservedKeys: aliveUnobserved,
+        ),
+    )
+    if previous != state {
+        deskMemory[currentDeskKey] = state
+    }
+}
+
+@MainActor private func currentDeskMonitorStates(_ monitors: [MonitorInfo]) -> [String: DeskMonitorState] {
+    var result: [String: DeskMonitorState] = [:]
+    for info in monitors {
+        let monitor = info.toMonitorOrRearrangeMonitors()
+        result[info.displayId] = DeskMonitorState(
+            workspaces: monitor.getWorkspacesContainerOrCreate().children.filterIsInstance(of: Workspace.self).map(\.name),
+            visibleWorkspace: info.visibleWorkspace.name,
+        )
+    }
+    return result
+}
+
+/// Returns keys of the restored windows
+@MainActor private func restoreFloatingWindows(_ saved: [String: DeskFloatingWindow]) -> Set<String> {
+    var restored: Set<String> = []
+    for workspace in Workspace.all {
+        let monitor = workspace.workspaceMonitorInfo
+        for window in workspace.floatingWindows {
+            guard let window = window as? MacWindow, let key = window.deskWindowKey, let savedWindow = saved[key],
+                  savedWindow.workspace == workspace.name, savedWindow.monitor == monitor.displayId else { continue }
+            window.restoreFloatingFrame(savedWindow.rect.toAbsolute(in: monitor.visibleRect), monitorRect: monitor.rect)
+            restored.insert(key)
+        }
+    }
+    return restored
+}
+
+/// After a display is disconnected, floating windows may end up off-screen or larger than the remaining screen
+@MainActor private func bringOffscreenFloatingWindowsBack(except skip: Set<String>) async throws {
+    let windows = Workspace.all.filter { $0.isVisible }
+        .flatMap(\.floatingWindows)
+        .filterIsInstance(of: MacWindow.self)
+        .filter { !$0.isHiddenInCorner && !skip.contains($0.deskWindowKey ?? "") }
+    let cm = CancellationMode.cancellable
+    let rects = try await windows.mapConcurrentlyOnMain(cm) { try await $0.getAxRect(cm) }
+    for (window, rect) in zip(windows, rects) {
+        guard let rect, let workspace = window.nodeWorkspace else { continue }
+        if let clamped = clampedIntoContainerIfOffscreen(rect, workspace.workspaceMonitorInfo.visibleRect) {
+            window.setAxFrame(clamped.topLeftCorner, clamped.size)
+            window.lastObservedFloatingRect = clamped
+        }
+    }
+}
+
+extension MacWindow {
+    @MainActor var deskWindowKey: String? {
+        macApp.nativeWindowId(of: windowId).map {
+            AppBundle.deskWindowKey(appBundleId: macApp.rawAppBundleId, pid: macApp.pid, nativeWindowId: $0)
+        }
+    }
+}
