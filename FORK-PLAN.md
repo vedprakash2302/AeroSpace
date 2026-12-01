@@ -53,7 +53,7 @@ Branch `fork/desk-restore`, stacked on `fork/floating-fixes`.
 
 Branch `fork/sticky`, stacked on `fork/desk-restore`.
 
-- **Done, needs a real-world test: the `sticky on|off|toggle` command.** Sticky windows follow the visible
+- **Done, needs a real-world test: the `sticky [on|off]` command. With no argument it toggles.** Sticky windows follow the visible
   workspace of their monitor (`moveStickyWindowsToVisibleWorkspaces` in `refreshModel_nonCancellable`) without
   becoming any workspace's most recent window. `layout tiling` clears sticky.
 
@@ -74,14 +74,30 @@ Branch `fork/border`, stacked on `fork/scratchpad`.
 
 ## Live test checklist
 
-1. Run the debug build in place of the installed AeroSpace. Quit the installed one, run `./run-debug.sh`, and
-   grant Accessibility to Terminal.
-2. Hide and unhide a tiled app (Caps+key twice). It should return to the same spot.
-3. Undock and redock. Workspace 5 should return to the secondary monitor, and floating windows to their positions.
-4. Run `sticky` on a Zoom or Teams window, then switch workspaces.
-5. Run `scratchpad aside`: Caps+S, click away, Caps+S again, cmd-tab.
-6. Check that the border follows focus, is hidden while dragging, and sits under windows in front.
-7. Time window detection per app (upstream #1615).
+How to run the fork (the installed AeroSpace switches itself off while the fork runs, and back on when it quits):
+
+```sh
+# Build, then wrap the binary in an app bundle so that Accessibility is granted to "AeroSpace Fork"
+./build-debug.sh   # then copy .debug/AeroSpaceApp into .debug/AeroSpace-Fork.app, see the 2026-12-01 session
+open -n .debug/AeroSpace-Fork.app --args --config-path ~/.config/aerospace/aerospace-fork.toml
+.debug/aerospace <command>   # the fork's CLI. The brew 'aerospace' talks to the installed one
+```
+
+Results of the 2026-12-01 run, laptop screen only:
+
+1. **Pass:** hide and unhide a tiled app. Outlook came back to its own side, left or right. Known
+   difference: the split ratio resets to the default.
+2. **Not tested yet (needs the user):** undock and redock.
+3. **Pass:** `sticky` on the Teams window. It followed workspaces 1, 2 and 3 at the same position.
+   `sticky off` leaves it on the current workspace.
+4. **Pass:** scratchpad. Summoned centered at 70% x 80%, dismissed by a second press, by click-away
+   and by cmd-H. Activating Aside from workspace 3 brought it to workspace 3 without switching workspaces.
+5. **Pass:** border, blue for tiled and yellow for floating. It's ordered directly above the focused
+   window, not above all windows. **Not tested yet:** hidden while dragging.
+6. **Pass, no problem found:** window detection takes 0.7 to 1.2 s from launch, including app startup
+   (Edge, TextEdit, Calculator, Ghostty).
+7. **Not tested yet (needs the user):** Tinycast hotkeys, a mouse click-away, and the Zoom sticky rule
+   in a real meeting.
 
 ## Config to add once running the fork
 
