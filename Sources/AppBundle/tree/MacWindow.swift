@@ -91,6 +91,7 @@ final class MacWindow: Window {
             return
         }
         if !skipClosedWindowsCache { cacheClosedWindowIfNeeded() }
+        markWindowAsReallyClosedIfScreenIsUnlocked(windowId)
         let parent = unbindFromParent().parent
         let deadWindowWorkspace = parent.nodeWorkspace
         let focus = globalFocus

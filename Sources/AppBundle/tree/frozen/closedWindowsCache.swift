@@ -9,6 +9,23 @@ import Common
 /// so that once the screen is unlocked, AeroSpace could restore windows to where they were
 @MainActor private var closedWindowsCache = FrozenWorld(monitors: [], windowIds: [])
 
+/// Windows that were really closed (the screen wasn't locked when they disappeared). macOS may reuse the native window
+/// id of a closed window for a new window of the same app (https://github.com/nikitabobko/AeroSpace/issues/2234).
+/// Such new windows must be treated as new (on-window-detected callbacks must run), not restored from the cache
+@MainActor private var reallyClosedWindowIds: Set<OpaqueWindowId> = []
+
+@MainActor func markWindowAsReallyClosedIfScreenIsUnlocked(_ windowId: OpaqueWindowId) {
+    if !isScreenLocked() {
+        reallyClosedWindowIds.insert(windowId)
+    }
+}
+
+@MainActor private func isScreenLocked() -> Bool {
+    if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == lockScreenAppBundleId { return true }
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    return session?["CGSSessionScreenIsLocked"] as? Bool == true
+}
+
 struct FrozenMonitor: Sendable {
     let visibleWorkspace: String
     let topLeftCorner: Point
@@ -50,6 +67,9 @@ struct FrozenWorkspace: Sendable {
 }
 
 @MainActor func restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: Window) async throws -> Bool {
+    if reallyClosedWindowIds.remove(newlyDetectedWindow.windowId) != nil {
+        return false
+    }
     if !closedWindowsCache.windowIds.contains(newlyDetectedWindow.windowId) {
         return false
     }
