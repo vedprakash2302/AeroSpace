@@ -26,8 +26,10 @@ extension HotKey {
 }
 
 @MainActor var activeMode: String? = mainModeId
+/// While the Settings window records a shortcut, hotkeys stay off, even if the config is reloaded meanwhile
+@MainActor var hotkeySuspensions = 0
 @MainActor func activateMode_nonCancellable(_ targetMode: String?) async {
-    let targetBindings = targetMode.flatMap { config.modes[$0] }?.bindings ?? [:]
+    let targetBindings = hotkeySuspensions > 0 ? [:] : targetMode.flatMap { config.modes[$0] }?.bindings ?? [:]
     for binding in targetBindings.values where !hotkeys.keys.contains(binding.descriptionWithKeyCode) {
         hotkeys[binding.descriptionWithKeyCode] = HotKey(key: binding.keyCode, modifiers: binding.modifiers, keyDownHandler: {
             Task.startUnstructured {

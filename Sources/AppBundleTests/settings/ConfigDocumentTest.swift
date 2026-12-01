@@ -137,12 +137,53 @@ struct ConfigDocumentTest {
         assertEquals(doc.workspaceAssignments.map(\.workspace), ["1", "6"])
     }
 
-    @Test func testBlankValuesAreReported() {
+    @Test func testBlankCommandRowsAreReported() throws {
         var doc = doc("after-startup-command = ['layout tiles']")
         doc.setCommands(["after-startup-command"], ["layout tiles", " "])
-        assertEquals(blankValuePaths(.dict(doc.root), []), ["after-startup-command[1]"])
+        doc.setBinding(mode: "main", key: "alt-y", commands: [""])
+        var rule = WindowRuleDraft()
+        rule.commands = [""]
+        doc.rules = [rule]
+        doc.set(["exec", "env-vars", "EMPTY"], .string(""))
+        assertEquals(blankCommandPaths(doc.root), [
+            "after-startup-command[1]",
+            "mode.main.binding.alt-y",
+            "on-window-detected[0].run",
+        ])
         doc.setCommands(["after-startup-command"], [])
         assertEquals(doc.get(["after-startup-command"]), nil)
+
+        // The default config has `on-mode-changed = ''`, which is fine
+        let defaultToml = try String(contentsOf: projectRoot.appending(component: "docs/config-examples/default-config.toml"), encoding: .utf8)
+        assertEquals(blankCommandPaths(self.doc(defaultToml).root), [])
+    }
+
+    @Test func testRawTomlEditsBlockSavingUntilValid() {
+        let model = SettingsModel.shared
+        model.revert()
+        model.doc = doc("start-at-login = true\n[mode.main.binding]\nalt-h = 'focus left'")
+        model.editRawToml("start-at-login = [")
+        model.flushRawEdit()
+        #expect(!model.rawErrors.isEmpty)
+        #expect(model.isDirty)
+        #expect(!model.canSave)
+        model.editRawToml("start-at-login = false\n[mode.main.binding]\nalt-h = 'focus left'")
+        model.flushRawEdit()
+        assertEquals(model.rawErrors, [])
+        assertEquals(model.doc.bool("start-at-login"), false)
+        model.revert()
+        #expect(!model.isDirty)
+    }
+
+    @Test func testRuleSelectionIsClearedWhenTheRuleIsGone() {
+        let model = SettingsModel.shared
+        model.revert()
+        var rule = WindowRuleDraft()
+        rule.commands = ["layout floating"]
+        model.doc.rules = [rule, rule]
+        model.selectedRuleIndex = 1
+        model.revert()
+        assertEquals(model.selectedRuleIndex, nil)
     }
 
     @Test func testRuleVerdicts() {

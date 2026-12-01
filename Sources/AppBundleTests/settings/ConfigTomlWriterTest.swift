@@ -51,6 +51,16 @@ struct ConfigTomlWriterTest {
         )
     }
 
+    @Test func testRoundTripOfUnusualCharacters() {
+        let tag = String(UnicodeScalar(0xE0001)!)
+        var root = OrderedJson.JsonDict()
+        root["title-\(tag)"] = .string("a\(tag)b\u{0}c\u{7F}d'e\"f\\g\nh")
+        var errors: [ConfigParseDiagnostic] = []
+        let reread = parseToml(writeConfigToml(root), &errors)
+        assertEquals(errors, [])
+        assertEquals(reread, root)
+    }
+
     @Test func testCanonicalLayout() {
         var errors: [ConfigParseDiagnostic] = []
         let root = parseToml(

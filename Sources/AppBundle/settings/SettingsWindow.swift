@@ -50,23 +50,21 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         SettingsModel.shared.reloadIfUnchanged()
     }
 
-    func windowWillClose(_: Notification) {
-        SettingsModel.shared.setRecordingKey(false)
-    }
-
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         let model = SettingsModel.shared
+        model.flushRawEdit()
         guard model.isDirty else { return true }
         let alert = NSAlert()
         alert.messageText = "Save changes to the AeroSpace config?"
-        alert.informativeText = model.errors.isEmpty
+        alert.informativeText = model.canSave
             ? "Your changes will be lost if you don't save them."
             : "The config has errors, so it can't be saved yet. Discard the changes, or cancel and fix the errors."
-        if model.errors.isEmpty { alert.addButton(withTitle: "Save") }
+        let canSave = model.canSave
+        if canSave { alert.addButton(withTitle: "Save") }
         alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
         let response = alert.runModal()
-        let offset = model.errors.isEmpty ? 0 : 1
+        let offset = canSave ? 0 : 1
         switch response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + offset {
             case 0:
                 Task.startUnstructured {
@@ -169,7 +167,7 @@ private struct SettingsStatusBar: View {
     }
 
     @ViewBuilder private var problemsButton: some View {
-        let errors = model.errors.count
+        let errors = model.allErrors.count
         let warnings = model.warnings.count
         Button {
             showProblems.toggle()
@@ -187,7 +185,7 @@ private struct SettingsStatusBar: View {
         .popover(isPresented: $showProblems) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array((model.errors + model.warnings).enumerated()), id: \.offset) { _, problem in
+                    ForEach(Array((model.allErrors + model.warnings).enumerated()), id: \.offset) { _, problem in
                         Text(problem).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     }
                 }
@@ -251,7 +249,7 @@ extension SettingsModel {
 
 /// nil if the command is valid
 @MainActor func commandProblem(_ command: String) -> String? {
-    if command.trimmingCharacters(in: .whitespaces).isEmpty { return nil } // Reported in the status bar. See: blankValuePaths
+    if command.trimmingCharacters(in: .whitespaces).isEmpty { return nil } // Reported in the status bar. See: blankCommandPaths
     return switch parseCommand(command, allowExecAndForget: true, allowEval: false) {
         case .cmd: nil
         case .help: "Remove --help"

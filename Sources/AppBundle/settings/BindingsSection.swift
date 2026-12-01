@@ -173,7 +173,6 @@ private struct NewBindingSheet: View {
             .padding()
         }
         .frame(width: 520, height: 440)
-        .onDisappear { model.setRecordingKey(false) }
     }
 }
 
@@ -209,9 +208,10 @@ struct KeyRecorder: View {
     }
 
     private func start() {
+        if isRecording { return }
         problem = nil
         isRecording = true
-        model.setRecordingKey(true)
+        model.beginRecordingKey()
         let mapping = model.keyNotations
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let modifiers = event.modifierFlags.intersection([.option, .control, .command, .shift])
@@ -233,8 +233,10 @@ struct KeyRecorder: View {
     private func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        isRecording = false
-        model.setRecordingKey(false)
+        if isRecording {
+            isRecording = false
+            model.endRecordingKey()
+        }
     }
 }
 

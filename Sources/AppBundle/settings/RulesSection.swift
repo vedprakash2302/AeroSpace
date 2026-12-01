@@ -86,24 +86,24 @@ struct RulesSection: View {
     }
 
     private func removeRule() {
-        guard let index = model.selectedRuleIndex else { return }
         var rules = model.doc.rules
+        guard let index = model.selectedRuleIndex, rules.indices.contains(index) else { return }
         rules.remove(at: index)
         model.doc.rules = rules
         model.selectedRuleIndex = rules.isEmpty ? nil : min(index, rules.count - 1)
     }
 
     private func duplicateRule() {
-        guard let index = model.selectedRuleIndex else { return }
         var rules = model.doc.rules
+        guard let index = model.selectedRuleIndex, rules.indices.contains(index) else { return }
         rules.insert(rules[index], at: index + 1)
         model.doc.rules = rules
         model.selectedRuleIndex = index + 1
     }
 
     private func moveRule(by delta: Int) {
-        guard let index = model.selectedRuleIndex else { return }
         var rules = model.doc.rules
+        guard let index = model.selectedRuleIndex, rules.indices.contains(index) else { return }
         let target = index + delta
         guard rules.indices.contains(target) else { return }
         rules.swapAt(index, target)

@@ -4,9 +4,6 @@ import SwiftUI
 
 struct TomlSection: View {
     @ObservedObject var model: SettingsModel
-    @State private var text = ""
-    @State private var syntaxErrors: [String] = []
-    @State private var applyJob: Task<(), any Error>? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -18,18 +15,18 @@ struct TomlSection: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                Button("Tidy Up") { text = model.doc.toml }
-                    .disabled(!syntaxErrors.isEmpty)
+                Button("Tidy Up") { model.tidyUpRawToml() }
+                    .disabled(!model.rawErrors.isEmpty)
                     .help("Rewrite the text in the layout it's saved in")
                 Link("Config reference", destination: URL(string: "https://nikitabobko.github.io/AeroSpace/guide")!)
             }
             .padding(20)
-            PlainTextEditor(text: $text)
+            PlainTextEditor(text: Binding(get: { model.rawText }, set: { model.editRawToml($0) }))
                 .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.separator))
                 .padding(.horizontal, 20)
-            if !syntaxErrors.isEmpty {
+            if !model.rawErrors.isEmpty {
                 ScrollView {
-                    Text(syntaxErrors.joined(separator: "\n")).foregroundStyle(.red).font(.system(.callout, design: .monospaced))
+                    Text(model.rawErrors.joined(separator: "\n")).foregroundStyle(.red).font(.system(.callout, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }
                 .frame(maxHeight: 80)
@@ -37,16 +34,7 @@ struct TomlSection: View {
             }
             Spacer(minLength: 12)
         }
-        .onAppear {
-            text = model.loadProblem != nil ? model.diskText : model.doc.toml
-        }
-        .onChangeCompat(of: text) { newText in
-            applyJob?.cancel()
-            applyJob = Task.startUnstructured { @MainActor in
-                try await Task.sleep(for: .milliseconds(400))
-                syntaxErrors = model.applyRawToml(newText)
-            }
-        }
+        .onAppear { model.showDraftInRawToml() }
     }
 }
 

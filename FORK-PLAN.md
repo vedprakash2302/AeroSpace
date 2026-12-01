@@ -72,16 +72,31 @@ Branch `fork/border`, stacked on `fork/scratchpad`.
 - **Risk to check live:** `NSWindow.order(.above, relativeTo:)` with another app's window number. If macOS
   ignores it, the border would show above everything at the normal window level.
 
+Branch `fork/settings-ui`, stacked on `fork/border`.
+
+- **Done, tested live: the Settings window** (menu bar → Settings…, or `aerospace settings [<section>]`).
+  The TOML file stays the source of truth. Code: `Sources/AppBundle/settings/`.
+  - `ConfigTomlWriter` writes the config in a canonical layout. TOMLDecoder doesn't keep comments or key
+    order, so custom comments are dropped on save (user's choice, option A). Every save keeps a backup in
+    `~/.local/state/aerospace/config-backups`.
+  - `ConfigDocument` is the draft. Keys the UI doesn't know survive edits. Validation is the real `parseConfig`,
+    plus a check for blank values.
+  - Border and gaps preview live by changing the global `config`. Everything else applies on save.
+  - Hotkeys are paused while a key is being recorded.
+- Tested live with a GUI driver: every section renders the user's config; the border width preview, Revert,
+  Save (file, backup, reload), "Create Rule for Windows Like This…", and the key recorder all work.
+
 ## Live test checklist
 
 How to run the fork (the installed AeroSpace switches itself off while the fork runs, and back on when it quits):
 
 ```sh
-# Build, then wrap the binary in an app bundle so that Accessibility is granted to "AeroSpace Fork"
-./build-debug.sh   # then copy .debug/AeroSpaceApp into .debug/AeroSpace-Fork.app, see the 2026-12-01 session
-open -n .debug/AeroSpace-Fork.app --args --config-path ~/.config/aerospace/aerospace-fork.toml
+./script/run-fork-app.sh --config-path ~/.config/aerospace/aerospace-fork.toml
 .debug/aerospace <command>   # the fork's CLI. The brew 'aerospace' talks to the installed one
 ```
+
+The app is signed with the "AeroSpace Fork Local Signing" certificate from
+`~/Library/Keychains/aerospace-fork-signing.keychain-db`, so Accessibility stays granted across rebuilds.
 
 Results of the 2026-12-01 run, laptop screen only:
 

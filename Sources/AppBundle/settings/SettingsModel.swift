@@ -61,10 +61,12 @@ final class SettingsModel: ObservableObject {
     @Published var section: SettingsSection = .windows
     @Published private(set) var errors: [String] = []
     @Published private(set) var warnings: [String] = []
-    /// The file on disk couldn't be read or parsed. The Raw TOML section shows its text, so that it can be fixed
+    /// The file on disk couldn't be read or parsed. Until it's fixed in Raw TOML, nothing can be saved,
+    /// so that the file isn't replaced with an empty draft
     @Published private(set) var loadProblem: String? = nil
     @Published private(set) var diskText: String = ""
     @Published private(set) var statusMessage: String? = nil
+    @Published private(set) var isSaving = false
     @Published private(set) var liveWindows: [LiveWindow] = []
     @Published private(set) var desks: [RememberedDesk] = []
     @Published private(set) var monitorNames: [String] = []
@@ -75,14 +77,24 @@ final class SettingsModel: ObservableObject {
     /// While a key recorder is active, AeroSpace's own hotkeys are off, so that they can be recorded
     @Published private(set) var isRecordingKey = false
 
-    var isDirty: Bool { doc != savedDoc }
+    /// Text of the Raw TOML section. It replaces the draft once it's valid TOML. See: editRawToml
+    @Published private(set) var rawText: String = ""
+    @Published private(set) var rawErrors: [String] = []
+    private var rawEditIsPending = false
+    private var rawEditJob: Task<(), any Error>? = nil
+
+    /// Border and gaps of the config that's in effect, without the live preview of the draft
+    private var committedAppearance: (border: FocusedBorderConfig, gaps: Gaps)? = nil
+
+    var isDirty: Bool { doc != savedDoc || rawEditIsPending || !rawErrors.isEmpty }
+    var allErrors: [String] { rawErrors + errors }
+    var canSave: Bool { isDirty && allErrors.isEmpty && loadProblem == nil && !isSaving }
 
     /// Existing workspaces and the ones mentioned in the draft
     var workspaceNames: [String] {
         let mentioned = doc.workspaceAssignments.map(\.workspace) + doc.strings("persistent-workspaces")
         return Set(existingWorkspaceNames + mentioned).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
-    var canSave: Bool { isDirty && errors.isEmpty }
 
     private init() {}
 
@@ -95,58 +107,120 @@ final class SettingsModel: ObservableObject {
 
     func loadFromDisk() {
         let url = fileUrl
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        diskText = text
+        let text: String
+        if FileManager.default.fileExists(atPath: url.path) {
+            do {
+                text = try String(contentsOf: url, encoding: .utf8)
+            } catch {
+                setLoadProblem("Can't read \(url.path): \(error.localizedDescription)", diskText: "")
+                return
+            }
+        } else {
+            // No custom config yet. Start from the bundled default config, the one that's in effect
+            text = (try? String(contentsOf: defaultConfigUrl, encoding: .utf8)) ?? ""
+        }
         var parseErrors: [ConfigParseDiagnostic] = []
         let root = parseToml(text, &parseErrors)
-        if parseErrors.isEmpty || text.isEmpty {
-            loadProblem = nil
-            savedDoc = ConfigDocument(root: root)
-            doc = savedDoc
-        } else {
-            loadProblem = "The config file has a TOML syntax error. Fix it in Raw TOML:\n" +
-                parseErrors.lazy.map { $0.description(.error) }.joined(separator: "\n")
-            savedDoc = ConfigDocument()
-            doc = savedDoc
-            section = .toml
+        if !parseErrors.isEmpty {
+            setLoadProblem(
+                "The config file has a TOML syntax error. Fix it in Raw TOML, nothing can be saved until then:\n" +
+                    parseErrors.lazy.map { $0.description(.error) }.joined(separator: "\n"),
+                diskText: text,
+            )
+            return
         }
+        loadProblem = nil
+        diskText = text
+        captureCommittedAppearance()
+        savedDoc = ConfigDocument(root: root)
+        doc = savedDoc
+        resetRawText()
         validate()
+        refreshEnvironment()
+    }
+
+    private func setLoadProblem(_ problem: String, diskText: String) {
+        loadProblem = problem
+        self.diskText = diskText
+        savedDoc = ConfigDocument()
+        doc = savedDoc
+        captureCommittedAppearance()
+        resetRawText()
+        section = .toml
         refreshEnvironment()
     }
 
     /// Loads the file again unless there are unsaved changes. Picks up edits made in a text editor
     func reloadIfUnchanged() {
-        if !isDirty { loadFromDisk() } else { refreshEnvironment() }
+        if !isDirty && !isSaving { loadFromDisk() } else { refreshEnvironment() }
     }
 
     func revert() {
+        cancelRawEdit()
         doc = savedDoc
-        applyPreview(force: true)
+        resetRawText()
+        restoreCommittedAppearance()
         statusMessage = "Reverted unsaved changes"
     }
 
     private func validate() {
+        clampSelection()
         let result = parseConfig(doc.toml)
-        errors = result.errors.map { $0.description(.error) } + blankValuePaths(.dict(doc.root), []).map { "[ERROR] \($0): Empty value" }
+        errors = result.errors.map { $0.description(.error) } + blankCommandPaths(doc.root).map { "[ERROR] \($0): Empty command" }
         warnings = result.warnings.map { $0.description(.warning) }
-        if errors.isEmpty && loadProblem == nil {
+        if loadProblem != nil { return }
+        if errors.isEmpty {
             applyPreview(result.config)
         }
     }
 
-    /// Border and gaps follow the draft right away. Everything else applies on save
-    private func applyPreview(_ draft: Config? = nil, force: Bool = false) {
+    private func clampSelection() {
+        if let index = selectedRuleIndex, !doc.rules.indices.contains(index) {
+            selectedRuleIndex = nil
+        }
+    }
+
+    // MARK: - Live preview of border and gaps
+
+    /// Called after the config is loaded from disk, by Settings or by anything else
+    func onConfigReloaded() {
         if isUnitTest { return }
-        let source = draft ?? parseConfig(savedDoc.toml).config
-        if !force && config.focusedBorder == source.focusedBorder && config.gaps == source.gaps { return }
-        config.focusedBorder = source.focusedBorder
-        config.gaps = source.gaps
+        captureCommittedAppearance()
+        if isDirty && errors.isEmpty && loadProblem == nil {
+            applyPreview(parseConfig(doc.toml).config)
+        }
+    }
+
+    private func captureCommittedAppearance() {
+        committedAppearance = (config.focusedBorder, config.gaps)
+    }
+
+    private func restoreCommittedAppearance() {
+        guard let committedAppearance else { return }
+        setAppearance(committedAppearance.border, committedAppearance.gaps)
+    }
+
+    private func applyPreview(_ draft: Config) {
+        setAppearance(draft.focusedBorder, draft.gaps)
+    }
+
+    private func setAppearance(_ border: FocusedBorderConfig, _ gaps: Gaps) {
+        if isUnitTest || (config.focusedBorder == border && config.gaps == gaps) { return }
+        config.focusedBorder = border
+        config.gaps = gaps
         scheduleCancellableCompleteRefreshSession(.menuBarButton)
     }
 
+    // MARK: - Saving
+
     func save() async {
+        flushRawEdit()
         guard canSave else { return }
-        let text = doc.toml
+        isSaving = true
+        defer { isSaving = false }
+        // Edits made while saving stay unsaved
+        let snapshot = doc
+        let text = snapshot.toml
         do {
             let target = fileUrl.resolvingSymlinksInPath()
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -158,14 +232,13 @@ final class SettingsModel: ObservableObject {
             statusMessage = "Couldn't save: \(error.localizedDescription)"
             return
         }
+        diskText = text
+        savedDoc = snapshot
         let result: ReloadConfigResult? = if let token: RunSessionGuard = .isServerEnabled {
             try? await runLightSession(.menuBarButton, token) { await reloadConfig_nonCancellable() }
         } else {
             await reloadConfig_nonCancellable()
         }
-        loadProblem = nil
-        diskText = text
-        savedDoc = doc
         statusMessage = result?.isOk == false ? "Saved, but AeroSpace reported problems" : "Saved and applied"
     }
 
@@ -178,8 +251,15 @@ final class SettingsModel: ObservableObject {
     private func backUp(_ text: String) throws {
         try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
         let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss"
-        try text.write(to: backupDir.appending(path: "aerospace-\(formatter.string(from: Date())).toml"), atomically: true, encoding: .utf8)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss.SSS"
+        let stamp = formatter.string(from: Date())
+        var url = backupDir.appending(path: "aerospace-\(stamp).toml")
+        var counter = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = backupDir.appending(path: "aerospace-\(stamp)-\(counter).toml")
+            counter += 1
+        }
+        try text.write(to: url, atomically: true, encoding: .utf8)
         for old in backups.dropFirst(50) { try? FileManager.default.removeItem(at: old) }
     }
 
@@ -195,7 +275,10 @@ final class SettingsModel: ObservableObject {
         var parseErrors: [ConfigParseDiagnostic] = []
         let root = parseToml(text, &parseErrors)
         if parseErrors.isEmpty {
+            cancelRawEdit()
             doc = ConfigDocument(root: root)
+            resetRawText()
+            if loadProblem != nil { loadProblem = nil }
             statusMessage = "Loaded \(url.lastPathComponent). Save to use it"
         }
     }
@@ -206,14 +289,49 @@ final class SettingsModel: ObservableObject {
 
     // MARK: - Raw TOML
 
-    /// Returns the TOML syntax errors, if any. Valid text replaces the draft
-    func applyRawToml(_ text: String) -> [String] {
+    func editRawToml(_ text: String) {
+        if text == rawText { return }
+        rawText = text
+        rawEditIsPending = true
+        rawEditJob?.cancel()
+        rawEditJob = Task.startUnstructured { @MainActor in
+            try await Task.sleep(for: .milliseconds(400))
+            self.flushRawEdit()
+        }
+    }
+
+    /// Applies a pending Raw TOML edit right away, e.g. before saving or closing the window
+    func flushRawEdit() {
+        guard rawEditIsPending else { return }
+        rawEditJob?.cancel()
+        rawEditIsPending = false
         var parseErrors: [ConfigParseDiagnostic] = []
-        let root = parseToml(text, &parseErrors)
-        if !parseErrors.isEmpty { return parseErrors.map { $0.description(.error) } }
-        doc = ConfigDocument(root: root)
-        if loadProblem != nil { loadProblem = nil }
-        return []
+        let root = parseToml(rawText, &parseErrors)
+        rawErrors = parseErrors.map { $0.description(.error) }
+        if rawErrors.isEmpty {
+            if loadProblem != nil { loadProblem = nil }
+            doc = ConfigDocument(root: root)
+        }
+    }
+
+    /// Shows the draft in Raw TOML, unless the text there has unapplied edits
+    func showDraftInRawToml() {
+        if !rawEditIsPending && rawErrors.isEmpty { resetRawText() }
+    }
+
+    func tidyUpRawToml() {
+        flushRawEdit()
+        if rawErrors.isEmpty { rawText = doc.toml }
+    }
+
+    private func cancelRawEdit() {
+        rawEditJob?.cancel()
+        rawEditIsPending = false
+        rawErrors = []
+    }
+
+    private func resetRawText() {
+        rawText = loadProblem != nil ? diskText : doc.toml
     }
 
     // MARK: - Live state
@@ -283,12 +401,17 @@ final class SettingsModel: ObservableObject {
 
     // MARK: - Key recording
 
-    func setRecordingKey(_ recording: Bool) {
-        if recording == isRecordingKey { return }
-        isRecordingKey = recording
-        if recording {
-            resetHotKeys()
-        } else {
+    /// Every recorder that begins must end. Hotkeys come back when the last one ends
+    func beginRecordingKey() {
+        hotkeySuspensions += 1
+        isRecordingKey = true
+        resetHotKeys()
+    }
+
+    func endRecordingKey() {
+        hotkeySuspensions = max(hotkeySuspensions - 1, 0)
+        isRecordingKey = hotkeySuspensions > 0
+        if !isRecordingKey {
             Task.startUnstructured { await activateMode_nonCancellable(activeMode) }
         }
     }
@@ -299,14 +422,30 @@ final class SettingsModel: ObservableObject {
     }
 }
 
-/// Blank strings are always a mistake in the config, e.g. a command row that wasn't filled in
-func blankValuePaths(_ json: OrderedJson, _ path: [String]) -> [String] {
-    switch json {
-        case .string(let string): string.trimmingCharacters(in: .whitespaces).isEmpty ? [path.joined(separator: ".")] : []
-        case .array(let array): array.enumerated().flatMap { blankValuePaths($1, path.dropLast() + ["\(path.last ?? "")[\($0)]"]) }
-        case .dict(let dict): dict.flatMap { blankValuePaths($1, path + [$0]) }
-        case .int, .bool, .null: []
+/// Command rows that weren't filled in. The config parser accepts them as "do nothing", which is rarely what's meant.
+/// A single empty command is allowed outside of key bindings and rules, e.g. `on-mode-changed = ''`
+func blankCommandPaths(_ root: OrderedJson.JsonDict) -> [String] {
+    func isBlank(_ json: OrderedJson) -> Bool { json.asStringOrNil?.trimmingCharacters(in: .whitespaces).isEmpty == true }
+    func blankRows(_ value: OrderedJson?, _ path: String, singleMustBeFilled: Bool) -> [String] {
+        switch value {
+            case let value? where isBlank(value): singleMustBeFilled ? [path] : []
+            case .array(let array): array.indices.filter { isBlank(array[$0]) }.map { "\(path)[\($0)]" }
+            default: []
+        }
     }
+    var result: [String] = []
+    for key in ["after-startup-command", "on-focus-changed", "on-focused-monitor-changed", "on-mode-changed"] {
+        result += blankRows(root[key], key, singleMustBeFilled: false)
+    }
+    for (mode, raw) in root["mode"]?.asDictOrNil ?? [:] {
+        for (key, value) in raw.asDictOrNil?["binding"]?.asDictOrNil ?? [:] {
+            result += blankRows(value, "mode.\(mode).binding.\(key)", singleMustBeFilled: true)
+        }
+    }
+    for (index, rule) in (root["on-window-detected"]?.asArrayOrNil ?? []).enumerated() {
+        result += blankRows(rule.asDictOrNil?["run"], "on-window-detected[\(index)].run", singleMustBeFilled: true)
+    }
+    return result.sorted()
 }
 
 /// What's known about a window when deciding which rules match

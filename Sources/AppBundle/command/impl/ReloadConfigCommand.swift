@@ -58,6 +58,7 @@ struct ReloadConfigResult {
         syncFocusFollowsMouse(config)
         syncConfigFileWatcher()
         syncScratchpadsAfterConfigReload()
+        SettingsModel.shared.onConfigReloaded()
     }
 
     if warningsAsErrors {

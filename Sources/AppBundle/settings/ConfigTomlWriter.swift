@@ -219,7 +219,7 @@ private func basicString(_ string: String) -> String {
             case "\r": result += "\\r"
             default:
                 if CharacterSet.controlCharacters.contains(scalar) {
-                    result += String(format: "\\u%04X", scalar.value)
+                    result += scalar.value > 0xFFFF ? String(format: "\\U%08X", scalar.value) : String(format: "\\u%04X", scalar.value)
                 } else {
                     result.unicodeScalars.append(scalar)
                 }
