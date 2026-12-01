@@ -57,6 +57,7 @@ struct ReloadConfigResult {
         syncStartAtLogin()
         syncFocusFollowsMouse(config)
         syncConfigFileWatcher()
+        syncScratchpadsAfterConfigReload()
     }
 
     if warningsAsErrors {

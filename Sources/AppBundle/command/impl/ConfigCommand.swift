@@ -135,7 +135,17 @@ extension Shell<any Command> {
         }
         return .map(["binding": .map(keyNotationToScript)])
     }
-    return .map(["mode": .map(mode)])
+    var result: [String: ConfigMapValue] = ["mode": .map(mode)]
+    if !config.scratchpads.isEmpty {
+        result["scratchpad"] = .map(config.scratchpads.mapValues { (scratchpad: Scratchpad) -> ConfigMapValue in
+            .map([
+                "app-id": .scalar(.string(scratchpad.appId)),
+                "width-percent": .scalar(.int(scratchpad.widthPercent)),
+                "height-percent": .scalar(.int(scratchpad.heightPercent)),
+            ])
+        })
+    }
+    return .map(result)
 }
 
 enum ConfigScalarValue: Encodable {

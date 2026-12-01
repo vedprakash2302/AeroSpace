@@ -1,0 +1,110 @@
+import AppKit
+import Common
+
+struct ScratchpadCommand: Command {
+    let args: ScratchpadCmdArgs
+    /*conforms*/ let shouldResetClosedWindowsCache = true
+
+    func run(_ env: CmdEnv, _ io: CmdIo) async -> BinaryExitCode {
+        let name = args.name.val
+        guard let scratchpad = config.scratchpads[name] else {
+            return .fail(io.err("Unknown scratchpad '\(name)'. Scratchpads are defined in [scratchpad.\(name)] config table"))
+        }
+        let nsApp = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == scratchpad.appId }
+        guard let nsApp, let app = try? await MacApp.getOrRegister(nsApp) else {
+            // Its window will be summoned once detected. See: runOnWindowDetected
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: scratchpad.appId) else {
+                return .fail(io.err("Can't find app with bundle id '\(scratchpad.appId)'"))
+            }
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+            return .succ
+        }
+        let focus = globalFocus
+        if focus.windowOrNil?.app.pid == app.pid && !nsApp.isHidden { // Shown and focused => dismiss
+            nsApp.hide()
+            return .succ
+        }
+        guard let window = app.scratchpadWindowCandidate else {
+            nsApp.activate() // Let the app open a window
+            return .succ
+        }
+        if nsApp.isHidden { nsApp.unhide() }
+        summonScratchpadWindow(window, scratchpad, to: focus.workspace)
+        _ = window.focusWindow()
+        window.nativeFocus()
+        return .succ
+    }
+}
+
+extension MacApp {
+    @MainActor fileprivate var scratchpadWindowCandidate: MacWindow? {
+        let windows = MacWindow.allWindows.filter { $0.macApp === self && $0.lifeStatus == .alive && !($0.parent is MacosPopupWindowsContainer) }
+        return windows.first { $0.windowId == lastFocusedNativeWindowOpaqueId } ?? windows.first
+    }
+}
+
+extension Window {
+    @MainActor var scratchpad: Scratchpad? {
+        guard let appId = app.rawAppBundleId else { return nil }
+        return config.scratchpads.values.first { $0.appId == appId }
+    }
+}
+
+/// Takes the window out of wherever it was (a workspace, or the hidden apps container) and puts it floating over `workspace`
+@MainActor func moveScratchpadWindow(_ window: Window, to workspace: Workspace) {
+    window.layoutReason = .standard
+    window.prevTilingSlot = nil
+    window.isSticky = false
+    window.bindAsFloatingWindow(to: workspace)
+}
+
+@MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace) {
+    moveScratchpadWindow(window, to: workspace)
+    let monitor = workspace.workspaceMonitorInfo
+    let frame = scratchpadFrame(scratchpad, monitorVisibleRect: monitor.visibleRect)
+    (window as? MacWindow)?.restoreFloatingFrame(frame, monitorRect: monitor.rect)
+}
+
+func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) -> Rect {
+    let width = (rect.width * CGFloat(scratchpad.widthPercent) / 100).rounded()
+    let height = (rect.height * CGFloat(scratchpad.heightPercent) / 100).rounded()
+    return Rect(
+        topLeftX: (rect.topLeftX + (rect.width - width) / 2).rounded(),
+        topLeftY: (rect.topLeftY + (rect.height - height) / 2).rounded(),
+        width: width,
+        height: height,
+    )
+}
+
+/// Takes windows of apps that just became scratchpads out of their workspaces. Apps that aren't in front are hidden
+@MainActor func syncScratchpadsAfterConfigReload() {
+    if isUnitTest || config.scratchpads.isEmpty { return }
+    for window in MacWindow.allWindows {
+        guard window.scratchpad != nil, window.lifeStatus == .alive, let workspace = window.nodeWorkspace else { continue }
+        if !window.isFloating && window.windowParentCases?.kind == .tilingContainer {
+            moveScratchpadWindow(window, to: workspace)
+        }
+        if !window.macApp.nsApp.isActive && !window.macApp.nsApp.isHidden {
+            window.macApp.nsApp.hide()
+        }
+    }
+}
+
+/// Called when macOS focus moves to `nativeFocused`, before AeroSpace adopts the focus. Implements two scratchpad rules:
+/// 1. Activating a scratchpad app in any way (app hotkey, cmd-tab, Dock) brings its window to the focused workspace,
+///    instead of switching to the workspace where the window happens to be
+/// 2. Focusing another app hides the scratchpad app ("click away")
+@MainActor func onNativeFocusChangedForScratchpads(from prevNativeFocused: Window?, to nativeFocused: Window?) {
+    if let nativeFocused, let scratchpad = nativeFocused.scratchpad {
+        let workspace = globalFocus.workspace
+        if !(nativeFocused.isFloating && nativeFocused.nodeWorkspace == workspace) {
+            summonScratchpadWindow(nativeFocused, scratchpad, to: workspace)
+        }
+    }
+    if let prevNativeFocused, prevNativeFocused.scratchpad != nil,
+       let nativeFocused, nativeFocused.app.pid != prevNativeFocused.app.pid,
+       let prevApp = prevNativeFocused.app as? MacApp, !prevApp.nsApp.isHidden
+    {
+        prevApp.nsApp.hide()
+    }
+}

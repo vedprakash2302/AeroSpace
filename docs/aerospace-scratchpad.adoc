@@ -1,0 +1,62 @@
+= aerospace-scratchpad(1)
+include::util/man-attributes.adoc[]
+:manname: aerospace-scratchpad
+// tag::purpose[]
+:manpurpose: Show or hide a scratchpad app over the focused workspace
+// end::purpose[]
+
+// =========================================================== Synopsis
+== Synopsis
+[verse]
+// tag::synopsis[]
+aerospace scratchpad [-h|--help] <name>
+
+// end::synopsis[]
+
+// =========================================================== Description
+== Description
+
+// tag::body[]
+{manpurpose}
+
+A scratchpad app lives only in the scratchpad.
+It's never tiled into a workspace and it doesn't participate in `on-window-detected` callbacks.
+It's hidden until summoned, then shown floating and centered over the focused workspace.
+It's hidden again as soon as another app is focused, or when the command is run again.
+
+* If the app isn't running, the command launches it
+* If the app is shown and focused, the command hides it
+* Otherwise, the command shows the app and focuses it
+
+Activating the app in any other way (cmd-tab, Dock, a launcher's app hotkey) summons it in the same way.
+It never switches workspaces.
+Hiding the app the macOS way (cmd-h) dismisses it.
+
+Scratchpads are defined in the config:
+
+[source,toml]
+----
+[scratchpad.notes]
+app-id = 'com.apple.Notes'
+width-percent = 70  # Optional. Percent of the monitor width. Default: 70
+height-percent = 80 # Optional. Percent of the monitor height. Default: 80
+
+[mode.main.binding]
+alt-n = 'scratchpad notes'
+----
+
+// =========================================================== Options
+include::./util/conditional-options-header.adoc[]
+
+-h, --help:: Print help
+
+// =========================================================== Arguments
+include::./util/conditional-arguments-header.adoc[]
+
+<name>::
+Name of the scratchpad, as defined in the `[scratchpad.<name>]` config table
+
+// end::body[]
+
+// =========================================================== Footer
+include::util/man-footer.adoc[]

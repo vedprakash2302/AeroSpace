@@ -284,6 +284,11 @@ func runOnWindowDetected(ifConventional window: Window) async {
     switch window.windowParentCases {
         case .tilingContainer, .floatingWindowsContainer, .macosMinimizedWindowsContainer,
              .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer:
+            if let scratchpad = window.scratchpad { // Scratchpad apps don't participate in on-window-detected callbacks
+                summonScratchpadWindow(window, scratchpad, to: globalFocus.workspace)
+                if isStartup, let app = window.app as? MacApp, !app.nsApp.isActive { app.nsApp.hide() }
+                return
+            }
             let layout = global_layoutForNextDetectedWindow
             global_layoutForNextDetectedWindow = nil
             defer {

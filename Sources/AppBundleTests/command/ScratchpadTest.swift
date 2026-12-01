@@ -1,0 +1,90 @@
+@testable import AppBundle
+import Common
+import Testing
+
+@MainActor
+@Suite(.serializedGlobally)
+struct ScratchpadTest {
+    init() { setUpWorkspacesForTests() }
+
+    @Test func testParseConfig() {
+        let result = parseConfig(
+            """
+            config-version = 2
+            [scratchpad.notes]
+            app-id = 'com.apple.Notes'
+            [scratchpad.chat]
+            app-id = 'net.whatsapp.WhatsApp'
+            width-percent = 50
+            height-percent = 60
+            """,
+        )
+        assertEquals(result.errors, [])
+        assertEquals(result.config.scratchpads, [
+            "notes": Scratchpad(appId: "com.apple.Notes", widthPercent: 70, heightPercent: 80),
+            "chat": Scratchpad(appId: "net.whatsapp.WhatsApp", widthPercent: 50, heightPercent: 60),
+        ])
+    }
+
+    @Test func testParseConfigErrors() {
+        let result = parseConfig(
+            """
+            config-version = 2
+            [scratchpad.no-app]
+            width-percent = 50
+            [scratchpad.a]
+            app-id = 'com.apple.Notes'
+            [scratchpad.b]
+            app-id = 'com.apple.Notes'
+            [scratchpad.too-big]
+            app-id = 'com.apple.Safari'
+            height-percent = 120
+            [scratchpad.typo]
+            app-id = 'com.apple.Mail'
+            widht-percent = 10
+            """,
+        )
+        assertEquals(result.strErrors.sorted(), [
+            "[ERROR] scratchpad.b.app-id: The app is already used by another scratchpad",
+            "[ERROR] scratchpad.no-app: 'app-id' is mandatory",
+            "[ERROR] scratchpad.too-big.height-percent: Must be in [10, 100] range",
+            "[ERROR] scratchpad.typo.widht-percent: Unknown key",
+        ])
+    }
+
+    @Test func testFrameIsCenteredOnTheMonitor() {
+        let laptop = Rect(topLeftX: 0, topLeftY: 25, width: 1728, height: 1092)
+        let frame = scratchpadFrame(Scratchpad(appId: "x", widthPercent: 50, heightPercent: 50), monitorVisibleRect: laptop)
+        assertEquals(frame.topLeftCorner, Point(x: 432, y: 298))
+        assertEquals(frame.size.width, 864)
+        assertEquals(frame.size.height, 546)
+    }
+
+    @Test func testScratchpadWindowLeavesTilingAndItsWorkspace() {
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let tiled = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer)
+        TestWindow.new(id: 2, parent: workspaceA.rootTilingContainer)
+        tiled.isSticky = true
+
+        moveScratchpadWindow(tiled, to: workspaceB)
+
+        assertEquals(tiled.nodeWorkspace, workspaceB)
+        #expect(tiled.isFloating)
+        #expect(!tiled.isSticky)
+        assertEquals(workspaceA.rootTilingContainer.layoutDescription, .h_tiles([.window(2)]))
+    }
+
+    @Test func testParseCommand() {
+        #expect(parseCommand("scratchpad").errorOrNil != nil)
+        #expect(parseCommand("scratchpad notes").errorOrNil == nil)
+    }
+
+    @Test func testScratchpadNamesAreAvailableForShellCompletion() async {
+        config.scratchpads = ["notes": Scratchpad(appId: "com.apple.Notes")]
+        let result = await parseCommand("config --get scratchpad --keys").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(result.stdout, ["notes"])
+        let appId = await parseCommand("config --get scratchpad.notes.app-id").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(appId.stdout, ["com.apple.Notes"])
+    }
+}

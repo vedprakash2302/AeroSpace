@@ -61,6 +61,8 @@ struct Config: Withable {
     var modes: [String: Mode] = [:]
     var onWindowDetected: [WindowDetectedCallback] = []
     var onModeChanged: Shell<any Command> = .empty
+    /// Scratchpad name -> scratchpad
+    var scratchpads: [String: Scratchpad] = [:]
 }
 
 struct FocusFollowsMouse: Withable {
