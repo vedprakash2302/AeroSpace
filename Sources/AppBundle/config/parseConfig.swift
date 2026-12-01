@@ -239,24 +239,28 @@ struct ParseConfigResult {
     var allowReloadConfig: Bool { errors.allSatisfy { !$0.preventConfigReload } }
 }
 
+/// Parses TOML syntax only. Keys of tables are sorted, the original order isn't preserved
+func parseToml(_ rawToml: String, _ errors: inout [ConfigParseDiagnostic]) -> OrderedJson.JsonDict {
+    do {
+        let dict: [String: Any] = try .init(try TOMLTable(source: rawToml))
+        let json = tomlAnyToOrderedJsonRecursive(any: dict, .emptyRoot, &errors)
+        switch json {
+            case .dict(let dict): return dict
+            default: // dead code
+                let msg = "Config parsing error: the top level type must be a TOML Table. But got: \((json ?? .null).tomlType)"
+                errors.append(.init(.emptyRoot, msg, preventConfigReload: true))
+                return [:]
+        }
+    } catch {
+        errors.append(.init(.emptyRoot, error.description, preventConfigReload: true))
+        return [:]
+    }
+}
+
 @MainActor func parseConfig(_ rawToml: String) -> ParseConfigResult {
     var errors = NonCopyable([ConfigParseDiagnostic]())
 
-    let rawTable: OrderedJson.JsonDict
-    do {
-        let dict: [String: Any] = try .init(try TOMLTable(source: rawToml))
-        let json = tomlAnyToOrderedJsonRecursive(any: dict, .emptyRoot, &errors.value)
-        switch json {
-            case .dict(let dict): rawTable = dict
-            default: // dead code
-                let msg = "Config parsing error: the top level type must be a TOML Table. But got: \((json ?? .null).tomlType)"
-                errors.value.append(.init(.emptyRoot, msg, preventConfigReload: true))
-                rawTable = [:]
-        }
-    } catch {
-        errors.value.append(.init(.emptyRoot, error.description, preventConfigReload: true))
-        rawTable = [:]
-    }
+    let rawTable: OrderedJson.JsonDict = parseToml(rawToml, &errors.value)
 
     let configVersion: ConfigVersion = rawTable[configVersionConfigRootKey]
         .flatMap { parseConfigVersion($0, .rootKey(configVersionConfigRootKey)).getOrNil(appendErrorTo: &errors.value) }

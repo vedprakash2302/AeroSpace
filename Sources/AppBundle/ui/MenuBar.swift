@@ -58,6 +58,9 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 }
             }.keyboardShortcut("E", modifiers: .command)
             getExperimentalUISettingsMenu(viewModel: viewModel)
+            Button("Settings…") {
+                SettingsWindowController.shared.show()
+            }.keyboardShortcut(",", modifiers: .command)
             openConfigButton()
             reloadConfigButton(warningsAsErrors: false)
         } else {
@@ -101,9 +104,9 @@ func openConfigButton(showShortcutGroup: Bool = false) -> some View {
             case .ambiguousConfigError:
                 fallbackConfig.open(with: editor)
         }
-    }.keyboardShortcut(",", modifiers: .command)
+    }.keyboardShortcut(",", modifiers: [.command, .shift])
     switch showShortcutGroup {
-        case true: shortcutGroup(label: Text("⌘ ,"), content: button)
+        case true: shortcutGroup(label: Text("⇧ ⌘ ,"), content: button)
         case false: button
     }
 }

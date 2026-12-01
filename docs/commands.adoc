@@ -252,6 +252,13 @@ include::aerospace-scratchpad.adoc[tags=synopsis]
 include::aerospace-scratchpad.adoc[tags=purpose]
 include::aerospace-scratchpad.adoc[tags=body]
 
+== settings
+----
+include::aerospace-settings.adoc[tags=synopsis]
+----
+include::aerospace-settings.adoc[tags=purpose]
+include::aerospace-settings.adoc[tags=body]
+
 == split
 ----
 include::aerospace-split.adoc[tags=synopsis]

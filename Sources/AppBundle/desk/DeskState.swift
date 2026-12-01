@@ -14,6 +14,8 @@ struct DeskState: Codable, Equatable, Sendable {
 struct DeskMonitorState: Codable, Equatable, Sendable {
     var workspaces: [String]
     var visibleWorkspace: String
+    /// Only for showing the desk in the Settings window
+    var name: String? = nil
 }
 
 struct DeskFloatingWindow: Codable, Equatable, Sendable {

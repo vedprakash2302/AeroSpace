@@ -81,6 +81,8 @@ aerospace -h;
 
     | scratchpad <scratchpad_name>
 
+    | settings [windows|rules|bindings|workspaces|scratchpads|appearance|general|toml]
+
     | split [--window-id <window_id>] (horizontal|vertical|opposite) [--window-id <window_id>]
 
     | sticky [--window-id <window_id>]...

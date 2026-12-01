@@ -1,0 +1,185 @@
+@testable import AppBundle
+import AppKit
+import Common
+import HotKey
+import Testing
+
+@MainActor
+@Suite(.serializedGlobally)
+struct ConfigDocumentTest {
+    init() { setUpWorkspacesForTests() }
+
+    private func doc(_ toml: String) -> ConfigDocument {
+        var errors: [ConfigParseDiagnostic] = []
+        let root = parseToml(toml, &errors)
+        assertEquals(errors, [])
+        return ConfigDocument(root: root)
+    }
+
+    @Test func testRulesRoundTripAndKeepUnknownKeys() {
+        var doc = doc(
+            """
+            [[on-window-detected]]
+            if.app-id = 'com.microsoft.teams2'
+            if.future-matcher = 'x'
+            check-further-callbacks = true
+            run = ['layout floating', 'move-node-to-workspace 3']
+            [[on-window-detected]]
+            if = 'true'
+            run = 'layout tiling'
+            """,
+        )
+        let rules = doc.rules
+        assertEquals(rules.count, 2)
+        assertEquals(rules[0].appId, "com.microsoft.teams2")
+        #expect(rules[0].checkFurtherCallbacks)
+        assertEquals(rules[0].commands, ["layout floating", "move-node-to-workspace 3"])
+        assertEquals(rules[1].commandCondition, "true")
+        assertEquals(rules[1].commands, ["layout tiling"])
+
+        let before = doc
+        doc.rules = rules
+        assertEquals(doc, before)
+
+        var edited = rules
+        edited[0].windowTitleRegexSubstring = "Meeting"
+        edited[0].commands.append("sticky on")
+        doc.rules = edited.reversed()
+        assertEquals(doc.rules[1].windowTitleRegexSubstring, "Meeting")
+        assertEquals(doc.get(["on-window-detected"])?.asArrayOrNil?[1].asDictOrNil?["if"]?.asDictOrNil?["future-matcher"], .string("x"))
+
+        doc.rules = []
+        assertEquals(doc.get(["on-window-detected"]), nil)
+    }
+
+    @Test func testBindings() {
+        var doc = doc(
+            """
+            [mode.main.binding]
+            alt-h = 'focus left'
+            alt-1 = ['workspace 1', 'mode main']
+            """,
+        )
+        assertEquals(doc.bindings(mode: "main"), [
+            KeyBindingDraft(key: "alt-1", commands: ["workspace 1", "mode main"]),
+            KeyBindingDraft(key: "alt-h", commands: ["focus left"]),
+        ])
+        doc.renameBinding(mode: "main", from: "alt-h", to: "ctrl-h")
+        doc.setBinding(mode: "main", key: "ctrl-h", commands: ["focus left", "mode main"])
+        assertEquals(doc.get(["mode", "main", "binding", "ctrl-h"]), .array([.string("focus left"), .string("mode main")]))
+        assertEquals(doc.get(["mode", "main", "binding", "alt-h"]), nil)
+
+        doc.removeBinding(mode: "main", key: "ctrl-h")
+        doc.removeBinding(mode: "main", key: "alt-1")
+        // The main mode must stay, even when it has no bindings
+        assertEquals(doc.get(["mode", "main", "binding"]), .dict([:]))
+        #expect(parseConfig(doc.toml).errors.isEmpty)
+
+        doc.addMode("resize")
+        assertEquals(doc.modeNames, ["main", "resize"])
+        doc.removeMode("resize")
+        doc.removeMode("main")
+        assertEquals(doc.modeNames, ["main"])
+    }
+
+    @Test func testGaps() {
+        var doc = doc(
+            """
+            [gaps]
+            inner.horizontal = [{ monitor."built-in" = 20 }, 36]
+            outer.top = 4
+            """,
+        )
+        assertEquals(doc.gap("inner", "horizontal"), GapDraft(defaultValue: 36, perMonitor: [.init(pattern: "built-in", value: 20)]))
+        assertEquals(doc.gap("outer", "top"), GapDraft(defaultValue: 4))
+        assertEquals(doc.gap("outer", "left"), GapDraft(defaultValue: 0))
+
+        doc.setGap("outer", "top", GapDraft(defaultValue: 0))
+        assertEquals(doc.get(["gaps", "outer"]), nil)
+        doc.setGap("inner", "horizontal", GapDraft(defaultValue: 10))
+        assertEquals(doc.get(["gaps", "inner", "horizontal"]), .int(10))
+        doc.setGap("outer", "left", GapDraft(defaultValue: 8, perMonitor: [.init(pattern: "dell", value: 30)]))
+        let config = parseConfig(doc.toml)
+        assertEquals(config.errors, [])
+        #expect(config.config.gaps.outer.left != .constant(8))
+    }
+
+    @Test func testScratchpadRenameUpdatesBindings() {
+        var doc = doc(
+            """
+            [scratchpad.aside]
+            app-id = 'at.studio.AsideBrowser'
+            [mode.main.binding]
+            alt-s = 'scratchpad aside'
+            """,
+        )
+        doc.setScratchpad("aside", Scratchpad(appId: "at.studio.AsideBrowser", widthPercent: 60, heightPercent: 80))
+        assertEquals(doc.get(["scratchpad", "aside"]), .dict(["app-id": .string("at.studio.AsideBrowser"), "width-percent": .int(60)]))
+        doc.renameScratchpad(from: "aside", to: "browser")
+        assertEquals(doc.scratchpads.map(\.name), ["browser"])
+        assertEquals(doc.bindings(mode: "main"), [KeyBindingDraft(key: "alt-s", commands: ["scratchpad browser"])])
+        assertEquals(parseConfig(doc.toml).errors, [])
+    }
+
+    @Test func testWorkspaceAssignments() {
+        var doc = doc(
+            """
+            [workspace-to-monitor-force-assignment]
+            1 = 'main'
+            5 = ['secondary', 'main']
+            6 = 2
+            """,
+        )
+        assertEquals(doc.workspaceAssignments.map(\.patterns), [["main"], ["secondary", "main"], ["2"]])
+        doc.setWorkspaceAssignment("1", ["built-in", " 1 "])
+        assertEquals(doc.get(["workspace-to-monitor-force-assignment", "1"]), .array([.string("built-in"), .int(1)]))
+        doc.setWorkspaceAssignment("5", [])
+        assertEquals(doc.workspaceAssignments.map(\.workspace), ["1", "6"])
+    }
+
+    @Test func testBlankValuesAreReported() {
+        var doc = doc("after-startup-command = ['layout tiles']")
+        doc.setCommands(["after-startup-command"], ["layout tiles", " "])
+        assertEquals(blankValuePaths(.dict(doc.root), []), ["after-startup-command[1]"])
+        doc.setCommands(["after-startup-command"], [])
+        assertEquals(doc.get(["after-startup-command"]), nil)
+    }
+
+    @Test func testRuleVerdicts() {
+        var teamsCall = WindowRuleDraft()
+        teamsCall.appId = "com.microsoft.teams2"
+        teamsCall.windowTitleRegexSubstring = "meeting"
+        teamsCall.checkFurtherCallbacks = true
+        var teams = WindowRuleDraft()
+        teams.appNameRegexSubstring = "teams"
+        var everything = WindowRuleDraft()
+        everything.checkFurtherCallbacks = true
+        var custom = WindowRuleDraft()
+        custom.commandCondition = "true"
+        let rules = [teamsCall, teams, everything, custom]
+
+        let call = WindowFacts(appId: "com.microsoft.teams2", appName: "Microsoft Teams", title: "Meeting with Brian", workspace: "3")
+        assertEquals(ruleVerdicts(rules, call), [.runs, .runs, .shadowed, .unknown])
+        let chat = WindowFacts(appId: "com.microsoft.teams2", appName: "Microsoft Teams", title: "Chat | Brian", workspace: "3")
+        assertEquals(ruleVerdicts(rules, chat), [.noMatch, .runs, .shadowed, .unknown])
+        let finder = WindowFacts(appId: "com.apple.finder", appName: "Finder", title: "Downloads", workspace: "1")
+        assertEquals(ruleVerdicts(rules, finder), [.noMatch, .noMatch, .runs, .unknown])
+    }
+
+    @Test func testKeyNotation() {
+        let mapping = KeyMapping().resolve()
+        assertEquals(keyNotation(keyCode: UInt16(Key.h.carbonKeyCode), modifiers: [.option, .shift], mapping), "alt-shift-h")
+        assertEquals(keyNotation(keyCode: UInt16(Key.one.carbonKeyCode), modifiers: [], mapping), "1")
+        assertEquals(keyNotation(keyCode: UInt16(Key.comma.carbonKeyCode), modifiers: [.command], mapping), "cmd-comma")
+        assertEquals(prettyKey("alt-shift-h"), "⌥⇧H")
+        assertEquals(prettyKey("ctrl-alt-cmd-semicolon"), "⌃⌥⌘;")
+        assertEquals(prettyKey("esc"), "⎋")
+    }
+
+    @Test func testSettingsCommandParses() {
+        #expect(parseCommand("settings").errorOrNil == nil)
+        #expect(parseCommand("settings rules").errorOrNil == nil)
+        #expect(parseCommand("settings nope").errorOrNil != nil)
+        assertEquals(Set(settingsSectionNames), Set(SettingsSection.allCases.map(\.rawValue)))
+    }
+}

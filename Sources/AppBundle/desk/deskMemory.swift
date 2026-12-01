@@ -56,6 +56,29 @@ private var deskMemoryFileUrl: URL {
     deskKey(displayIds: monitors.map(\.displayId))
 }
 
+struct RememberedDesk {
+    let key: String
+    let monitorNames: [String]
+    let floatingWindowCount: Int
+    let isCurrent: Bool
+}
+
+@MainActor func rememberedDesks() -> [RememberedDesk] {
+    deskMemory.map { key, state in
+        RememberedDesk(
+            key: key,
+            monitorNames: state.monitors.values.map { $0.name ?? "Unknown monitor" }.sorted(),
+            floatingWindowCount: state.floatingWindows.count,
+            isCurrent: key == currentDeskKey,
+        )
+    }.sorted { ($0.isCurrent ? 0 : 1, $0.monitorNames.joined()) < ($1.isCurrent ? 0 : 1, $1.monitorNames.joined()) }
+}
+
+/// The current desk starts to be recorded again on the next refresh
+@MainActor func forgetDesk(_ key: String) {
+    deskMemory[key] = nil
+}
+
 /// Restores the remembered arrangement once the set of connected displays changes (and on startup)
 @MainActor func restoreDeskIfDisplaysChanged() async throws {
     if isUnitTest { return }
@@ -135,6 +158,7 @@ private var deskMemoryFileUrl: URL {
         result[info.displayId] = DeskMonitorState(
             workspaces: monitor.getWorkspacesContainerOrCreate().children.filterIsInstance(of: Workspace.self).map(\.name),
             visibleWorkspace: info.visibleWorkspace.name,
+            name: info.name,
         )
     }
     return result

@@ -147,6 +147,9 @@ let run_callback_help_generated = """
 let scratchpad_help_generated = """
     USAGE: scratchpad [-h|--help] <name>
     """
+let settings_help_generated = """
+    USAGE: settings [-h|--help] [<section>]
+    """
 let split_help_generated = """
     USAGE: split [-h|--help] [--window-id <window-id>] (horizontal|vertical|opposite)
     """

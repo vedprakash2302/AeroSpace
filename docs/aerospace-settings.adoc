@@ -1,0 +1,46 @@
+= aerospace-settings(1)
+include::util/man-attributes.adoc[]
+:manname: aerospace-settings
+// tag::purpose[]
+:manpurpose: Open the Settings window
+// end::purpose[]
+
+// =========================================================== Synopsis
+== Synopsis
+[verse]
+// tag::synopsis[]
+aerospace settings [-h|--help] [<section>]
+
+// end::synopsis[]
+
+// =========================================================== Description
+== Description
+
+// tag::body[]
+{manpurpose}
+
+The Settings window edits the config file with a graphical interface.
+Changes are checked as you make them, and they are applied when you save.
+Every save keeps a backup of the previous config in `~/.local/state/aerospace/config-backups`.
+
+The Settings window rewrites the config file in its own layout.
+Comments, other than the section headers it writes, are not kept.
+
+The Settings window is also available in the menu bar menu.
+
+// =========================================================== Options
+include::./util/conditional-options-header.adoc[]
+
+-h, --help:: Print help
+
+// =========================================================== Arguments
+include::./util/conditional-arguments-header.adoc[]
+
+<section>::
+The section to show.
+Possible values: `windows`, `rules`, `bindings`, `workspaces`, `scratchpads`, `appearance`, `general`, `toml`
+
+// end::body[]
+
+// =========================================================== Footer
+include::util/man-footer.adoc[]

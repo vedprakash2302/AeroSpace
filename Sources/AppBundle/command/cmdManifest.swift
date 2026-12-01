@@ -76,6 +76,8 @@ extension CmdArgs {
                 command = RunCallbackCommand(args: self as! RunCallbackCmdArgs)
             case .scratchpad:
                 command = ScratchpadCommand(args: self as! ScratchpadCmdArgs)
+            case .settings:
+                command = SettingsCommand(args: self as! SettingsCmdArgs)
             case .split:
                 command = SplitCommand(args: self as! SplitCmdArgs)
             case .sticky:
