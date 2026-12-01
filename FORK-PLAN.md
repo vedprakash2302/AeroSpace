@@ -1,0 +1,148 @@
+# AeroSpace fork plan
+
+Behaviour spec for the changes in this fork. Based on upstream `main` (ahead of v0.21.3-Beta).
+
+Daily setup this is designed around: a laptop that docks and undocks several times a day across several desks
+with different monitors, five workspaces (5 forced to the secondary monitor), most apps floating by default.
+
+## Build order
+
+1. Floating window fixes (bugs hit today)
+2. Desk-aware monitor restore
+3. Sticky floating windows
+4. Per-app scratchpads
+5. Focused window border
+
+## Progress
+
+Branch `fork/floating-fixes`.
+
+- **Done: popups from tiled apps.** The cause was the user config, not AeroSpace. The rules for Cody, Outlook,
+  Slack, Mail, Calendar and WhatsApp ran `layout tiling` on every new window from those apps. That included
+  dialogs and compose windows that AeroSpace had already decided should float. Those rules now only run
+  `move-node-to-workspace`, and normal windows still tile by default. Backup:
+  `~/.config/aerospace/aerospace.toml.bak-2026-12-01`.
+- **Done, needs build and test: hidden and minimised windows return to their exact spot.** This uses
+  `PrevTilingSlot` in `Window.swift` and `enterMacOsNativeUnconventionalState` / `bindToPrevTilingSlot` in
+  `normalizeLayoutReason.swift`, with tests in `PrevTilingSlotTest.swift`.
+- **Done, needs build and test: closed windows are never "restored" into a new window.** If macOS reuses a closed
+  window's native id for a new window of the same app (upstream #2234), the new window was put into the closed
+  window's old spot and skipped `on-window-detected`. Windows closed while the screen is unlocked are now never
+  restored. See `reallyClosedWindowIds` in `closedWindowsCache.swift`.
+- **Moved to section 2: floating windows off-screen after a display change.** AeroSpace has no display-change
+  hook. Clamping on every layout pass races with unhiding windows from the corner when switching workspaces, so
+  the fix belongs with the desk-restore display-change handling.
+- **Needs a repro: stacking.** AeroSpace only raises a window when it focuses it (`MacApp.nativeFocus`). It never
+  reorders windows while re-tiling, so we need a concrete case where a floating window ends up behind.
+- **To investigate once the build works: slow window detection** (upstream #1615).
+- **Note on tombstones:** upstream is moving toward tombstones (`WindowLifeStatus.invisible`), meaning windows
+  that stay in the tree while invisible. That may eventually replace both `PrevTilingSlot` and the closed-windows
+  cache. Keep these changes small so they're easy to drop.
+
+## 1. Floating window fixes
+
+- **Popups from tiled apps float.** A rule that tiles an app (Outlook, Slack, ...) applies only to its main
+  windows. Dialogs, sheets, preferences, compose windows and huddles float.
+- **System dialogs and panels float.** Quick Look, settings dialogs, file pickers and similar never get tiled.
+- **Floating apps stay floating.** Find out why apps covered by the catch-all `layout floating` rule sometimes get
+  tiled. Suspects: windows that already exist when AeroSpace starts, window-id reuse (upstream #2234), and
+  windows re-detected after a display change.
+- **Normal macOS stacking.** AeroSpace never reorders windows itself. Re-tiling, switching workspaces or
+  reacting to display changes must not push floating windows behind tiled ones. Only the window you focus comes
+  to the front.
+- **Floating windows land on screen after display changes.** Never off-screen or on a missing display. Exact
+  positions come back through the desk restore (section 2).
+- **New windows get placed promptly** (upstream #1615). Investigate where detection stalls.
+- **Hidden and minimised tiled windows return to their exact spot.** Today, when an app is hidden (cmd-H, or a
+  second press of a launcher's per-app hotkey such as Tinycast's Caps+key) or a window is minimised, the window
+  leaves the tiling. When it comes back, `exitMacOsNativeUnconventionalState` → `relayoutWindow(forceTile:)` puts
+  it next to the most recently used window with an automatic size. Instead, remember its parent container, its
+  position within it and its size when it leaves. When it returns, put it back in the same place at the same size.
+  If that container no longer exists, fall back to today's behaviour.
+
+## 2. Desk-aware monitor restore
+
+Technical notes from reading upstream `main`:
+
+- **How monitors work today.** `Monitor` nodes are keyed by top-left corner (`pointToMonitor` in `Monitor.swift`).
+  `rearrangeMonitors()` runs lazily whenever a `MonitorInfo` isn't found. When a monitor disappears, its
+  workspaces are bound to the main monitor. Workspace trees (tiling layout and sizes) stay intact, because a
+  workspace just moves with all its windows.
+- **What's missing:**
+  - A stable identity per physical display. Plan: use `CGDisplayCreateUUIDFromDisplayID` via the NSScreen's
+    `NSScreenNumber`, so the desk key is the sorted set of display UUIDs.
+  - Any memory of which workspace was visible on which monitor.
+  - Floating window positions per desk.
+  - An explicit display-change event. Plan: use `NSApplication.didChangeScreenParametersNotification` with a
+    debounce, so that sleep and wake and docking settle first.
+- **`workspace-to-monitor-force-assignment`** is re-applied on every refresh (`Workspace.forceAssignWorkspaces`).
+  It binds workspace 5 back to the secondary monitor on redock, but doesn't make it visible.
+- **Restarts.** Native window ids are stable while an app runs, so desk memory saved to disk can match windows by
+  (bundle id, native window id). Fall back to (bundle id, title) after the app restarts.
+- **Also fix here:** floating windows left off-screen or oversized after a display change. Clamp them into the
+  visible rect once, on the display-change event, not on every layout pass.
+
+Behaviour:
+
+- **A desk is the set of connected monitors**, recognised automatically from stable monitor identifiers. No
+  config needed. The laptop screen on its own is a desk too.
+- **Each desk remembers:**
+  - which workspace is visible on each monitor
+  - the tiling layout of each workspace (container structure, orientation, layout type, sizes)
+  - the position and size of each floating window, relative to its monitor
+- **Memory is saved to disk**, so it survives restarting AeroSpace or the Mac.
+- **On undock:** workspaces from a missing monitor stay separate workspaces on the remaining screen (alt-5 still
+  goes to workspace 5). Then the laptop desk's own memory is applied.
+- **On redock:** wait for the displays to settle (including after sleep and wake), then restore that desk's
+  memory.
+- **Restore what fits:** windows that still exist go back. Windows opened since stay where they are. Closed
+  windows are skipped.
+- **Focus is not restored.** You stay on whatever you were using.
+
+## 3. Sticky floating windows
+
+- **Two ways to make a window sticky:** an app rule in the config (e.g. Zoom and Teams meeting windows), or a
+  key that pins or unpins the focused window.
+- **Sticky implies floating.**
+- **A sticky window stays on its monitor** and shows on whichever workspace is visible there.
+- **Activating a sticky window's app never switches workspace**, whether by app shortcut, cmd-tab or Dock. The
+  window is already visible, so it just gets focus.
+
+## 4. Per-app scratchpads
+
+i3-style: a scratchpad app lives only in the scratchpad. It is never tiled into a workspace.
+
+- **Each scratchpad is defined in the config with its own key**, e.g. alt-w toggles WhatsApp and alt-n toggles
+  Notes.
+- **An app in the config always belongs to its scratchpad.** Its windows are taken out of any workspace, including
+  ones already open when AeroSpace starts or the config reloads.
+- **When summoned, it floats centred** on the focused monitor at a configured size and takes focus.
+- **It hides back into the scratchpad when you focus something else**, or when you press its key again. It never
+  goes back into a workspace.
+- **If the app isn't running**, its key launches it.
+- **Activating the app any other way summons it the same way.** This covers an app shortcut (e.g. Caps+S),
+  cmd-tab or clicking its Dock icon. It never switches workspace. If it's already visible, it just gets focus.
+- **Hiding the app the macOS way also dismisses it.** This covers cmd-H and a launcher's "press again to hide",
+  e.g. Tinycast's per-app hotkey. That way an existing app shortcut works as the scratchpad toggle on its own.
+- **To use the app normally again,** remove it from the scratchpad config. It then follows the usual
+  `on-window-detected` rules.
+
+## 5. Focused window border
+
+- **Border on the focused window only.**
+- **Configurable:** width, colour, a separate colour for floating windows, and corner radius (rounded corners
+  matching macOS windows).
+
+## Defaults chosen, not yet confirmed
+
+- **Config beats memory.** `workspace-to-monitor-force-assignment` wins over desk memory when they disagree.
+- **Restore ignores minimised and native-fullscreen windows.** They are left alone.
+- **Sticky windows follow their monitor.** When a sticky window's monitor disconnects, it moves to a remaining
+  monitor and stays sticky. On redock it goes back.
+- **A scratchpad key focuses before it hides.** Pressing the key while the window is visible but not focused
+  focuses it. Pressing it again hides it.
+- **Scratchpad apps skip other rules.** They ignore `on-window-detected` rules, e.g. Aside would no longer be sent to
+  workspace 2.
+- **Scratchpads use the main window.** For apps with several windows, the scratchpad uses the main or most recent
+  one.
+- **The border hides in native fullscreen.** It also hides while you're dragging a window.
