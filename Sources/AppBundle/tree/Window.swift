@@ -8,6 +8,8 @@ open class Window: TreeNode, Hashable {
     var isFullscreen: Bool = false
     var noOuterGapsInFullscreen: Bool = false
     var layoutReason: LayoutReason = .standard
+    /// Where the window was tiled before macOS hid, minimized or fullscreened it. See ``PrevTilingSlot``
+    var prevTilingSlot: PrevTilingSlot? = nil
     var lifeStatus: WindowLifeStatus = .alive
 
     @MainActor
@@ -64,6 +66,36 @@ enum LayoutReason: Equatable {
     case standard
     /// Reason for the cur temp layout is macOS native fullscreen, minimize, or hide
     case macos(prevParentKind: WindowParentCases.Kind)
+}
+
+/// Remembers the exact tiling position of a window that temporarily leaves the tiling tree (macOS hide, minimize or
+/// native fullscreen), so that it can return to the same spot with the same size instead of being re-inserted next to
+/// the most recent window
+struct PrevTilingSlot {
+    weak var parent: TilingContainer?
+    let index: Int
+    let weight: CGFloat
+    let orientation: Orientation
+    let layout: Layout
+    /// Adjacent sibling. Used to recreate the split if `parent` got flattened after the window left
+    weak var neighbor: TreeNode?
+    let neighborWeight: CGFloat
+    let isAfterNeighbor: Bool
+
+    @MainActor init?(_ window: Window) {
+        guard let parent = window.parent as? TilingContainer,
+              let index = window.ownIndex(in: .all) else { return nil }
+        self.parent = parent
+        self.index = index
+        self.weight = window.getWeight(parent.orientation)
+        self.orientation = parent.orientation
+        self.layout = parent.layout
+        let siblings = parent.children
+        let neighbor = index > 0 ? siblings[index - 1] : siblings.getOrNil(atIndex: index + 1)
+        self.neighbor = neighbor
+        self.neighborWeight = neighbor?.getWeight(parent.orientation) ?? 1
+        self.isAfterNeighbor = index > 0
+    }
 }
 
 extension Window {
