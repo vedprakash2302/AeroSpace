@@ -1,0 +1,147 @@
+@testable import AppBundle
+import AppKit
+import Common
+import Testing
+
+@MainActor
+@Suite(.serializedGlobally)
+struct SetFrameTest {
+    @Test func movedWindowKeepsItsSize() throws {
+        // E.g. it's shown from the corner it was hidden in
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(window, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), RunLoopJob(.cancellable)))
+        assertEquals(window.log, ["read size", "position 28,46", "read size"])
+        assertEquals(window.position, Point(x: 28, y: 46))
+    }
+
+    @Test func sizeOffByLessThanAPoint() throws {
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(window, Point(x: 28, y: 46), CGSize(width: 1460.6, height: 1616.5), RunLoopJob(.cancellable)))
+        assertEquals(window.log, ["read size", "position 28,46", "read size"])
+    }
+
+    @Test func resizedWindow() throws {
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(window, Point(x: 28, y: 46), CGSize(width: 1000, height: 1617), RunLoopJob(.cancellable)))
+        // Size first, then the position, then the size again. See setFrame
+        assertEquals(window.log, ["read size", "size 1000x1617", "position 28,46", "size 1000x1617"])
+        assertEquals(window.size, CGSize(width: 1000, height: 1617))
+    }
+
+    @Test func moveChangesTheSize() throws {
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        window.sizeAfterMove = CGSize(width: 1200, height: 1000)
+        assertTrue(try setFrame(window, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), RunLoopJob(.cancellable)))
+        assertEquals(window.log, ["read size", "position 28,46", "read size", "size 1460x1617"])
+        assertEquals(window.size, CGSize(width: 1460, height: 1617))
+    }
+
+    @Test func sizeCantBeRead() throws {
+        let window = FakeAxWindow(size: nil)
+        assertTrue(try setFrame(window, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), RunLoopJob(.cancellable)))
+        assertEquals(window.log, ["read size", "size 1460x1617", "position 28,46", "size 1460x1617"])
+    }
+
+    @Test func onlyTheSize() throws {
+        let same = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(same, nil, CGSize(width: 1460, height: 1617), RunLoopJob(.cancellable)))
+        assertEquals(same.log, ["read size"])
+
+        let other = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(other, nil, CGSize(width: 1000, height: 1617), RunLoopJob(.cancellable)))
+        assertEquals(other.log, ["read size", "size 1000x1617"])
+    }
+
+    @Test func onlyThePosition() throws {
+        // E.g. it's hidden in the corner
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(window, Point(x: 3007, y: 1691), nil, RunLoopJob(.cancellable)))
+        assertEquals(window.log, ["position 3007,1691"])
+    }
+
+    @Test func refusedChanges() throws {
+        let moved = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        moved.refusesPosition = true
+        assertFalse(try setFrame(moved, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), RunLoopJob(.cancellable)))
+
+        // E.g. the app doesn't allow it to be that narrow
+        let resized = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        resized.refusesSize = true
+        assertFalse(try setFrame(resized, Point(x: 28, y: 46), CGSize(width: 1000, height: 1617), RunLoopJob(.cancellable)))
+        assertEquals(resized.size, CGSize(width: 1460, height: 1617))
+
+        let notFixed = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        notFixed.sizeAfterMove = CGSize(width: 1200, height: 1000)
+        notFixed.refusesSize = true
+        assertFalse(try setFrame(notFixed, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), RunLoopJob(.cancellable)))
+        assertEquals(notFixed.log, ["read size", "position 28,46", "read size", "size 1460x1617"])
+    }
+
+    @Test func sizeUnknownAfterTheMove() throws {
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        window.isSizeUnknownAfterMove = true
+        assertTrue(try setFrame(window, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), RunLoopJob(.cancellable)))
+        assertEquals(window.log, ["read size", "position 28,46", "read size", "size 1460x1617"])
+    }
+
+    @Test func cancelledWhileReadingTheSize() {
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        let job = RunLoopJob(.cancellable)
+        window.afterRequest = { job.cancel() }
+        #expect(throws: CancellationError.self) {
+            try setFrame(window, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), job)
+        }
+        assertEquals(window.log, ["read size"])
+    }
+
+    @Test func cancelledWhileMoving() {
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        let job = RunLoopJob(.cancellable)
+        window.afterRequest = { if window.log.last?.starts(with: "position") == true { job.cancel() } }
+        #expect(throws: CancellationError.self) {
+            try setFrame(window, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), job)
+        }
+        assertEquals(window.log, ["read size", "position 28,46"])
+    }
+}
+
+private final class FakeAxWindow: AxFrameElement {
+    /// Nil if the app doesn't tell
+    var size: CGSize?
+    var position = Point(x: 3007, y: 1691)
+    var sizeAfterMove: CGSize? = nil
+    var isSizeUnknownAfterMove = false
+    var refusesSize = false
+    var refusesPosition = false
+    var afterRequest: () -> Void = {}
+    var log: [String] = []
+
+    init(size: CGSize?) { self.size = size }
+
+    func getIndividual<Attr: ReadableAttr>(_ attr: Attr) -> Attr.T? {
+        defer { afterRequest() }
+        check(attr.key == Ax.sizeAttr.key)
+        log.append("read size")
+        return size as? Attr.T
+    }
+
+    func set<Attr: WritableAttr>(_ attr: Attr, _ value: Attr.T) -> Bool {
+        defer { afterRequest() }
+        switch attr.key {
+            case Ax.sizeAttr.key:
+                let value = value as! CGSize
+                log.append("size \(Int(value.width))x\(Int(value.height))")
+                if refusesSize { return false }
+                size = value
+            case Ax.topLeftCornerAttr.key:
+                let value = value as! Point
+                log.append("position \(Int(value.x)),\(Int(value.y))")
+                if refusesPosition { return false }
+                position = value
+                if let sizeAfterMove { size = sizeAfterMove }
+                if isSizeUnknownAfterMove { size = nil }
+            default: die("Unexpected \(attr.key)")
+        }
+        return true
+    }
+}

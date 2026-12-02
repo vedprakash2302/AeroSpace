@@ -202,6 +202,16 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
     reading each one's pid costs a call to another process), monitor infos cached within a main-queue job, menu bar
     model assigned only on change.
   - `script/run-fork-app.sh` builds an optimized build by default (`--debug` for the debug one).
+  - A window's size is set only if it isn't the one asked for already (asking for the size is quick). A window shown
+    from the corner keeps its size, but setting it anyway took Teams 8–10 ms per set (twice per move). AeroSpace's AX
+    time per shown window, median: Teams 16 → 5 ms, Outlook 13 → 4 ms, Cody 4 → 1.5 ms. On screen it's within the
+    noise: what's left is macOS telling AeroSpace about an activation (~27 ms), Teams answering which window is focused
+    (~16 ms), and the apps showing the move (Cody and Teams ~25–50 ms after accepting it; Outlook up to ~450 ms on the
+    first move after it has been idle).
+  - Not done: windows sometimes slide in from the bottom-right corner. Another app (most likely Tinycast) switches
+    `AXEnhancedUserInterface` back on in Cody/Teams/Outlook while AeroSpace moves their windows (2 slides in ~24
+    moves). Once a slide has started, AX can't stop it, and checking the setting again right before the move didn't
+    help (3 slides in 2 runs).
 
 ## Live test checklist
 

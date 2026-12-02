@@ -637,8 +637,27 @@ private func getAxRect(window: AXUIElement) -> Rect? {
     return Rect(topLeftX: topLeftCorner.x, topLeftY: topLeftCorner.y, width: size.width, height: size.height)
 }
 
+/// The part of AX that setting a frame uses. Lets tests stand in for a window
+protocol AxFrameElement {
+    func getIndividual<Attr: ReadableAttr>(_ attr: Attr) -> Attr.T?
+    @discardableResult func set<Attr: WritableAttr>(_ attr: Attr, _ value: Attr.T) -> Bool
+}
+
+extension AXUIElement: AxFrameElement {}
+
 /// Returns false if the app refused one of the changes
-private func setFrame(_ window: AXUIElement, _ topLeft: Point?, _ size: CGSize?, _ job: RunLoopJob) throws -> Bool {
+func setFrame(_ window: some AxFrameElement, _ topLeft: Point?, _ size: CGSize?, _ job: RunLoopJob) throws -> Bool {
+    // A window keeps its size when it's moved to another workspace, and some apps take a while to set a size even if it
+    // doesn't change (e.g. Teams takes 10 ms). Asking for the size is quick
+    if let size, window.getIndividual(Ax.sizeAttr)?.isNear(size) == true {
+        guard let topLeft else { return true }
+        try job.checkCancellation()
+        var isSuccess = window.set(Ax.topLeftCornerAttr, topLeft)
+        try job.checkCancellation()
+        // The move can change the size, e.g. on a monitor where the window doesn't fit
+        if window.getIndividual(Ax.sizeAttr)?.isNear(size) != true { isSuccess = window.set(Ax.sizeAttr, size) && isSuccess }
+        return isSuccess
+    }
     // Set size and then the position. The order is important https://github.com/nikitabobko/AeroSpace/issues/143
     //                                                        https://github.com/nikitabobko/AeroSpace/issues/335
     var isSuccess = true
@@ -663,10 +682,18 @@ struct RequestedFrame: Equatable {
 
     /// The window has this frame, give or take a point
     func matches(_ rect: Rect) -> Bool {
-        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
-        if let topLeft, !near(topLeft.x, rect.topLeftX) || !near(topLeft.y, rect.topLeftY) { return false }
-        if let size, !near(size.width, rect.width) || !near(size.height, rect.height) { return false }
+        if let topLeft, !areNear(topLeft.x, rect.topLeftX) || !areNear(topLeft.y, rect.topLeftY) { return false }
+        if let size, !size.isNear(rect.size) { return false }
         return true
+    }
+}
+
+private func areNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
+
+extension CGSize {
+    /// Give or take a point. Apps round sizes differently
+    fileprivate func isNear(_ other: CGSize) -> Bool {
+        areNear(width, other.width) && areNear(height, other.height)
     }
 }
 
