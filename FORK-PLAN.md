@@ -113,9 +113,13 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
   removed the scratchpad and the shortcut); an edit made in a text editor is picked up; panel keys with real
   keyboard events (S, R, Esc) and a real ⌘Z. Synthetic keys from the GUI driver activate AeroSpace, which closes
   the panel, so panel keys have to be tested with real key events (`CGEvent` posted to the HID tap).
-- Reviewed twice, fixes in "Settings: fix review findings". Known limitation: choosing a layout for an app whose
-  own rule continues to a later per-title exception that stops the checks (only in hand-written configs) can't
-  beat a catch-all `layout floating` after it. The pane shows the effective layout, so it's visible.
+- Reviewed in a loop (GPT-6.2 Astra, P0/P1 only) until clean, fixes in the "Settings: …" commits after the
+  redesign. "Calls follow me" is on only for a sticky rule with every call word (`meeting|call|huddle|webinar`);
+  narrower ones, like Zoom's `meeting` in the user's config, are ordinary exceptions. The rule it makes stops the
+  checks, copies the app's move command and is read-only in the exceptions sheet.
+- Known limitations: choosing a layout for an app whose own rule continues to a later per-title exception that
+  stops the checks (only in hand-written configs) can't beat a catch-all `layout floating` after it. The pane
+  shows the effective layout, so it's visible. Fill Screen in the window panel isn't remembered.
 
 ## Live test checklist
 
