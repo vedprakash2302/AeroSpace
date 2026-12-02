@@ -19,7 +19,7 @@ func startUnixSocketServer() {
 
 func toggleReleaseServerIfDebug(_ state: EnableCmdArgs.State) async {
     if serverArgs.isReadOnly { return }
-    if !isDebug { return }
+    if !isDebug || isUnitTest { return }
     let socketFile = "/tmp/\(stableAeroSpaceAppId)-\(unixUserName).sock"
     let connection = NWConnection(to: NWEndpoint.unix(path: socketFile), using: .tcp)
     defer { connection.cancel() }
@@ -30,6 +30,18 @@ func toggleReleaseServerIfDebug(_ state: EnableCmdArgs.State) async {
     let req = ClientRequest(args: ["enable", state.rawValue], stdin: "", windowId: nil, workspace: nil)
     _ = await connection.writeAtomic(req)
     _ = await connection.readNonAtomic()
+}
+
+/// Two window managers would keep moving the same windows. While this debug build is enabled, the installed AeroSpace
+/// is kept disabled, also when it's enabled again from its own menu bar icon
+@MainActor func keepReleaseServerDisabledWhileEnabled() {
+    if serverArgs.isReadOnly || !isDebug { return }
+    Task.startUnstructured { @MainActor in
+        while true {
+            try await Task.sleep(for: .seconds(2))
+            if TrayMenuModel.shared.isEnabled { await toggleReleaseServerIfDebug(.off) }
+        }
+    }
 }
 
 private let serverVersionAndHash = "\(aeroSpaceAppVersion) \(gitHash)"

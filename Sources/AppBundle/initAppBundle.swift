@@ -13,6 +13,7 @@ import Foundation
         // AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
         if isDebug {
             await toggleReleaseServerIfDebug(.off)
+            keepReleaseServerDisabledWhileEnabled()
             interceptTermination(SIGINT)
             interceptTermination(SIGKILL)
         }
