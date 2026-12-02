@@ -220,6 +220,8 @@ final class WindowPanelState: ObservableObject {
         model.edit { doc in
             let knownApps = model.knownApps
             switch action {
+                // A pop-up window floats, which isn't a reason to stop it being a pop-up
+                case .layout where doc.scratchpadName(appId: app.appId) != nil: break
                 case .layout(let layout): doc.setLayout(layout, of: app, knownApps: knownApps)
                 case .sticky(true) where isCallWindow: doc.setCallsFollow(true, of: app, knownApps: knownApps)
                 case .sticky(let isOn):
@@ -260,6 +262,7 @@ private struct WindowPanelView: View {
                 ActionTile(title: "Fill Screen", systemImage: "arrow.up.left.and.arrow.down.right", key: "M", isOn: state.isFullscreen) {
                     panel.perform(.fullscreen)
                 }
+                .help("Only this window. It isn't remembered for the app")
             }
             if !state.workspaceNames.isEmpty {
                 HStack(spacing: 6) {

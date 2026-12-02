@@ -40,16 +40,24 @@ struct ConfigEditorSheet: View {
                     .help("Rewrite the text in the layout it's saved in")
                 Button("Show in Finder") { model.revealConfigFile() }
                 Spacer()
+                if !model.rawErrors.isEmpty {
+                    Button("Discard Edits") { model.discardRawEdit() }
+                        .help("Go back to the config that's in effect")
+                }
                 Button("Done") {
                     model.flushRawEdit()
-                    dismiss()
+                    // Text that isn't valid TOML would replace later changes made in the other panes once it's fixed
+                    if model.rawErrors.isEmpty { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction)
+                .disabled(!model.rawErrors.isEmpty)
+                .help(model.rawErrors.isEmpty ? "" : "Fix the errors or discard the edits first")
             }
             .padding(20)
         }
         .frame(minWidth: 760, idealWidth: 820, minHeight: 560, idealHeight: 640)
         .onAppear { model.showDocInConfigEditor() }
+        .interactiveDismissDisabled()
     }
 }
 

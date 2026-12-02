@@ -446,6 +446,11 @@ final class SettingsModel: ObservableObject {
         if !rawEditIsPending && rawErrors.isEmpty { resetRawText() }
     }
 
+    func discardRawEdit() {
+        cancelRawEdit()
+        resetRawText()
+    }
+
     func tidyUpRawToml() {
         flushRawEdit()
         if rawErrors.isEmpty { rawText = doc.toml }

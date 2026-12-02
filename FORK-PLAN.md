@@ -109,6 +109,13 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
 - Tested live: Edge Float → Tile wrote the Edge rule in place, ⌘Z restored the file byte for byte; Roomy preset
   changed only the built-in values, undone; key recording ⌥H → ⌥Y, undone; Teams "Calls follow me", undone;
   the panel's "Always do this" wrote an app-ID rule, undone from Settings; Esc and a second `window-panel` close it.
+- Also end to end: Calculator as a pop-up with a recorded ⌥C shortcut (⌥C showed and hid it, Reset to Default
+  removed the scratchpad and the shortcut); an edit made in a text editor is picked up; panel keys with real
+  keyboard events (S, R, Esc) and a real ⌘Z. Synthetic keys from the GUI driver activate AeroSpace, which closes
+  the panel, so panel keys have to be tested with real key events (`CGEvent` posted to the HID tap).
+- Reviewed twice, fixes in "Settings: fix review findings". Known limitation: choosing a layout for an app whose
+  own rule continues to a later per-title exception that stops the checks (only in hand-written configs) can't
+  beat a catch-all `layout floating` after it. The pane shows the effective layout, so it's visible.
 
 ## Live test checklist
 

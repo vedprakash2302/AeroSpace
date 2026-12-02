@@ -155,13 +155,31 @@ struct AppBehaviorTest {
         let original = doc
         doc.setCallsFollow(true, of: teams, knownApps: knownApps)
         #expect(doc.behavior(of: teams).callsFollow)
-        let call = WindowFacts(appId: teams.appId, appName: teams.name, title: "Meeting with Brian", workspace: "")
-        let verdicts = ruleVerdicts(doc.rules, call)
         let callsRule = doc.callsRuleIndex(teams)!
-        assertEquals(verdicts[callsRule], .runs)
-        assertEquals(verdicts[doc.appRuleIndex(teams)!], .runs) // The app's own rule still applies
+        // It opens calls on the app's workspace, and nothing after it can end sticky
+        assertEquals(doc.rules[callsRule].commands, ["move-node-to-workspace 3", "sticky on"])
+        assertEquals(doc.rules[callsRule].checkFurtherCallbacks, false)
+        let call = WindowFacts(appId: teams.appId, appName: teams.name, title: "Meeting with Brian", workspace: "")
+        assertEquals(ruleVerdicts(doc.rules, call)[callsRule], .runs)
+
+        doc.setWorkspace("4", of: teams, knownApps: knownApps)
+        assertEquals(doc.rules[doc.callsRuleIndex(teams)!].commands, ["move-node-to-workspace 4", "sticky on"])
+        doc.setWorkspace("3", of: teams, knownApps: knownApps)
+
         doc.setCallsFollow(false, of: teams, knownApps: knownApps)
         #expect(doc == original)
+    }
+
+    @Test func testCallsStayStickyForATiledApp() {
+        var doc = userDoc()
+        doc.setLayout(.tile, of: teams, knownApps: knownApps)
+        doc.setCallsFollow(true, of: teams, knownApps: knownApps)
+        let call = WindowFacts(appId: teams.appId, appName: teams.name, title: "Meeting with Brian", workspace: "")
+        let verdicts = ruleVerdicts(doc.rules, call)
+        let commands = doc.rules.indices.filter { verdicts[$0] == .runs }.flatMap { doc.rules[$0].commands }
+        assertEquals(commands.last, "sticky on")
+        #expect(!commands.contains("layout tiling"))
+        assertEquals(doc.behavior(of: teams).layout, .tile)
     }
 
     @Test func testPopup() {
