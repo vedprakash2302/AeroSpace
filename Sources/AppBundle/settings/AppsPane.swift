@@ -435,7 +435,12 @@ private struct ExceptionsSheet: View {
             .padding(20)
             Form {
                 ForEach(model.doc.exceptionIndices(app), id: \.self) { index in
-                    ExceptionEditor(model: model, index: index, isShared: model.doc.isShared(index, app, model.knownApps))
+                    ExceptionEditor(
+                        model: model,
+                        index: index,
+                        isShared: model.doc.isShared(index, app, model.knownApps),
+                        isCallsRule: model.doc.isGeneratedCallsRule(index),
+                    )
                 }
                 Section("New exception") {
                     HStack {
@@ -477,6 +482,8 @@ private struct ExceptionEditor: View {
     let index: Int
     /// About other apps too. It's edited in All Rules, so that those apps aren't changed by accident
     let isShared: Bool
+    /// Made by "Calls follow me", and changed with it
+    let isCallsRule: Bool
     @State private var title = ""
 
     private var rule: Binding<WindowRuleDraft> {
@@ -520,13 +527,15 @@ private struct ExceptionEditor: View {
                     }
                 }
             }
-            .disabled(isShared)
+            .disabled(isShared || isCallsRule)
         } header: {
             Text(rule.wrappedValue.windowTitleRegexSubstring == callWindowTitlePattern
                 ? "Calls and meetings"
                 : "Windows named “\(rule.wrappedValue.windowTitleRegexSubstring)”")
         } footer: {
-            if isShared {
+            if isCallsRule {
+                Text("Made by “Calls follow me”. Turn that off to remove it.").font(.caption).foregroundStyle(.secondary)
+            } else if isShared {
                 Text("This exception is about other apps too (“\(rule.wrappedValue.appNameRegexSubstring)”). Change it in All Rules.")
                     .font(.caption).foregroundStyle(.secondary)
             }

@@ -189,6 +189,29 @@ struct AppBehaviorTest {
         assertEquals(handMade.rules[0].commands, ["move-node-to-workspace 5"])
     }
 
+    @Test func testCallsToggleChangesItsOwnRule() {
+        var doc = userDoc()
+        let original = doc
+        doc.setCallsFollow(true, of: teams, knownApps: knownApps)
+        // A narrower exception, made by hand before it
+        var meeting = WindowRuleDraft()
+        meeting.appId = teams.appId
+        meeting.windowTitleRegexSubstring = "Meeting"
+        meeting.commands = ["move-node-to-workspace 5", "sticky on"]
+        var rules = doc.rules
+        rules.insert(meeting, at: doc.callsRuleIndex(teams)!)
+        doc.rules = rules
+        #expect(doc.isGeneratedCallsRule(doc.callsRuleIndex(teams)!))
+        doc.setWorkspace("4", of: teams, knownApps: knownApps)
+        assertEquals(doc.rules[doc.callsRuleIndex(teams)!].commands, ["move-node-to-workspace 4", "sticky on"])
+        doc.setWorkspace("3", of: teams, knownApps: knownApps)
+        doc.setCallsFollow(false, of: teams, knownApps: knownApps)
+        rules = doc.rules
+        rules.removeAll { $0 == meeting }
+        doc.rules = rules
+        #expect(doc == original)
+    }
+
     @Test func testCallsStayStickyForATiledApp() {
         var doc = userDoc()
         doc.setLayout(.tile, of: teams, knownApps: knownApps)

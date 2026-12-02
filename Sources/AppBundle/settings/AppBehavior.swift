@@ -96,9 +96,14 @@ extension ConfigDocument {
     }
 
     /// A rule that makes call windows of the app sticky. Other sticky exceptions are left to the exceptions editor
+    /// The one made by "Calls follow me" comes first, even if a narrower exception is before it
     @MainActor func callsRuleIndex(_ app: AppIdentity) -> Int? {
-        rules.firstIndex { $0.isException(of: app) && $0.commands.contains("sticky on") && isCallTitlePattern($0.windowTitleRegexSubstring) }
+        rules.firstIndex { $0.appId == app.appId && $0.isGeneratedCallsRule && $0.commands.contains("sticky on") }
+            ?? rules.firstIndex { $0.isException(of: app) && $0.commands.contains("sticky on") && isCallTitlePattern($0.windowTitleRegexSubstring) }
     }
+
+    /// Made by "Calls follow me", so it's changed with that toggle
+    func isGeneratedCallsRule(_ index: Int) -> Bool { rules[index].isGeneratedCallsRule }
 
     /// The rule is about apps by name, and other known apps have that name too
     @MainActor func isShared(_ index: Int, _ app: AppIdentity, _ knownApps: [AppIdentity]) -> Bool {
@@ -262,7 +267,7 @@ extension ConfigDocument {
 
     /// The calls rule made by setCallsFollow opens calls on the same workspace as the app's other windows
     @MainActor private mutating func syncCallsWorkspace(_ app: AppIdentity) {
-        guard let index = callsRuleIndex(app), rules[index].appId == app.appId, rules[index].isGeneratedCallsRule else { return }
+        guard let index = rules.firstIndex(where: { $0.appId == app.appId && $0.isGeneratedCallsRule }) else { return }
         var rules = rules
         rules[index].commands.removeAll { workspaceOfMoveCommand($0) != nil }
         if let move = appMoveCommand(app) { rules[index].commands.insert(move, at: 0) }
