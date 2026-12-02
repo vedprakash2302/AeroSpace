@@ -112,6 +112,25 @@ public func throwT<T, E: Error>(_ error: E) throws(E) -> T { throw error }
 
 public func getStringStacktrace() -> String { Thread.callStackSymbols.joined(separator: "\n") }
 
+/// The return addresses of the call stack. Unlike ``getStringStacktrace``, it's cheap to capture: the addresses are turned
+/// into symbols only when it's printed
+public struct CapturedStacktrace: Sendable, CustomStringConvertible {
+    private let addresses: [UInt]
+
+    public init() { addresses = Thread.callStackReturnAddresses.map(\.uintValue) }
+
+    public var description: String {
+        addresses.lazy.map { address in
+            var info = unsafe Dl_info()
+            guard unsafe dladdr(UnsafeRawPointer(bitPattern: address), &info) != 0, let name = unsafe info.dli_sname else {
+                return unsafe String(format: "0x%lx", address)
+            }
+            let offset = address - UInt(bitPattern: unsafe info.dli_saddr)
+            return unsafe "\(String(cString: name)) + \(offset)"
+        }.joined(separator: "\n")
+    }
+}
+
 @inlinable public func die(_ message: String = "", fileId: MyFileId = #myFileId) -> Never {
     dieT(message, fileId: fileId)
 }

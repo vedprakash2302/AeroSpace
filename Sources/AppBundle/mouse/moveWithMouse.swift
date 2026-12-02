@@ -10,6 +10,9 @@ func movedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _: UnsafeMutableR
     let pid = ax.pid
     Task.startUnstructured { @MainActor in
         guard let token: RunSessionGuard = .isServerEnabled else { return }
+        if let nativeWindowId, let pid, let window = Window.get(byNativeId: nativeWindowId, pid: pid) as? MacWindow {
+            window.macApp.windowFrameChanged(window.windowId)
+        }
         guard let nativeWindowId,
               let pid,
               let window = Window.get(byNativeId: nativeWindowId, pid: pid),
@@ -44,7 +47,7 @@ private func moveWithMouse(_ window: Window) async throws { // todo cover with t
 
 @MainActor
 private func moveFloatingWindow(_ window: Window) async throws {
-    guard let targetWorkspace = try await window.getCenter(.cancellable)?.monitorApproximation.visibleWorkspace else { return }
+    guard let targetWorkspace = try await window.getQuickRect(.cancellable)?.center.monitorApproximation.visibleWorkspace else { return }
     guard let parent = window.parent else { return }
     if targetWorkspace != parent {
         window.bindAsFloatingWindow(to: targetWorkspace)
@@ -53,6 +56,8 @@ private func moveFloatingWindow(_ window: Window) async throws {
 
 @MainActor
 private func moveTilingWindow(_ window: Window) {
+    // The mouse button went up meanwhile. currentlyManipulatedWithMouseWindowId would stay set otherwise
+    guard isLeftMouseButtonDown else { return }
     currentlyManipulatedWithMouseWindowId = window.windowId
     window.lastAppliedLayoutPhysicalRect = nil
     let mouseLocation = mouseLocation

@@ -1,5 +1,6 @@
 import AppKit
 import Common
+import os
 
 // Potential alternative implementation
 // https://github.com/swiftlang/swift-evolution/blob/main/proposals/0392-custom-actor-executors.md
@@ -16,6 +17,8 @@ final class MacApp: AbstractApp {
     var lastFocusedNativeWindowOpaqueId: OpaqueWindowId? = nil
     private var thread: Thread?
     private var setFrameJobs: [OpaqueWindowId: RunLoopJob] = [:]
+    /// The frames of the jobs in setFrameJobs. See: setAxFrame
+    private var frames: [OpaqueWindowId: FrameState] = [:]
     // Never pruned: while the screen is locked, AX reports windows as gone, and closedWindowsCache matches
     // the windows re-detected after unlock by their OpaqueWindowId
     // todo: start prunning after we get rid of closedWindowsCache
@@ -29,6 +32,10 @@ final class MacApp: AbstractApp {
     // todo think if it's possible to integrate this global mutable state to https://github.com/nikitabobko/AeroSpace/issues/1215
     //      and make deinitialization automatic in deinit
     @MainActor static var allAppsMap: [pid_t: MacApp] = [:]
+    /// Asking a process for its activation policy takes a call to another process, and most of the running processes
+    /// aren't apps with windows. Those are asked again a few seconds later. An activated app is registered right away
+    /// anyway. See: getNativeFocusedWindow
+    @MainActor private static var notRegularAppsCheckedAt: [pid_t: TimeInterval] = [:]
     @MainActor private static var wipPids: [pid_t: AwaitableOneTimeBroadcastLatch] = [:]
 
     private init(
@@ -180,12 +187,94 @@ final class MacApp: AbstractApp {
         }
     }
 
+    /// Every layout asks for the frame of every window, but asking an app is slow. Some apps (e.g. Outlook) also take a lot
+    /// of time to switch their animations off and on around it. So the frame is set only if it's not the one asked for
+    /// last time, the app failed to set that one, or the window was moved since. See: windowFrameChanged
     func setAxFrame(_ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?) {
+        let frame = RequestedFrame(topLeft: topLeft, size: size)
+        if hasFrame(windowId, frame) { return }
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
-        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { [axApp] window, job in
+        guard let nativeWindowId = windowIdMapping.forward[windowId] else { return }
+        let pid = pid
+        let job = withWindowAsync(windowId, .cancellable) { [axApp] window, job in
             try disableAnimations(app: axApp.threadGuarded, job) {
-                try setFrame(window, topLeft, size, job)
+                // A failed job is cancelled, so that the frame is set again next time
+                if !(try setFrame(window, topLeft, size, job)) { job.cancel() }
             }
+            // Where the window ended up. The app or macOS can keep it from going exactly where it was asked to
+            let applied = windowServerRect(nativeWindowId)
+            Task.startUnstructured { @MainActor in
+                MacApp.allAppsMap[pid]?.frameApplied(windowId, job, applied)
+            }
+        }
+        setFrameJobs[windowId] = job
+        frames[windowId] = FrameState(requested: frame, job: job)
+    }
+
+    @MainActor private func frameApplied(_ windowId: OpaqueWindowId, _ job: RunLoopJob, _ rect: Rect?) {
+        guard let state = currentFrame(windowId), state.job === job else { return }
+        if let rect {
+            frames[windowId]?.applied = rect
+        } else {
+            frames.removeValue(forKey: windowId)
+        }
+    }
+
+    /// The frame of the last job for the window, if it's a frame job that didn't fail. Other jobs, e.g. for native
+    /// fullscreen, replace it
+    private func currentFrame(_ windowId: OpaqueWindowId) -> FrameState? {
+        guard let state = frames[windowId], setFrameJobs[windowId] === state.job, !state.job.isCancelled else { return nil }
+        return state
+    }
+
+    /// The window has `frame`, or will have it once the app gets to it, unless something moves the window meanwhile
+    private func hasFrame(_ windowId: OpaqueWindowId, _ frame: RequestedFrame) -> Bool {
+        currentFrame(windowId)?.requested == frame
+    }
+
+    /// A job that changes the window's frame is yet to run, or its result is yet to reach the main thread
+    func hasPendingFrameChange(_ windowId: OpaqueWindowId) -> Bool {
+        guard let job = setFrameJobs[windowId], !job.isCancelled else { return false }
+        guard let state = frames[windowId], state.job === job else { return true } // E.g. native fullscreen
+        return state.applied == nil
+    }
+
+    /// The window was moved or resized: by AeroSpace, the user, the app or macOS. Unless it's still where AeroSpace put
+    /// it, the next layout sets its frame again
+    @MainActor func windowFrameChanged(_ windowId: OpaqueWindowId) {
+        // A job that is yet to run sets the frame anyway
+        guard let applied = currentFrame(windowId)?.applied else { return }
+        if let nativeWindowId = windowIdMapping.forward[windowId],
+           let rect = windowServerRect(nativeWindowId),
+           RequestedFrame(topLeft: applied.topLeftCorner, size: applied.size).matches(rect)
+        {
+            return
+        }
+        frames.removeValue(forKey: windowId)
+    }
+
+    /// In case a notification about a moved window was missed. See: windowFrameChanged
+    @MainActor static func checkFramesOfAllWindows() {
+        for app in allAppsMap.values {
+            for windowId in app.frames.keys {
+                app.windowFrameChanged(windowId)
+            }
+        }
+    }
+
+    /// The windows of `apps` that are about to be shown take the place of the ones that are about to be hidden. Waits
+    /// until the apps set the frames asked for so far, but not longer than `timeout`. Otherwise, a fast app hides its
+    /// windows before a slow one shows its own, and the desktop shows through for a moment.
+    @MainActor static func waitForFrames(of apps: [MacApp], timeout: TimeInterval) async {
+        let threads = apps.filter { app in app.setFrameJobs.keys.contains(where: app.hasPendingFrameChange) }.compactMap(\.thread)
+        if threads.isEmpty { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<(), Never>) in
+            let waiter = FramesWaiter(cont, count: threads.count)
+            // An app's jobs run in order
+            for thread in threads {
+                thread.runInLoopAsync(job: RunLoopJob(.nonCancellable)) { _ in waiter.appDone() }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { waiter.timeout() }
         }
     }
 
@@ -194,7 +283,7 @@ final class MacApp: AbstractApp {
         let semaphore = DispatchSemaphore(value: 0)
         let job = withWindowAsync(windowId, .nonCancellable) { [axApp] window, job in
             try? disableAnimations(app: axApp.threadGuarded, job) {
-                try setFrame(window, topLeft, size, job)
+                _ = try setFrame(window, topLeft, size, job)
             }
             semaphore.signal()
         }
@@ -316,26 +405,40 @@ final class MacApp: AbstractApp {
             of: (MainActorRef<MacApp>, [OpaqueWindowId: WindowLifeStatus]).self,
             returning: [MacApp: [OpaqueWindowId: WindowLifeStatus]].self,
         ) { group in
+            var refreshedPids: Set<pid_t> = []
             @MainActor func refreshTheApp(_ app: MacApp) {
+                if !refreshedPids.insert(app.pid).inserted { return }
                 group.addTask { @Sendable @MainActor in
                     return (MainActorRef.init(app), try await app.refreshAndGetAliveWindowIds(frontmostAppBundleId: frontmostAppBundleId))
                 }
             }
+            for app in MacApp.allAppsMap.values {
+                refreshTheApp(app)
+            }
             // Register new apps
+            let now = ProcessInfo.processInfo.systemUptime
+            var notRegularCheckedAt: [pid_t: TimeInterval] = [:]
             for nsApp in NSWorkspace.shared.runningApplications {
                 try checkCancellation(.cancellable)
-                if nsApp.activationPolicy == .regular, let app = try await MacApp.getOrRegister(nsApp) {
+                let pid = nsApp.processIdentifier
+                if MacApp.allAppsMap[pid] != nil { continue }
+                if let checkedAt = notRegularAppsCheckedAt[pid], now - checkedAt < 5 {
+                    notRegularCheckedAt[pid] = checkedAt
+                    continue
+                }
+                if nsApp.activationPolicy != .regular {
+                    notRegularCheckedAt[pid] = now
+                } else if let app = try await MacApp.getOrRegister(nsApp) {
                     refreshTheApp(app)
                 }
             }
+            notRegularAppsCheckedAt = notRegularCheckedAt
+            // The apps that were registered meanwhile
+            // "About this Mac" window, TouchID, and a lot of other utility windows
+            // We don't monitor them actively as we do for regular apps, but if a window of one of those utility
+            // apps got focused it will end up in allAppsMap
             for app in MacApp.allAppsMap.values {
-                try checkCancellation(.cancellable)
-                // "About this Mac" window, TouchID, and a lot of other utility windows
-                // We don't monitor them actively as we do for regular apps, but if a window of one of those utility
-                // apps got focused it will end up in allAppsMap
-                if app.nsApp.activationPolicy != .regular {
-                    refreshTheApp(app)
-                }
+                refreshTheApp(app)
             }
             var result: [MacApp: [OpaqueWindowId: WindowLifeStatus]] = [:]
             for try await (macAppRef, windowIds) in group {
@@ -390,6 +493,7 @@ final class MacApp: AbstractApp {
                 setFrameJobs.removeValue(forKey: windowId)?.cancel()
             }
         }
+        frames = frames.filter { setFrameJobs[$0.key] === $0.value.job }
         return aliveOrInvisibleMap
     }
 
@@ -409,6 +513,7 @@ final class MacApp: AbstractApp {
         {
             let tabGroupWindowId = getOrRegisterOpaqueWindowId(backgroundTabId)
             windowIdMapping.put(tabGroupWindowId, frontmostTabId)
+            setFrameJobs.removeValue(forKey: tabGroupWindowId)?.cancel() // The frame was set for the other tab
             aliveOrInvisible[backgroundTabId] = nil
             bgTabsScheduledForPrune.insert(backgroundTabId)
         }
@@ -439,11 +544,16 @@ final class MacApp: AbstractApp {
         }
     }
 
+    /// The job is cancelled if the window is gone or `body` throws
     private func withWindowAsync(_ windowId: OpaqueWindowId, _ cm: CancellationMode, _ body: @Sendable @escaping (AXUIElement, RunLoopJob) throws -> ()) -> RunLoopJob {
         guard let nativeWindowId = windowIdMapping.forward[windowId] else { return .cancelled }
         return thread?.runInLoopAsync(job: RunLoopJob(cm)) { [windows] job in
-            guard let window = windows.threadGuarded[nativeWindowId] else { return }
-            try? body(window.ax, job)
+            guard let window = windows.threadGuarded[nativeWindowId] else { return job.cancel() }
+            do {
+                try body(window.ax, job)
+            } catch {
+                job.cancel()
+            }
         } ?? .cancelled
     }
 }
@@ -523,14 +633,57 @@ private func getAxRect(window: AXUIElement) -> Rect? {
     return Rect(topLeftX: topLeftCorner.x, topLeftY: topLeftCorner.y, width: size.width, height: size.height)
 }
 
-private func setFrame(_ window: AXUIElement, _ topLeft: Point?, _ size: CGSize?, _ job: RunLoopJob) throws {
+/// Returns false if the app refused one of the changes
+private func setFrame(_ window: AXUIElement, _ topLeft: Point?, _ size: CGSize?, _ job: RunLoopJob) throws -> Bool {
     // Set size and then the position. The order is important https://github.com/nikitabobko/AeroSpace/issues/143
     //                                                        https://github.com/nikitabobko/AeroSpace/issues/335
-    if let size { window.set(Ax.sizeAttr, size) }
+    var isSuccess = true
+    if let size { isSuccess = window.set(Ax.sizeAttr, size) && isSuccess }
     try job.checkCancellation()
-    if let topLeft { window.set(Ax.topLeftCornerAttr, topLeft) } else { return }
+    if let topLeft { isSuccess = window.set(Ax.topLeftCornerAttr, topLeft) && isSuccess } else { return isSuccess }
     try job.checkCancellation()
-    if let size { window.set(Ax.sizeAttr, size) }
+    if let size { isSuccess = window.set(Ax.sizeAttr, size) && isSuccess }
+    return isSuccess
+}
+
+private struct FrameState {
+    let requested: RequestedFrame
+    let job: RunLoopJob
+    /// Where the window ended up. Nil until the app set the frame
+    var applied: Rect? = nil
+}
+
+/// Waits for several apps, or until the timeout
+private final class FramesWaiter: Sendable {
+    private let state: OSAllocatedUnfairLock<(cont: CheckedContinuation<(), Never>?, remaining: Int)>
+
+    init(_ cont: CheckedContinuation<(), Never>, count: Int) {
+        state = OSAllocatedUnfairLock(initialState: (cont, count))
+    }
+
+    func appDone() {
+        state.withLock { state in
+            state.remaining -= 1
+            return state.remaining == 0 ? state.cont.take() : nil
+        }?.resume()
+    }
+
+    func timeout() {
+        state.withLock { $0.cont.take() }?.resume()
+    }
+}
+
+struct RequestedFrame: Equatable {
+    let topLeft: Point?
+    let size: CGSize?
+
+    /// The window has this frame, give or take a point
+    func matches(_ rect: Rect) -> Bool {
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
+        if let topLeft, !near(topLeft.x, rect.topLeftX) || !near(topLeft.y, rect.topLeftY) { return false }
+        if let size, !near(size.width, rect.width) || !near(size.height, rect.height) { return false }
+        return true
+    }
 }
 
 // Some undocumented magic

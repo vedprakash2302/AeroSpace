@@ -116,6 +116,7 @@ private let testMonitorInfo = MonitorInfoImpl(
 
 var mainMonitorInfo: MonitorInfo {
     if isUnitTest { return testMonitorInfo }
+    if Thread.isMainThread, let main = unsafe monitorInfosCache?.first(where: \.isMain) { return main }
     let screens = NSScreen.screens
     // Fallback: If main screen can't be found (e.g., during display reconfiguration),
     // return screens.first or testMonitor to avoid crash
@@ -125,9 +126,22 @@ var mainMonitorInfo: MonitorInfo {
 }
 
 var globalUnsortedMonitorInfos: [MonitorInfo] {
-    isUnitTest
-        ? [testMonitorInfo]
-        : NSScreen.screens.enumerated().map { $0.element.toMonitorInfo(monitorAppKitNsScreenScreensId: $0.offset + 1) }
+    if isUnitTest { return [testMonitorInfo] }
+    guard Thread.isMainThread else { return currentMonitorInfos() }
+    if let cached = unsafe monitorInfosCache { return cached }
+    let monitors = currentMonitorInfos()
+    unsafe monitorInfosCache = monitors
+    DispatchQueue.main.async { unsafe monitorInfosCache = nil }
+    return monitors
+}
+
+/// Asking NSScreen is slow, and a refresh session asks for the monitors dozens of times. So on the main thread, the
+/// answer is kept until the main queue runs its next job. Displays change only between the main queue's jobs.
+/// Only accessed on the main thread
+nonisolated(unsafe) private var monitorInfosCache: [MonitorInfo]? = nil
+
+private func currentMonitorInfos() -> [MonitorInfo] {
+    NSScreen.screens.enumerated().map { $0.element.toMonitorInfo(monitorAppKitNsScreenScreensId: $0.offset + 1) }
 }
 
 var globalSortedMonitorInfos: [MonitorInfo] {

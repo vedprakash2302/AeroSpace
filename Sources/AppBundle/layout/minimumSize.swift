@@ -146,9 +146,10 @@ private var minimumSizesFileUrl: URL {
                 .filter { $0.lifeStatus == .alive && !$0.isFullscreen && $0.lastAppliedLayoutPhysicalRect != nil }
                 .map { (window: $0, area: monitor.visibleRectPaddedByOuterGaps.size) }
         }
-        let first = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.window.getAxSize(.cancellable) }
+        // From the window server: asking the apps would keep them busy when the user switches next
+        let first = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.window.getQuickRect(.cancellable)?.size }
         try await Task.sleep(for: .milliseconds(150))
-        let second = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.window.getAxSize(.cancellable) }
+        let second = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.window.getQuickRect(.cancellable)?.size }
         var isChanged = false
         for (index, (window, area)) in windows.enumerated() {
             // Only sizes that settled. A window that is still being resized would teach a wrong minimum

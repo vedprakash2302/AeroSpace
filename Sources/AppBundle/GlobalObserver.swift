@@ -17,11 +17,9 @@ enum GlobalObserver {
             if let pid, isActivation || notifName == NSWorkspace.didUnhideApplicationNotification.rawValue {
                 try? await syncWindowsOfApp(pid: pid, isHidden: false)
             }
-            if isActivation {
-                // The layout before the refresh uses the focus from before the activation. For an app on another
-                // workspace, it would hide the app's windows in the corner again, only to show them a moment later
-                let isOnFocusedWorkspace = globalFocus.workspace.allLeafWindowsRecursive.contains { $0.app.pid == pid }
-                scheduleCancellableCompleteRefreshSession(.globalObserver(notifName), optimisticallyPreLayoutWorkspaces: isOnFocusedWorkspace)
+            if isActivation, let pid {
+                // Switches to the app's workspace before the refresh, which asks every app for its windows
+                scheduleCancellableCompleteRefreshSession(.globalObserver(notifName), optimisticallyPreLayoutWorkspaces: .ifFocusedWorkspaceHasWindowOf(pid))
             } else {
                 scheduleCancellableCompleteRefreshSession(.globalObserver(notifName))
             }

@@ -10,6 +10,9 @@ func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _: UnsafeMutabl
     let pid = ax.pid
     Task.startUnstructured { @MainActor in
         guard let token: RunSessionGuard = .isServerEnabled else { return }
+        if let nativeWindowId, let pid, let window = Window.get(byNativeId: nativeWindowId, pid: pid) as? MacWindow {
+            window.macApp.windowFrameChanged(window.windowId)
+        }
         guard let nativeWindowId,
               let pid,
               let window = Window.get(byNativeId: nativeWindowId, pid: pid),
@@ -36,7 +39,7 @@ func resetManipulatedWithMouseIfPossible() async throws {
         for workspace in Workspace.all {
             workspace.resetResizeWeightBeforeResizeRecursive()
         }
-        scheduleCancellableCompleteRefreshSession(.resetManipulatedWithMouse, optimisticallyPreLayoutWorkspaces: true)
+        scheduleCancellableCompleteRefreshSession(.resetManipulatedWithMouse, optimisticallyPreLayoutWorkspaces: .yes)
     }
 }
 
@@ -51,7 +54,8 @@ private func resizeWithMouse(_ window: Window) async throws { // todo cover with
              .macosPopupWindowsContainer, .macosHiddenAppsWindowsContainer:
             return // Nothing to do for floating, or unconventional windows
         case .tilingContainer:
-            guard let rect = try await window.getAxRect(.cancellable) else { return }
+            // The mouse button went up meanwhile. currentlyManipulatedWithMouseWindowId would stay set otherwise
+            guard isLeftMouseButtonDown, let rect = try await window.getQuickRect(.cancellable) else { return }
             guard let lastAppliedLayoutRect = window.lastAppliedLayoutPhysicalRect else { return }
             // Only the dragged window's minimum can go down, to the size the app shows. Windows that shrink because it grows
             // keep theirs, so that they stay on the screen

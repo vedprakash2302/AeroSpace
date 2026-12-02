@@ -4,10 +4,19 @@ import Common
 @MainActor
 private var activeRefreshTask: Task<(), any Error>? = nil
 
+/// A layout that runs right away, before the refresh finds new windows and the like, so that the windows move sooner
+enum OptimisticPreLayout {
+    case no
+    case yes
+    /// Only if the focused workspace has a window of the app once the focus is updated. An app is activated before its
+    /// focused window is known sometimes. The layout would hide its windows in the corner then, only to show them again
+    case ifFocusedWorkspaceHasWindowOf(pid_t)
+}
+
 @MainActor
 func scheduleCancellableCompleteRefreshSession(
     _ event: RefreshSessionEvent,
-    optimisticallyPreLayoutWorkspaces: Bool = false,
+    optimisticallyPreLayoutWorkspaces: OptimisticPreLayout = .no,
 ) {
     activeRefreshTask?.cancel()
     let prev = activeRefreshTask
@@ -27,7 +36,7 @@ func runHeavyCompleteRefreshSession(
     _ event: RefreshSessionEvent,
     assumeCancellable: Bool,
     layoutWorkspaces shouldLayoutWorkspaces: Bool = true,
-    optimisticallyPreLayoutWorkspaces: Bool = false,
+    optimisticallyPreLayoutWorkspaces: OptimisticPreLayout = .no,
 ) async {
     let state = signposter.beginInterval(#function, "event: \(event) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
     defer { signposter.endInterval(#function, state) }
@@ -38,7 +47,12 @@ func runHeavyCompleteRefreshSession(
             if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
             updateFocusCache(nativeFocused)
 
-            if shouldLayoutWorkspaces && optimisticallyPreLayoutWorkspaces { try await layoutWorkspaces() }
+            let shouldPreLayout = switch optimisticallyPreLayoutWorkspaces {
+                case .no: false
+                case .yes: true
+                case .ifFocusedWorkspaceHasWindowOf(let pid): globalFocus.workspace.allLeafWindowsRecursive.contains { $0.app.pid == pid }
+            }
+            if shouldLayoutWorkspaces && shouldPreLayout { try await layoutWorkspaces() }
 
             await refreshModel_nonCancellable()
             try await refresh()
@@ -49,6 +63,7 @@ func runHeavyCompleteRefreshSession(
             try await normalizeLayoutReason()
             try await restoreDeskIfDisplaysChanged()
             if shouldLayoutWorkspaces {
+                MacApp.checkFramesOfAllWindows()
                 try await layoutWorkspaces()
                 recordDeskState()
                 checkMinimumSizesAfterLayout()
@@ -72,10 +87,14 @@ func runLightSession<T>(
     let state = signposter.beginInterval(#function, "event: \(event) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
     defer { signposter.endInterval(#function, state) }
     activeRefreshTask?.cancel() // Give priority to runSession
+    // The focus can't change while a window is dragged. Asking the app would wait for it, and it's slow to answer then
+    let isDragging = isDraggingWindowWithMouse
     return try await $refreshSessionEvent.withValue(event) {
-        let nativeFocused = try await getNativeFocusedWindow(.cancellable)
-        if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
-        updateFocusCache(nativeFocused)
+        if !isDragging {
+            let nativeFocused = try await getNativeFocusedWindow(.cancellable)
+            if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
+            updateFocusCache(nativeFocused)
+        }
         let focusBefore = globalFocus.windowOrNil
 
         await refreshModel_nonCancellable()
@@ -91,7 +110,8 @@ func runLightSession<T>(
             focusAfter?.nativeFocus() // syncFocusToMacOs
         }
         try await updateFocusedWindowBorder()
-        if !event.isFocusFollowsMouse { scheduleCancellableCompleteRefreshSession(event) }
+        // A drag gets one when the mouse button goes up. See: resetManipulatedWithMouseIfPossible
+        if !event.isFocusFollowsMouse && !isDraggingWindowWithMouse { scheduleCancellableCompleteRefreshSession(event) }
         return result
     }
 }
@@ -196,11 +216,18 @@ private func layoutWorkspaces() async throws {
     }
 
     // to reduce flicker, first unhide visible workspaces, then hide invisible ones
+    var shownApps: Set<MacApp> = []
     for monitor in monitors {
         let workspace = monitor.visibleWorkspace
-        workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
+        let windows = workspace.allLeafWindowsRecursive.map { $0 as! MacWindow } // todo as!
+        windows.forEach { $0.unhideFromCorner() }
         try await workspace.layoutWorkspace()
+        shownApps.formUnion(windows.map(\.macApp))
     }
+    let isHidingWindows = Workspace.all.contains { workspace in
+        !workspace.isVisible && workspace.allLeafWindowsRecursive.contains { !$0.isHiddenInCorner && !($0.parent is MacosHiddenAppsWindowsContainer) }
+    }
+    if isHidingWindows { await MacApp.waitForFrames(of: Array(shownApps), timeout: 0.2) }
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
         for window in workspace.allLeafWindowsRecursive {

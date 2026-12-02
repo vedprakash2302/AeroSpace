@@ -144,7 +144,7 @@ final class MacWindow: Window {
         guard let nodeMonitorInfo else { return }
         // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
         if !isHiddenInCorner {
-            guard let windowRect = try await getAxRect(.cancellable) else { return }
+            guard let windowRect = try await getQuickRect(.cancellable) else { return }
             // Check for isHiddenInCorner for the second time because of the suspension point above
             if !isHiddenInCorner {
                 let topLeftCorner = windowRect.topLeftCorner
@@ -160,7 +160,7 @@ final class MacWindow: Window {
         let p: Point
         switch corner {
             case .bottomLeftCorner:
-                guard let s = try await getAxSize(.cancellable) else { fallthrough }
+                guard let s = try await getQuickRect(.cancellable)?.size else { fallthrough }
                 // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
                 // todo this ad hoc won't be necessary once I implement optimization suggested by Zalim
                 let onePixelOffset = macApp.appId == .zoom ? .zero : Point(x: 1, y: -1)
@@ -261,6 +261,17 @@ final class MacWindow: Window {
 
     override func getAxRect(_ cm: CancellationMode) async throws -> Rect? {
         try await macApp.getAxRect(windowId, cm)
+    }
+
+    /// The rect from the window server, which doesn't wait for the app: an app can be slow to answer, e.g. while its window
+    /// is resized. From the app if a frame change is queued for the window: the app answers after it applies it
+    @MainActor override func getQuickRect(_ cm: CancellationMode) async throws -> Rect? {
+        if !macApp.hasPendingFrameChange(windowId), let nativeWindowId = macApp.nativeWindowId(of: windowId),
+           let rect = windowServerRect(nativeWindowId)
+        {
+            return rect
+        }
+        return try await getAxRect(cm)
     }
 }
 

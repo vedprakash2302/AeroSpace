@@ -2,11 +2,23 @@ import AppKit
 import Common
 
 @MainActor func normalizeLayoutReason() async throws {
-    for workspace in Workspace.all {
-        let windows: [Window] = workspace.allLeafWindowsRecursive
-        try await _normalizeLayoutReason(workspace: workspace, windows: windows)
+    // All the apps are asked at once, rather than one workspace and one app after another
+    let cm = CancellationMode.cancellable
+    let workspaces = Workspace.all.map { (workspace: $0, windows: $0.allLeafWindowsRecursive) }
+    let minimized = macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self)
+    let allWindows = workspaces.flatMap(\.windows) + minimized
+    let states = try await allWindows.mapConcurrentlyOnMain(cm) { try await $0.getMacosWindowNativeState(cm) }
+    let windowStates = Dictionary(zip(allWindows.map(\.windowId), states), uniquingKeysWith: { first, _ in first })
+    var hiddenApps: [pid_t: Bool] = [:]
+    if !config.automaticallyUnhideMacosHiddenApps {
+        let apps = Array(Set(allWindows.map(\.macAppUnsafe)))
+        let isHidden = try await apps.mapConcurrentlyOnMain(cm) { try await $0.isHidden(cm) }
+        hiddenApps = Dictionary(zip(apps.map(\.pid), isHidden), uniquingKeysWith: { first, _ in first })
     }
-    try await _normalizeLayoutReason(workspace: globalFocus.workspace, windows: macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self))
+    for (workspace, windows) in workspaces {
+        try await _normalizeLayoutReason(workspace: workspace, windows: windows, windowStates, hiddenApps)
+    }
+    try await _normalizeLayoutReason(workspace: globalFocus.workspace, windows: minimized, windowStates, hiddenApps)
     try await validateStillPopups()
 }
 
@@ -21,16 +33,14 @@ import Common
     }
 }
 
-@MainActor private func _normalizeLayoutReason(workspace: Workspace, windows: [Window]) async throws {
-    let cm = CancellationMode.cancellable
-    let states = try await windows.mapConcurrentlyOnMain(cm) { try await $0.getMacosWindowNativeState(cm) }
-    var hiddenApps: [pid_t: Bool] = [:]
-    if !config.automaticallyUnhideMacosHiddenApps {
-        for app in Set(windows.map(\.macAppUnsafe)) {
-            hiddenApps[app.pid] = try await app.isHidden(cm)
-        }
-    }
-    for (window, state) in zip(windows, states) {
+@MainActor private func _normalizeLayoutReason(
+    workspace: Workspace,
+    windows: [Window],
+    _ windowStates: [OpaqueWindowId: MacosWindowNativeState],
+    _ hiddenApps: [pid_t: Bool],
+) async throws {
+    for window in windows {
+        guard let state = windowStates[window.windowId] else { continue }
         let isMacosFullscreen = state == .nativeFullscreen
         let isMacosMinimized = state == .nativeMinimized
         let isMacosWindowOfHiddenApp = !isMacosFullscreen && !isMacosMinimized && hiddenApps[window.macAppUnsafe.pid] == true

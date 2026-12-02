@@ -1,5 +1,6 @@
 import Common
 import Foundation
+import os
 
 extension Thread {
     @discardableResult
@@ -20,21 +21,83 @@ extension Thread {
     ) async throws -> T { // todo try to convert to typed throws
         try checkCancellation(cm)
         let job = RunLoopJob(cm)
+        let continuation = JobContinuation<T>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
+                if !continuation.set(cont) { return }
                 // It's unsafe to implicitly cancel because cont.resume should be invoked exactly once
                 self.runInLoopAsync(job: job, autoCheckCancelled: false) { job in
                     do {
                         try job.checkCancellation()
-                        cont.resume(returning: try body(job))
+                        continuation.resume(returning: try body(job))
                     } catch {
                         if cm == .nonCancellable { die() }
-                        cont.resume(throwing: error)
+                        continuation.resume(throwing: error)
                     }
                 }
             }
         } onCancel: {
             job.cancel()
+            // Don't wait until the thread gets to the job: it can be busy with a slow app for a long time
+            if cm == .cancellable { continuation.cancel() }
+        }
+    }
+}
+
+/// Resumed once: by the job, or right away when the task is cancelled
+private final class JobContinuation<T>: Sendable {
+    private enum State: Sendable {
+        case waiting
+        case suspended(CheckedContinuation<T, any Error>)
+        case cancelledEarly
+        case resumed
+    }
+
+    private let state = OSAllocatedUnfairLock<State>(initialState: .waiting)
+
+    /// Returns false if the task was cancelled already. The continuation is resumed then
+    func set(_ cont: CheckedContinuation<T, any Error>) -> Bool {
+        let isCancelled = state.withLock { state in
+            if case .cancelledEarly = state {
+                state = .resumed
+                return true
+            }
+            state = .suspended(cont)
+            return false
+        }
+        if isCancelled { cont.resume(throwing: CancellationError()) }
+        return !isCancelled
+    }
+
+    func resume(returning value: sending T) {
+        takeContinuation()?.resume(returning: value)
+    }
+
+    func resume(throwing error: any Error) {
+        takeContinuation()?.resume(throwing: error)
+    }
+
+    func cancel() {
+        let cont: CheckedContinuation<T, any Error>? = state.withLock { state in
+            switch state {
+                case .waiting:
+                    state = .cancelledEarly
+                    return nil
+                case .suspended(let cont):
+                    state = .resumed
+                    return cont
+                case .cancelledEarly, .resumed:
+                    return nil
+            }
+        }
+        cont?.resume(throwing: CancellationError())
+    }
+
+    private func takeContinuation() -> CheckedContinuation<T, any Error>? {
+        state.withLock { state in
+            guard case .suspended(let cont) = state else { return nil }
+            state = .resumed
+            return cont
         }
     }
 }

@@ -175,6 +175,24 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
     scripting addition with SIP off for this. A focused tile under the corner covers the call.
   - **Limit: a call that is the app's only window isn't docked**, e.g. Zoom opened from a link with its home window
     closed. Title alone can't tell a meeting window from the main one.
+- **Done, to be measured live: performance.** Measured before (debug build, Time Profiler + frame-by-frame window
+  positions): a workspace switch took ~80 ms of AeroSpace work, an activation 100–150 ms before anything moved, the
+  desktop showed for ~28 ms between Cody leaving and Teams arriving, and dragged edges trailed by 68–83 ms.
+  - 68% of the main thread went to `Thread.callStackSymbols` on every tree unbind, and every refresh re-attached the
+    five force-assigned workspaces. Now raw return addresses are kept and symbolized only when printed, and a
+    workspace that's already in place isn't re-attached.
+  - A frame is set only if it changed, the app failed to set it, or the window moved since (checked against the
+    window server on AX moved/resized notifications). Every layout used to set every window's frame, including the
+    ones parked in the corner, and toggle `AXEnhancedUserInterface` around each (up to 283 ms for Outlook).
+  - Outgoing windows are hidden once the incoming apps have set their frames (at most 200 ms), so the desktop doesn't
+    show through between a fast app and a slow one.
+  - Activation lays out as soon as the focus moves to the app's workspace, before the full refresh.
+  - A cancelled AX job returns at once instead of waiting for a busy app's thread.
+  - During a drag: no AX calls to the dragged app (its rect comes from the window server), no full refresh per
+    resize event (one on mouse-up).
+  - Smaller: concurrent hidden/native state queries, activation policy cached for 5 s for background processes,
+    monitor infos cached within a main-queue job, menu bar model assigned only on change.
+  - `script/run-fork-app.sh` builds an optimized build by default (`--debug` for the debug one).
 
 ## Live test checklist
 

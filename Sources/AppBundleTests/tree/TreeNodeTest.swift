@@ -15,6 +15,14 @@ struct TreeNodeTest {
         #expect(window.parent == nil)
     }
 
+    @Test func testBindingWorkspaceToItsContainerAgainDoesNotDetachIt() {
+        let workspace = Workspace.get(byName: name)
+        let container = workspace.parent as! WorkspacesContainer
+        #expect(container.bindWorkspace(workspace))
+        #expect(workspace.parent === container)
+        #expect(workspace.unboundStacktrace == nil)
+    }
+
     @Test func testIsEffectivelyEmpty() {
         let workspace = Workspace.get(byName: name)
 
