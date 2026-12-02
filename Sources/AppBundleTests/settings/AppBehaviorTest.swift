@@ -18,7 +18,7 @@ struct AppBehaviorTest {
 
     private var knownApps: [AppIdentity] { [cody, edge, mail, mailspring, teams, zoom, aside, safari] }
 
-    /// Like the user's config: name rules, a calls rule, a scratchpad and floating by default
+    /// Like the user's config: name rules, a call exception, a scratchpad and floating by default
     private func userDoc() -> ConfigDocument {
         var errors: [ConfigParseDiagnostic] = []
         let root = parseToml(
@@ -88,7 +88,7 @@ struct AppBehaviorTest {
         assertEquals(safari.workspace, nil)
         #expect(!safari.isConfigured)
 
-        #expect(!doc.behavior(of: zoom).callsFollow) // Its exception is only for 'meeting'
+        #expect(doc.behavior(of: zoom).callsFollow) // By default
         assertEquals(doc.behavior(of: aside).layout, .popup)
         #expect(doc.everyOtherAppFloats)
     }
@@ -150,100 +150,44 @@ struct AppBehaviorTest {
         #expect(doc == original)
     }
 
-    @Test func testCallsFollow() {
+    @Test func testCallsFollowTeamsAndZoomByDefault() {
         var doc = userDoc()
         let original = doc
-        doc.setCallsFollow(true, of: teams, knownApps: knownApps)
         #expect(doc.behavior(of: teams).callsFollow)
-        let callsRule = doc.callsRuleIndex(teams)!
-        // It opens calls on the app's workspace, and nothing after it can end sticky
-        assertEquals(doc.rules[callsRule].commands, ["move-node-to-workspace 3", "sticky on"])
-        assertEquals(doc.rules[callsRule].checkFurtherCallbacks, false)
-        let call = WindowFacts(appId: teams.appId, appName: teams.name, title: "Meeting with Brian", workspace: "")
-        assertEquals(ruleVerdicts(doc.rules, call)[callsRule], .runs)
+        #expect(doc.behavior(of: zoom).callsFollow)
+        #expect(!doc.behavior(of: safari).callsFollow)
 
-        doc.setWorkspace("4", of: teams, knownApps: knownApps)
-        assertEquals(doc.rules[doc.callsRuleIndex(teams)!].commands, ["move-node-to-workspace 4", "sticky on"])
-        doc.setWorkspace("3", of: teams, knownApps: knownApps)
-
-        doc.setCallsFollow(false, of: teams, knownApps: knownApps)
-        #expect(doc == original)
-    }
-
-    @Test func testCallsRuleKeepsMoveFlagsAndLeavesHandMadeExceptions() {
-        var doc = userDoc()
-        doc.setCallsFollow(true, of: edge, knownApps: knownApps)
-        assertEquals(doc.rules[doc.callsRuleIndex(edge)!].commands, ["move-node-to-workspace --focus-follows-window 2", "sticky on"])
-
-        var handMade = parse(
-            """
-            [[on-window-detected]]
-            if.app-id = 'com.microsoft.teams2'
-            if.window-title-regex-substring = 'Meeting'
-            run = ['move-node-to-workspace 5', 'sticky on']
-            """,
-        )
-        handMade.setWorkspace("2", of: teams, knownApps: knownApps)
-        assertEquals(handMade.rules[0].commands, ["move-node-to-workspace 5", "sticky on"])
-        #expect(!handMade.behavior(of: teams).callsFollow)
-        handMade.setCallsFollow(false, of: teams, knownApps: knownApps)
-        assertEquals(handMade.rules[0].commands, ["move-node-to-workspace 5", "sticky on"])
-    }
-
-    @Test func testCallsToggleChangesItsOwnRule() {
-        var doc = userDoc()
-        let original = doc
-        doc.setCallsFollow(true, of: teams, knownApps: knownApps)
-        // A narrower exception, made by hand before it
-        var meeting = WindowRuleDraft()
-        meeting.appId = teams.appId
-        meeting.windowTitleRegexSubstring = "Meeting"
-        meeting.commands = ["move-node-to-workspace 5", "sticky on"]
-        var rules = doc.rules
-        rules.insert(meeting, at: doc.callsRuleIndex(teams)!)
-        doc.rules = rules
-        #expect(doc.isGeneratedCallsRule(doc.callsRuleIndex(teams)!))
-        doc.setWorkspace("4", of: teams, knownApps: knownApps)
-        assertEquals(doc.rules[doc.callsRuleIndex(teams)!].commands, ["move-node-to-workspace 4", "sticky on"])
-        doc.setWorkspace("3", of: teams, knownApps: knownApps)
-        doc.setCallsFollow(false, of: teams, knownApps: knownApps)
-        rules = doc.rules
-        rules.removeAll { $0 == meeting }
-        doc.rules = rules
-        #expect(doc == original)
-    }
-
-    @Test func testCallsFollowAfterANarrowerException() {
-        var doc = parse(
-            """
-            [[on-window-detected]]
-            if.app-id = 'com.microsoft.teams2'
-            if.window-title-regex-substring = 'Meeting'
-            run = ['move-node-to-workspace 5', 'sticky on']
-            """,
-        )
+        doc.setCallsFollow(false, of: teams)
         #expect(!doc.behavior(of: teams).callsFollow)
-        doc.setCallsFollow(true, of: teams, knownApps: knownApps)
-        #expect(doc.behavior(of: teams).callsFollow)
-        assertEquals(doc.rules.count, 2)
-        assertEquals(doc.rules[0].commands, ["move-node-to-workspace 5", "sticky on"])
-        #expect(doc.isGeneratedCallsRule(1))
-        let huddle = WindowFacts(appId: teams.appId, appName: teams.name, title: "Huddle", workspace: "")
-        assertEquals(ruleVerdicts(doc.rules, huddle)[1], .runs)
-        let meeting = WindowFacts(appId: teams.appId, appName: teams.name, title: "Meeting", workspace: "")
-        assertEquals(ruleVerdicts(doc.rules, meeting)[0], .runs)
+        assertEquals(doc.get(["extra-windows", "calls-follow-apps"]), .array([.string(zoom.appId)]))
+        doc.setCallsFollow(true, of: teams)
+        #expect(doc == original) // Back to the default, which isn't written down
+
+        #expect(!doc.hasOwnSettings(safari, knownApps: knownApps))
+        doc.setCallsFollow(true, of: safari)
+        #expect(doc.behavior(of: safari).callsFollow)
+        #expect(doc.hasOwnSettings(safari, knownApps: knownApps))
+        doc.resetApp(safari, knownApps: knownApps)
+        #expect(doc == original)
+        doc.setCallsFollow(false, of: zoom)
+        doc.resetApp(zoom, knownApps: knownApps)
+        #expect(doc.behavior(of: zoom).callsFollow)
     }
 
-    @Test func testCallsStayStickyForATiledApp() {
+    @Test func testOtherWindows() {
         var doc = userDoc()
-        doc.setLayout(.tile, of: teams, knownApps: knownApps)
-        doc.setCallsFollow(true, of: teams, knownApps: knownApps)
-        let call = WindowFacts(appId: teams.appId, appName: teams.name, title: "Meeting with Brian", workspace: "")
-        let verdicts = ruleVerdicts(doc.rules, call)
-        let commands = doc.rules.indices.filter { verdicts[$0] == .runs }.flatMap { doc.rules[$0].commands }
-        assertEquals(commands.last, "sticky on")
-        #expect(!commands.contains("layout tiling"))
-        assertEquals(doc.behavior(of: teams).layout, .tile)
+        let original = doc
+        #expect(!doc.behavior(of: edge).otherWindowsTile)
+        doc.setOtherWindowsTile(true, of: edge)
+        #expect(doc.behavior(of: edge).otherWindowsTile)
+        assertEquals(doc.get(["extra-windows", "tile-apps"]), .array([.string(edge.appId)]))
+        #expect(doc.hasOwnSettings(safari, knownApps: knownApps) == false)
+        doc.setOtherWindowsTile(true, of: safari)
+        #expect(doc.behavior(of: safari).isConfigured)
+        #expect(doc.configuredApps(knownApps: knownApps).contains(safari))
+        doc.resetApp(safari, knownApps: knownApps)
+        doc.setOtherWindowsTile(false, of: edge)
+        #expect(doc == original)
     }
 
     @Test func testPopup() {
@@ -341,19 +285,13 @@ struct AppBehaviorTest {
         #expect(doc == userDoc())
     }
 
-    @Test func testOnlyCallRulesAreCallsFollow() {
-        var doc = parse(
-            """
-            [[on-window-detected]]
-            if.app-name-regex-substring = 'Mail'
-            if.window-title-regex-substring = 'Login'
-            run = 'sticky on'
-            """,
-        )
-        #expect(!doc.behavior(of: mail).callsFollow)
-        doc.setCallsFollow(false, of: mail, knownApps: knownApps)
-        assertEquals(doc.rules.count, 1)
-        #expect(doc.behavior(of: zoom).callsFollow == false)
+    @Test func testCallsFollowWrittenToTheConfig() {
+        var doc = parse("")
+        doc.setCallsFollow(true, of: mail)
+        doc.setOtherWindowsTile(true, of: mail)
+        let config = parseConfig(doc.toml)
+        assertEquals(config.errors, [])
+        assertEquals(config.config.extraWindows, ExtraWindowsConfig(tileApps: [mail.appId], callsFollowApps: defaultCallsFollowApps + [mail.appId]))
     }
 
     @Test func testLayoutChangeKeepsLaterExceptions() {

@@ -448,6 +448,23 @@ radius = 10                   # Optional. Corner radius. Default: 10
 
 The border is hidden while windows are dragged with the mouse, and for macOS native fullscreen windows.
 
+[#extra-windows]
+=== Other windows of an app
+
+A window that opens while its app already has a tiled window floats at its own size, centered over the tiles of its workspace, so that the tiles stay as they are (e.g. an email being written, or a second browser window).
+The app's first window follows `on-window-detected` as usual, and a rule about the window's title that tiles it wins.
+Windows that were open before AeroSpace started, and the windows an app restores right after it launches, keep their place.
+
+Call and meeting windows (the title, up to the first ` | `, has `meeting`, `call`, `huddle` or `webinar`) of some apps follow you instead: they float, sticky, in the bottom-right corner of the focused workspace.
+The app's first window is never treated as a call.
+
+[source,toml]
+----
+[extra-windows]
+tile-apps = ['com.mitchellh.ghostty']                         # Their other windows tile like the main window. Default: []
+calls-follow-apps = ['com.microsoft.teams2', 'us.zoom.xos']  # Default: Microsoft Teams and Zoom
+----
+
 [#emulation-of-virtual-workspaces]
 == Emulation of virtual workspaces
 

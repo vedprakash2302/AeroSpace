@@ -105,7 +105,8 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
   - General: startup, layout, mouse, keyboard, config file editor, restore a backup, advanced options.
 - **`window-panel` command** (`alt-cmd-w` in the test config): a glass HUD over the focused window. Tile, float,
   every workspace, fill screen, send to a workspace, and "Always do this for <app>" which writes the app's rule
-  (for a call window: the "Calls follow me" rule). Keys: T F S M R 1–9, Esc.
+  (for another window of the app: its "Other windows" setting; for a call window: "Calls follow me"). Keys: T F S
+  M R 1–9, Esc.
 - Tested live: Edge Float → Tile wrote the Edge rule in place, ⌘Z restored the file byte for byte; Roomy preset
   changed only the built-in values, undone; key recording ⌥H → ⌥Y, undone; Teams "Calls follow me", undone;
   the panel's "Always do this" wrote an app-ID rule, undone from Settings; Esc and a second `window-panel` close it.
@@ -114,12 +115,31 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
   keyboard events (S, R, Esc) and a real ⌘Z. Synthetic keys from the GUI driver activate AeroSpace, which closes
   the panel, so panel keys have to be tested with real key events (`CGEvent` posted to the HID tap).
 - Reviewed in a loop (GPT-6.2 Astra, P0/P1 only) until clean, fixes in the "Settings: …" commits after the
-  redesign. "Calls follow me" is on only for a sticky rule with every call word (`meeting|call|huddle|webinar`);
-  narrower ones, like Zoom's `meeting` in the user's config, are ordinary exceptions. The rule it makes stops the
-  checks, copies the app's move command and is read-only in the exceptions sheet.
+  redesign. "Calls follow me" used to write a sticky rule by title; that's replaced by `[extra-windows]` (below),
+  because a title-only rule also matched the main Teams window ("Chat | Eske Team meeting").
 - Known limitations: choosing a layout for an app whose own rule continues to a later per-title exception that
   stops the checks (only in hand-written configs) can't beat a catch-all `layout floating` after it. The pane
   shows the effective layout, so it's visible. Fill Screen in the window panel isn't remembered.
+
+- **Done, tested live: one place per app (`[extra-windows]`, `tree/extraWindows.swift`).** A window that opens
+  while its app already has a tiled window floats at its own size, centred over the tiles of its workspace, so the
+  tiles don't reshuffle. It runs after `on-window-detected`, so an app rule like Teams' `layout tiling` no longer
+  tiles meeting or compose windows. A title rule that tiles still wins, and so does `layout --for-next-detected-window`.
+  - Call windows (an extra window whose title, up to the first ` | `, has `meeting|call|huddle|webinar`) of
+    `calls-follow-apps` (default: Teams, Zoom) go to the focused workspace, sticky and floating, docked
+    bottom-right at 30% × 35% of the screen (the app may keep it bigger). Titles set late are re-checked for 6 s.
+  - Settings: per app "Other windows: Float / Tile like the main window" (`tile-apps`) and "Calls follow me"
+    (`calls-follow-apps`). The window panel tiles once (T) or always (R → "Always do this for other <app> windows").
+  - Skipped: windows open at AeroSpace startup, and windows an app opens in its first 10 s (restored windows).
+  - Tested live with TextEdit (a tiling rule to workspace 4 and calls on): a second window floated centred
+    (656×422) with the tile untouched; a "Meeting join" window docked 559×355 bottom-right of workspace 1 and
+    followed me to other workspaces; closing it left Cody's tile as it was; a window opened in the background on
+    hidden workspace 4 showed up centred when switching there; panel T tiled it and R wrote `tile-apps`.
+  - **Limit: calls can't stay on top.** macOS only lets an app reorder its own windows. `kAXRaiseAction` on a
+    background app's window and `SLSOrderWindow` (error 1000) both leave it behind the active app; yabai needs its
+    scripting addition with SIP off for this. A focused tile under the corner covers the call.
+  - **Limit: a call that is the app's only window isn't docked**, e.g. Zoom opened from a link with its home window
+    closed. Title alone can't tell a meeting window from the main one.
 
 ## Live test checklist
 
@@ -265,6 +285,15 @@ i3-style: a scratchpad app lives only in the scratchpad. It is never tiled into 
 - **Configurable:** width, colour, a separate colour for floating windows, and corner radius (rounded corners
   matching macOS windows).
 
+## 6. One place per app
+
+- **The main window follows the app's setting** (Tile, Float or Pop-up).
+- **Other windows float.** A window that opens while the app already has a tiled window floats at its own size,
+  centred on the app's workspace, without reshuffling the tiles. Per app: "Tile like the main window".
+- **Calls follow me.** Meeting and call windows (never the main window) float on every workspace, docked compact
+  in a corner. On by default for Teams and Zoom.
+- **The window panel tiles a floating window once, or always.**
+
 ## Defaults chosen, not yet confirmed
 
 - **Config beats memory.** `workspace-to-monitor-force-assignment` wins over desk memory when they disagree.
@@ -278,3 +307,5 @@ i3-style: a scratchpad app lives only in the scratchpad. It is never tiled into 
 - **Scratchpads use the main window.** For apps with several windows, the scratchpad uses the main or most recent
   one.
 - **The border hides in native fullscreen.** It also hides while you're dragging a window.
+- **Other windows float for every app** unless it's in `tile-apps`, including a second browser or terminal window.
+- **Calls dock bottom-right** at 30% × 35% of the screen, clamped to 420–640 × 320–480 pt.

@@ -237,6 +237,24 @@ final class MacWindow: Window {
         try await macApp.getAxSize(windowId, cm)
     }
 
+    /// Moves a floating window to `rect` on `workspace`. If the workspace isn't visible, the window gets there once it's
+    /// shown
+    @MainActor
+    func placeFloatingWindow(_ rect: Rect, on workspace: Workspace) {
+        let monitorRect = workspace.workspaceMonitorInfo.rect
+        if workspace.isVisible {
+            restoreFloatingFrame(rect, monitorRect: monitorRect)
+            return
+        }
+        lastFloatingSize = rect.size
+        // Where unhideFromCorner puts it
+        prevUnhiddenProportionalPositionInsideWorkspaceRect = Point(
+            x: (rect.topLeftX - monitorRect.topLeftX) / monitorRect.width,
+            y: (rect.topLeftY - monitorRect.topLeftY) / monitorRect.height,
+        )
+        setAxFrame(nil, rect.size)
+    }
+
     override func setAxFrame(_ topLeft: Point?, _ size: CGSize?) {
         macApp.setAxFrame(windowId, topLeft, size)
     }
@@ -304,7 +322,9 @@ func runOnWindowDetected(ifConventional window: Window) async {
                 await LayoutCommand(args: LayoutCmdArgs(rawArgs: [], toggleBetween: [layout]))
                     .run(.defaultEnv.withWindowId(window.windowId), .emptyStdin)
             }
-            _ = await onWindowDetected(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut, window)
+            let isTiledByTitleRule = await runWindowDetectedCallbacks(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut, window).isTiledByTitleRule
+            // `layout --for-next-detected-window` is about this window in particular
+            if layout == nil { await handleExtraWindow(window, isTiledByTitleRule: isTiledByTitleRule) }
         case .macosPopupWindowsContainer, nil:
             break
     }
@@ -312,6 +332,11 @@ func runOnWindowDetected(ifConventional window: Window) async {
 
 @MainActor
 func onWindowDetected(_ env: CmdEnv, _ io: CmdIo, _ window: Window) async -> Int32ExitCode {
+    await runWindowDetectedCallbacks(env, io, window).exitCode
+}
+
+@MainActor
+private func runWindowDetectedCallbacks(_ env: CmdEnv, _ io: CmdIo, _ window: Window) async -> (exitCode: Int32ExitCode, isTiledByTitleRule: Bool) {
     broadcastEvent(.windowDetected(
         windowId: window.windowId,
         workspace: window.nodeWorkspace?.name,
@@ -319,13 +344,15 @@ func onWindowDetected(_ env: CmdEnv, _ io: CmdIo, _ window: Window) async -> Int
         appName: window.app.name,
     ))
     var lastExitCode = Int32ExitCode.succ
+    var isTiledByTitleRule = false
     for callback in config.onWindowDetected where await callback.matches(window) {
         lastExitCode = await callback.run.run(env.withWindowId(window.windowId), io)
+        if callback.tilesByTitle { isTiledByTitleRule = true }
         if !callback.checkFurtherCallbacks {
-            return lastExitCode
+            return (lastExitCode, isTiledByTitleRule)
         }
     }
-    return lastExitCode
+    return (lastExitCode, isTiledByTitleRule)
 }
 
 extension WindowDetectedCallback {

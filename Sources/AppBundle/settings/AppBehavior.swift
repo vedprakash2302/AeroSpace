@@ -22,22 +22,14 @@ struct AppBehavior: Equatable {
     var hasOwnLayout = false
     /// nil: windows open on the current workspace
     var workspace: String? = nil
-    /// Call and meeting windows are sticky
+    /// Call and meeting windows float on every workspace, docked in a corner. See: handleExtraWindow
     var callsFollow = false
+    /// Other windows tile like the main window, instead of floating over the tiles
+    var otherWindowsTile = false
     /// Every window of the app is sticky
     var alwaysSticky = false
-    /// The app has a rule of its own, a scratchpad or a calls rule
+    /// The app has a rule of its own, a scratchpad or settings for its other windows
     var isConfigured = false
-}
-
-/// Window title pattern of call and meeting windows, used by "Calls follow me"
-let callWindowTitlePattern = "meeting|call|huddle|webinar"
-
-/// A title pattern with every call word, in any order. One for only some of them, like `meeting`, is an ordinary
-/// exception: calls with other titles wouldn't follow
-private func isCallTitlePattern(_ pattern: String) -> Bool {
-    let words = Set(callWindowTitlePattern.split(separator: "|").map(String.init))
-    return Set(pattern.lowercased().split(separator: "|").map(String.init)) == words
 }
 
 extension WindowRuleDraft {
@@ -95,16 +87,6 @@ extension ConfigDocument {
         rules.firstIndex { $0.isAppWideRule && $0.appId == app.appId } ?? appRuleIndex(app)
     }
 
-    /// A rule that makes call windows of the app sticky. Other sticky exceptions are left to the exceptions editor
-    /// The one made by "Calls follow me" comes first, even if a narrower exception is before it
-    @MainActor func callsRuleIndex(_ app: AppIdentity) -> Int? {
-        rules.firstIndex { $0.appId == app.appId && $0.isGeneratedCallsRule && $0.commands.contains("sticky on") }
-            ?? rules.firstIndex { $0.isException(of: app) && $0.commands.contains("sticky on") && isCallTitlePattern($0.windowTitleRegexSubstring) }
-    }
-
-    /// Made by "Calls follow me", so it's changed with that toggle
-    func isGeneratedCallsRule(_ index: Int) -> Bool { rules[index].isGeneratedCallsRule }
-
     /// The rule is about apps by name, and other known apps have that name too
     @MainActor func isShared(_ index: Int, _ app: AppIdentity, _ knownApps: [AppIdentity]) -> Bool {
         let rule = rules[index]
@@ -116,17 +98,18 @@ extension ConfigDocument {
     }
 
     /// Commands that run for an ordinary window of the app, in order
-    @MainActor private func commandsThatRun(_ app: AppIdentity, title: String = "") -> [(index: Int, command: String)] {
-        let facts = WindowFacts(appId: app.appId, appName: app.name, title: title, workspace: "")
+    @MainActor private func commandsThatRun(_ app: AppIdentity) -> [(index: Int, command: String)] {
+        let facts = WindowFacts(appId: app.appId, appName: app.name, title: "", workspace: "")
         let verdicts = ruleVerdicts(rules, facts)
         return rules.indices.filter { verdicts[$0] == .runs }.flatMap { index in rules[index].commands.map { (index, $0) } }
     }
 
     @MainActor func behavior(of app: AppIdentity) -> AppBehavior {
         var result = AppBehavior()
-        result.callsFollow = callsRuleIndex(app) != nil
+        result.callsFollow = callsFollowApps.contains(app.appId)
+        result.otherWindowsTile = tileApps.contains(app.appId)
         let ownRule = ownRuleIndexIfAny(app)
-        result.isConfigured = ownRule != nil || result.callsFollow || scratchpadName(appId: app.appId) != nil
+        result.isConfigured = ownRule != nil || hasOtherWindowsSettings(app) || scratchpadName(appId: app.appId) != nil
         if scratchpadName(appId: app.appId) != nil {
             result.layout = .popup
             result.hasOwnLayout = true
@@ -231,7 +214,6 @@ extension ConfigDocument {
                 case (nil, nil): break
             }
         }
-        syncCallsWorkspace(app)
     }
 
     @MainActor mutating func setAlwaysSticky(_ isOn: Bool, of app: AppIdentity, knownApps: [AppIdentity]) {
@@ -242,47 +224,12 @@ extension ConfigDocument {
         }
     }
 
-    @MainActor mutating func setCallsFollow(_ isOn: Bool, of app: AppIdentity, knownApps: [AppIdentity]) {
-        let index = callsRuleIndex(app)
-        if isOn == (index != nil) { return }
-        var rules = rules
-        if let index {
-            if isShared(index, app, knownApps) { return } // It's about other apps too
-            rules[index].commands.removeAll { $0 == "sticky on" }
-            // The workspace was copied from the app's rule. See below
-            if rules[index].isGeneratedCallsRule { rules[index].commands.removeAll { workspaceOfMoveCommand($0) != nil } }
-            if rules[index].commands.isEmpty { rules.remove(at: index) }
-        } else {
-            var rule = WindowRuleDraft()
-            rule.appId = app.appId
-            rule.windowTitleRegexSubstring = callWindowTitlePattern
-            // The checks stop here: a later 'layout tiling', e.g. in the app's own rule, would end sticky. The workspace
-            // the app opens on is copied, and kept in sync by setWorkspace
-            rule.commands = appMoveCommand(app).map { [$0] } ?? []
-            rule.commands.append("sticky on")
-            rules.insert(rule, at: appRuleIndex(app) ?? rules.firstIndex(where: \.isEveryWindowRule) ?? rules.count)
-        }
-        self.rules = rules
-    }
-
-    /// The calls rule made by setCallsFollow opens calls on the same workspace as the app's other windows
-    @MainActor private mutating func syncCallsWorkspace(_ app: AppIdentity) {
-        guard let index = rules.firstIndex(where: { $0.appId == app.appId && $0.isGeneratedCallsRule }) else { return }
-        var rules = rules
-        rules[index].commands.removeAll { workspaceOfMoveCommand($0) != nil }
-        if let move = appMoveCommand(app) { rules[index].commands.insert(move, at: 0) }
-        self.rules = rules
-    }
-
-    /// The command that moves an ordinary window of the app to its workspace, with its flags
-    @MainActor private func appMoveCommand(_ app: AppIdentity) -> String? {
-        commandsThatRun(app).last { workspaceOfMoveCommand($0.command) != nil }?.command
-    }
-
-    /// Removes what's only about this app: its own rules, pop-up and calls rule. Rules shared with other apps stay
+    /// Removes what's only about this app: its own rules, pop-up and settings for its other windows. Rules shared with
+    /// other apps stay
     @MainActor mutating func resetApp(_ app: AppIdentity, knownApps: [AppIdentity]) {
         if let scratchpad = scratchpadName(appId: app.appId) { removeScratchpad(scratchpad) }
-        setCallsFollow(false, of: app, knownApps: knownApps)
+        setOtherWindowsTile(false, of: app)
+        setCallsFollow(defaultCallsFollowApps.contains(app.appId), of: app)
         var rules = rules
         rules.removeAll { $0.isAppWideRule && $0.appId == app.appId }
         self.rules = rules
@@ -301,8 +248,7 @@ extension ConfigDocument {
 
     /// Something that Reset to Default would remove
     @MainActor func hasOwnSettings(_ app: AppIdentity, knownApps: [AppIdentity]) -> Bool {
-        if scratchpadName(appId: app.appId) != nil { return true }
-        if let index = callsRuleIndex(app), !isShared(index, app, knownApps) { return true }
+        if scratchpadName(appId: app.appId) != nil || hasOtherWindowsSettings(app) { return true }
         return rules.indices.contains { rules[$0].isAppWideRule && rules[$0].targets(app) && !isShared($0, app, knownApps) }
     }
 
@@ -386,16 +332,44 @@ extension ConfigDocument {
             }
         }
         for (_, scratchpad) in scratchpads where !scratchpad.appId.isEmpty { add(app(scratchpad.appId)) }
+        for appId in tileApps + callsFollowApps.filter({ !defaultCallsFollowApps.contains($0) }) { add(app(appId)) }
         return result
+    }
+
+    // MARK: - Other windows
+
+    /// Apps whose other windows tile like the main window. See: ExtraWindowsConfig
+    var tileApps: [String] { appList("tile-apps") ?? [] }
+
+    /// Apps whose call windows follow the user. Teams and Zoom, unless the config says otherwise
+    var callsFollowApps: [String] { appList("calls-follow-apps") ?? defaultCallsFollowApps }
+
+    mutating func setOtherWindowsTile(_ isOn: Bool, of app: AppIdentity) {
+        setAppList("tile-apps", tileApps, app.appId, isOn, default: [])
+    }
+
+    mutating func setCallsFollow(_ isOn: Bool, of app: AppIdentity) {
+        setAppList("calls-follow-apps", callsFollowApps, app.appId, isOn, default: defaultCallsFollowApps)
+    }
+
+    /// Different from the defaults
+    private func hasOtherWindowsSettings(_ app: AppIdentity) -> Bool {
+        tileApps.contains(app.appId) || callsFollowApps.contains(app.appId) != defaultCallsFollowApps.contains(app.appId)
+    }
+
+    private func appList(_ key: String) -> [String]? {
+        get(["extra-windows", key])?.asArrayOrNil?.compactMap(\.asStringOrNil)
+    }
+
+    private mutating func setAppList(_ key: String, _ list: [String], _ appId: String, _ isOn: Bool, default: [String]) {
+        var list = list.filter { $0 != appId }
+        if isOn { list.append(appId) }
+        // Left out while it's the default, like a key that was never set
+        set(["extra-windows", key], Set(list) == Set(`default`) ? nil : .array(list.map { .string($0) }))
     }
 }
 
 extension WindowRuleDraft {
-    /// Made by "Calls follow me", so its workspace follows the app's. Exceptions made by hand are left as they are
-    fileprivate var isGeneratedCallsRule: Bool {
-        windowTitleRegexSubstring == callWindowTitlePattern && !checkFurtherCallbacks
-    }
-
     /// The rule may match a window of the app, depending on its title, workspace or a command
     @MainActor fileprivate func couldMatchSomeWindow(of app: AppIdentity) -> Bool {
         if commandCondition != nil { return true }

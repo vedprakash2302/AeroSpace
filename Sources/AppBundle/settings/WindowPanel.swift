@@ -153,6 +153,8 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var isFloating = false
     @Published private(set) var isSticky = false
     @Published private(set) var isFullscreen = false
+    /// It opened while the app already had a window. See: handleExtraWindow
+    @Published private(set) var extraWindow: ExtraWindowKind? = nil
     /// Changes are also saved as a rule for every window of the app
     @Published private(set) var remembers = false
     @Published private(set) var workspaceNames: [String] = []
@@ -176,11 +178,12 @@ final class WindowPanelState: ObservableObject {
         isFloating = window.isFloating
         isSticky = window.isSticky
         isFullscreen = window.isFullscreen
+        extraWindow = window.extraWindow
     }
 
-    /// The title says it's a call or a meeting
+    /// Docked as a call, or another window of the app whose title says it's a call. The main window never is
     var isCallWindow: Bool {
-        CaseInsensitiveRegex.new(callWindowTitlePattern).getIgnoringErrorsOrNil().map { title.contains(caseInsensitiveRegex: $0) } ?? false
+        extraWindow == .call || extraWindow != nil && isCallTitle(title)
     }
 
     func perform(_ action: Action) async {
@@ -189,6 +192,7 @@ final class WindowPanelState: ObservableObject {
         let app = app
         let remembers = remembers
         let isCallWindow = isCallWindow
+        let isExtraWindow = extraWindow != nil
         let command: String = switch action {
             case .layout(let layout): layout == .float ? "layout floating" : "layout tiling"
             case .sticky(let isOn): isOn ? "sticky on" : "sticky off"
@@ -196,7 +200,7 @@ final class WindowPanelState: ObservableObject {
             case .send(let workspace): "move-node-to-workspace \(workspace)"
         }
         let problem = await SettingsModel.shared.run(command, windowId: windowId)
-        if remembers { remember(action, app: app, isCallWindow: isCallWindow) }
+        if remembers { remember(action, app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow) }
         if windowId != self.windowId { return }
         self.problem = problem
         refresh()
@@ -205,16 +209,18 @@ final class WindowPanelState: ObservableObject {
     func setRemembers(_ isOn: Bool) {
         remembers = isOn
         guard isOn else { return }
+        let isExtraWindow = extraWindow != nil
         if isSticky && isCallWindow {
             // Only about calls. The window floats because it's sticky, which says nothing about other windows of the app
-            remember(.sticky(true), app: app, isCallWindow: true)
+            remember(.sticky(true), app: app, isCallWindow: true, isExtraWindow: isExtraWindow)
         } else {
-            remember(.layout(isFloating ? .float : .tile), app: app, isCallWindow: isCallWindow)
-            if isSticky { remember(.sticky(true), app: app, isCallWindow: isCallWindow) }
+            remember(.layout(isFloating ? .float : .tile), app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow)
+            if isSticky { remember(.sticky(true), app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow) }
         }
     }
 
-    private func remember(_ action: Action, app: AppIdentity, isCallWindow: Bool) {
+    /// For another window of the app, the layout is remembered for the app's other windows. See: handleExtraWindow
+    private func remember(_ action: Action, app: AppIdentity, isCallWindow: Bool, isExtraWindow: Bool) {
         let model = SettingsModel.shared
         if app.appId.isEmpty { return }
         model.edit { doc in
@@ -222,11 +228,13 @@ final class WindowPanelState: ObservableObject {
             switch action {
                 // A pop-up window floats, which isn't a reason to stop it being a pop-up
                 case .layout where doc.scratchpadName(appId: app.appId) != nil: break
+                case .layout(let layout) where isExtraWindow:
+                    doc.setOtherWindowsTile(layout == .tile, of: app)
+                    // Like the main window, so that one tiles too
+                    if layout == .tile && doc.behavior(of: app).layout != .tile { doc.setLayout(.tile, of: app, knownApps: knownApps) }
                 case .layout(let layout): doc.setLayout(layout, of: app, knownApps: knownApps)
-                case .sticky(true) where isCallWindow: doc.setCallsFollow(true, of: app, knownApps: knownApps)
-                case .sticky(let isOn):
-                    if !isOn { doc.setCallsFollow(false, of: app, knownApps: knownApps) }
-                    doc.setAlwaysSticky(isOn, of: app, knownApps: knownApps)
+                case .sticky(let isOn) where isCallWindow: doc.setCallsFollow(isOn, of: app)
+                case .sticky(let isOn): doc.setAlwaysSticky(isOn, of: app, knownApps: knownApps)
                 case .send(let workspace): doc.setWorkspace(workspace, of: app, knownApps: knownApps)
                 case .fullscreen: break
             }
@@ -314,7 +322,8 @@ private struct WindowPanelView: View {
     }
 
     private var rememberTitle: String {
-        state.isSticky && state.isCallWindow ? "Always do this for \(state.app.name) calls" : "Always do this for \(state.app.name)"
+        if state.isSticky && state.isCallWindow { return "Always do this for \(state.app.name) calls" }
+        return state.extraWindow != nil ? "Always do this for other \(state.app.name) windows" : "Always do this for \(state.app.name)"
     }
 }
 

@@ -50,6 +50,8 @@ func setUpWorkspacesForTests() {
     config.enableNormalizationFlattenContainers = false // Make layout tests more predictable
     config.enableNormalizationOppositeOrientationForNestedContainers = false // Make layout tests more predictable
     config.defaultRootContainerOrientation = .horizontal // Make default layout predictable
+    // Tests open many windows of the one test app. Their other windows would float. See: ExtraWindowsTest
+    config.extraWindows.tileApps = [TestApp.shared.rawAppBundleId.orDie()]
 
     // Don't create any bindings and workspaces for tests
     config.modes = [mainModeId: Mode(bindings: [:])]

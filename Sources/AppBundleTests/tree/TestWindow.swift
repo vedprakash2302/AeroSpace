@@ -5,6 +5,7 @@ import Common
 final class TestWindow: Window, CustomStringConvertible {
     private var _rect: Rect?
     var isMacosFullscreenForTest = false
+    var titleForTests: String? = nil
 
     @MainActor
     private init(_ id: OpaqueWindowId, _ parent: NonLeafTreeNodeObject, _ adaptiveWeight: CGFloat, _ rect: Rect?) {
@@ -32,7 +33,7 @@ final class TestWindow: Window, CustomStringConvertible {
         unbindFromParent()
     }
 
-    override func getTitle(_ cm: CancellationMode) async throws -> String { description }
+    override func getTitle(_ cm: CancellationMode) async throws -> String { titleForTests ?? description }
 
     @MainActor override func getAxRect(_ cm: CancellationMode) async throws -> Rect? { // todo change to not Optional
         _rect

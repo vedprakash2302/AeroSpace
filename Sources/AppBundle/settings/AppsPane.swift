@@ -279,6 +279,19 @@ private struct AppDetail: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 Text(layoutHint(behavior)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if behavior.layout == .tile {
+                    Picker(selection: model.binding({ $0.behavior(of: app).otherWindowsTile }, { $0.setOtherWindowsTile($1, of: app) })) {
+                        Text("Float").tag(false)
+                        Text("Tile like the main window").tag(true)
+                    } label: {
+                        RowLabel(
+                            title: "Other windows",
+                            detail: behavior.otherWindowsTile
+                                ? "A second window takes a tile too."
+                                : "A second window, like an email you're writing, floats over the tiles at its own size.",
+                        )
+                    }
+                }
             } header: {
                 Text("Windows")
             }
@@ -298,8 +311,8 @@ private struct AppDetail: View {
                     Toggle(isOn: model.binding({ $0.behavior(of: app).alwaysSticky }, { $0.setAlwaysSticky($1, of: app, knownApps: model.knownApps) })) {
                         RowLabel(title: "On every workspace", detail: "Its windows float and stay visible when you switch workspaces")
                     }
-                    Toggle(isOn: model.binding({ $0.behavior(of: app).callsFollow }, { $0.setCallsFollow($1, of: app, knownApps: model.knownApps) })) {
-                        RowLabel(title: "Calls follow me", detail: "Meeting and call windows stay visible when you switch workspaces")
+                    Toggle(isOn: model.binding({ $0.behavior(of: app).callsFollow }, { $0.setCallsFollow($1, of: app) })) {
+                        RowLabel(title: "Calls follow me", detail: "Meeting and call windows float in the bottom-right corner, on every workspace")
                     }
                 }
             }
@@ -439,7 +452,6 @@ private struct ExceptionsSheet: View {
                         model: model,
                         index: index,
                         isShared: model.doc.isShared(index, app, model.knownApps),
-                        isCallsRule: model.doc.isGeneratedCallsRule(index),
                     )
                 }
                 Section("New exception") {
@@ -469,9 +481,8 @@ private struct ExceptionsSheet: View {
         rule.windowTitleRegexSubstring = title
         rule.commands = ["layout floating"]
         var rules = model.doc.rules
-        // Before the calls rule and the app's own rule, so that it wins over them
-        let before = [model.doc.callsRuleIndex(app), model.doc.appRuleIndex(app)].compactMap { $0 }.min()
-        rules.insert(rule, at: before ?? rules.firstIndex(where: \.isEveryWindowRule) ?? rules.count)
+        // Before the app's own rule, so that it wins over it
+        rules.insert(rule, at: model.doc.appRuleIndex(app) ?? rules.firstIndex(where: \.isEveryWindowRule) ?? rules.count)
         model.doc.rules = rules
         newTitle = ""
     }
@@ -482,8 +493,6 @@ private struct ExceptionEditor: View {
     let index: Int
     /// About other apps too. It's edited in All Rules, so that those apps aren't changed by accident
     let isShared: Bool
-    /// Made by "Calls follow me", and changed with it
-    let isCallsRule: Bool
     @State private var title = ""
 
     private var rule: Binding<WindowRuleDraft> {
@@ -527,15 +536,11 @@ private struct ExceptionEditor: View {
                     }
                 }
             }
-            .disabled(isShared || isCallsRule)
+            .disabled(isShared)
         } header: {
-            Text(rule.wrappedValue.windowTitleRegexSubstring == callWindowTitlePattern
-                ? "Calls and meetings"
-                : "Windows named “\(rule.wrappedValue.windowTitleRegexSubstring)”")
+            Text("Windows named “\(rule.wrappedValue.windowTitleRegexSubstring)”")
         } footer: {
-            if isCallsRule {
-                Text("Made by “Calls follow me”. Turn that off to remove it.").font(.caption).foregroundStyle(.secondary)
-            } else if isShared {
+            if isShared {
                 Text("This exception is about other apps too (“\(rule.wrappedValue.appNameRegexSubstring)”). Change it in All Rules.")
                     .font(.caption).foregroundStyle(.secondary)
             }

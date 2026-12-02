@@ -64,6 +64,7 @@ struct Config: Withable {
     /// Scratchpad name -> scratchpad
     var scratchpads: [String: Scratchpad] = [:]
     var focusedBorder: FocusedBorderConfig = FocusedBorderConfig()
+    var extraWindows: ExtraWindowsConfig = ExtraWindowsConfig()
 }
 
 struct FocusFollowsMouse: Withable {
