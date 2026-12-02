@@ -34,6 +34,12 @@ struct AppBehavior: Equatable {
 let callWindowTitlePattern = "meeting|call|huddle|webinar"
 
 /// A title pattern made only of call words, like `meeting` or `call|huddle`
+/// Every word of the pattern is a word of the other one
+private func isCallTitlePattern(_ pattern: String, coveredBy other: String) -> Bool {
+    let words = Set(other.lowercased().split(separator: "|").map(String.init))
+    return pattern.lowercased().split(separator: "|").allSatisfy { words.contains(String($0)) }
+}
+
 private func isCallTitlePattern(_ pattern: String) -> Bool {
     let words = Set(callWindowTitlePattern.split(separator: "|").map(String.init))
     let parts = pattern.lowercased().split(separator: "|").map(String.init)
@@ -243,7 +249,13 @@ extension ConfigDocument {
     }
 
     @MainActor mutating func setCallsFollow(_ isOn: Bool, of app: AppIdentity, knownApps: [AppIdentity]) {
-        let index = callsRuleIndex(app)
+        var index = callsRuleIndex(app)
+        // A rule made by hand for some of the call words, like 'meeting', is kept, and the rest are added after it
+        if isOn, let found = index, !rules[found].isGeneratedCallsRule,
+           !isCallTitlePattern(callWindowTitlePattern, coveredBy: rules[found].windowTitleRegexSubstring)
+        {
+            index = nil
+        }
         if isOn == (index != nil) { return }
         var rules = rules
         if let index {

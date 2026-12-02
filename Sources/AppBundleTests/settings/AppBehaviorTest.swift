@@ -212,6 +212,25 @@ struct AppBehaviorTest {
         #expect(doc == original)
     }
 
+    @Test func testCallsFollowAfterANarrowerException() {
+        var doc = parse(
+            """
+            [[on-window-detected]]
+            if.app-id = 'com.microsoft.teams2'
+            if.window-title-regex-substring = 'Meeting'
+            run = ['move-node-to-workspace 5', 'sticky on']
+            """,
+        )
+        doc.setCallsFollow(true, of: teams, knownApps: knownApps)
+        assertEquals(doc.rules.count, 2)
+        assertEquals(doc.rules[0].commands, ["move-node-to-workspace 5", "sticky on"])
+        #expect(doc.isGeneratedCallsRule(1))
+        let huddle = WindowFacts(appId: teams.appId, appName: teams.name, title: "Huddle", workspace: "")
+        assertEquals(ruleVerdicts(doc.rules, huddle)[1], .runs)
+        let meeting = WindowFacts(appId: teams.appId, appName: teams.name, title: "Meeting", workspace: "")
+        assertEquals(ruleVerdicts(doc.rules, meeting)[0], .runs)
+    }
+
     @Test func testCallsStayStickyForATiledApp() {
         var doc = userDoc()
         doc.setLayout(.tile, of: teams, knownApps: knownApps)
