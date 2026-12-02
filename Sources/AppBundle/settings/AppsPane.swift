@@ -464,8 +464,9 @@ private struct ExceptionsSheet: View {
         rule.windowTitleRegexSubstring = title
         rule.commands = ["layout floating"]
         var rules = model.doc.rules
-        // Before the app's own rule, so that it wins
-        rules.insert(rule, at: model.doc.appRuleIndex(app) ?? rules.firstIndex(where: \.isEveryWindowRule) ?? rules.count)
+        // Before the calls rule and the app's own rule, so that it wins over them
+        let before = [model.doc.callsRuleIndex(app), model.doc.appRuleIndex(app)].compactMap { $0 }.min()
+        rules.insert(rule, at: before ?? rules.firstIndex(where: \.isEveryWindowRule) ?? rules.count)
         model.doc.rules = rules
         newTitle = ""
     }

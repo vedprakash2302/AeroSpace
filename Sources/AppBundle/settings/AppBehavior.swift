@@ -245,7 +245,7 @@ extension ConfigDocument {
             if isShared(index, app, knownApps) { return } // It's about other apps too
             rules[index].commands.removeAll { $0 == "sticky on" }
             // The workspace was copied from the app's rule. See below
-            if !rules[index].checkFurtherCallbacks { rules[index].commands.removeAll { workspaceOfMoveCommand($0) != nil } }
+            if rules[index].isGeneratedCallsRule { rules[index].commands.removeAll { workspaceOfMoveCommand($0) != nil } }
             if rules[index].commands.isEmpty { rules.remove(at: index) }
         } else {
             var rule = WindowRuleDraft()
@@ -253,7 +253,7 @@ extension ConfigDocument {
             rule.windowTitleRegexSubstring = callWindowTitlePattern
             // The checks stop here: a later 'layout tiling', e.g. in the app's own rule, would end sticky. The workspace
             // the app opens on is copied, and kept in sync by setWorkspace
-            rule.commands = behavior(of: app).workspace.map { [moveToWorkspacePrefix + $0] } ?? []
+            rule.commands = appMoveCommand(app).map { [$0] } ?? []
             rule.commands.append("sticky on")
             rules.insert(rule, at: appRuleIndex(app) ?? rules.firstIndex(where: \.isEveryWindowRule) ?? rules.count)
         }
@@ -262,11 +262,16 @@ extension ConfigDocument {
 
     /// The calls rule made by setCallsFollow opens calls on the same workspace as the app's other windows
     @MainActor private mutating func syncCallsWorkspace(_ app: AppIdentity) {
-        guard let index = callsRuleIndex(app), rules[index].appId == app.appId, !rules[index].checkFurtherCallbacks else { return }
+        guard let index = callsRuleIndex(app), rules[index].appId == app.appId, rules[index].isGeneratedCallsRule else { return }
         var rules = rules
         rules[index].commands.removeAll { workspaceOfMoveCommand($0) != nil }
-        if let workspace = behavior(of: app).workspace { rules[index].commands.insert(moveToWorkspacePrefix + workspace, at: 0) }
+        if let move = appMoveCommand(app) { rules[index].commands.insert(move, at: 0) }
         self.rules = rules
+    }
+
+    /// The command that moves an ordinary window of the app to its workspace, with its flags
+    @MainActor private func appMoveCommand(_ app: AppIdentity) -> String? {
+        commandsThatRun(app).last { workspaceOfMoveCommand($0.command) != nil }?.command
     }
 
     /// Removes what's only about this app: its own rules, pop-up and calls rule. Rules shared with other apps stay
@@ -381,6 +386,11 @@ extension ConfigDocument {
 }
 
 extension WindowRuleDraft {
+    /// Made by "Calls follow me", so its workspace follows the app's. Exceptions made by hand are left as they are
+    fileprivate var isGeneratedCallsRule: Bool {
+        windowTitleRegexSubstring == callWindowTitlePattern && !checkFurtherCallbacks
+    }
+
     /// The rule may match a window of the app, depending on its title, workspace or a command
     @MainActor fileprivate func couldMatchSomeWindow(of app: AppIdentity) -> Bool {
         if commandCondition != nil { return true }

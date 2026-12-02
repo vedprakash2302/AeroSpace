@@ -170,6 +170,25 @@ struct AppBehaviorTest {
         #expect(doc == original)
     }
 
+    @Test func testCallsRuleKeepsMoveFlagsAndLeavesHandMadeExceptions() {
+        var doc = userDoc()
+        doc.setCallsFollow(true, of: edge, knownApps: knownApps)
+        assertEquals(doc.rules[doc.callsRuleIndex(edge)!].commands, ["move-node-to-workspace --focus-follows-window 2", "sticky on"])
+
+        var handMade = parse(
+            """
+            [[on-window-detected]]
+            if.app-id = 'com.microsoft.teams2'
+            if.window-title-regex-substring = 'Meeting'
+            run = ['move-node-to-workspace 5', 'sticky on']
+            """,
+        )
+        handMade.setWorkspace("2", of: teams, knownApps: knownApps)
+        assertEquals(handMade.rules[0].commands, ["move-node-to-workspace 5", "sticky on"])
+        handMade.setCallsFollow(false, of: teams, knownApps: knownApps)
+        assertEquals(handMade.rules[0].commands, ["move-node-to-workspace 5"])
+    }
+
     @Test func testCallsStayStickyForATiledApp() {
         var doc = userDoc()
         doc.setLayout(.tile, of: teams, knownApps: knownApps)
