@@ -25,6 +25,35 @@ struct LookPane: View {
                 .padding(.vertical, 6)
             }
             Section {
+                Toggle("Border around the focused window", isOn: borderEnabled)
+                if borderEnabled.wrappedValue {
+                    LabeledContent("Thickness") {
+                        HStack {
+                            Slider(value: intBinding(["focused-border", "width"], default: 0, removeAt: nil), in: 1 ... 12, step: 1)
+                            Text("\(model.doc.get(["focused-border", "width"])?.asIntOrNil ?? 0) pt").monospacedDigit().foregroundStyle(.secondary)
+                                .frame(width: 40, alignment: .trailing)
+                        }
+                    }
+                    LabeledContent("Corner roundness") {
+                        HStack {
+                            Slider(value: intBinding(["focused-border", "radius"], default: 10, removeAt: 10), in: 0 ... 24, step: 1)
+                            Text("\(model.doc.get(["focused-border", "radius"])?.asIntOrNil ?? 10) pt").monospacedDigit().foregroundStyle(.secondary)
+                                .frame(width: 40, alignment: .trailing)
+                        }
+                    }
+                    ColorRow(title: "Color", color: colorBinding(["focused-border", "color"], fallback: FocusedBorderConfig().color))
+                    Toggle("Different color for floating windows", isOn: floatingColorEnabled)
+                    if floatingColorEnabled.wrappedValue {
+                        ColorRow(title: "Floating window color", color: colorBinding(["focused-border", "floating-color"], fallback: FocusedBorderConfig().color))
+                    }
+                }
+            } header: {
+                Text("Border")
+            } footer: {
+                Text("Only around the window you're using. Not while another app is in front, for hidden apps, while you drag a window, or in macOS fullscreen.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
                 if model.doc.hasBuiltInGaps {
                     Picker("Display", selection: $target) {
                         Text("Other displays").tag(GapTarget.everyDisplay)
@@ -57,34 +86,6 @@ struct LookPane: View {
                 }
             } header: {
                 Text("Spacing")
-            }
-            Section {
-                Toggle("Border around the focused window", isOn: borderEnabled)
-                if borderEnabled.wrappedValue {
-                    LabeledContent("Thickness") {
-                        HStack {
-                            Slider(value: intBinding(["focused-border", "width"], default: 0, removeAt: nil), in: 1 ... 12, step: 1)
-                            Text("\(model.doc.get(["focused-border", "width"])?.asIntOrNil ?? 0) pt").monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 40, alignment: .trailing)
-                        }
-                    }
-                    LabeledContent("Corner roundness") {
-                        HStack {
-                            Slider(value: intBinding(["focused-border", "radius"], default: 10, removeAt: 10), in: 0 ... 24, step: 1)
-                            Text("\(model.doc.get(["focused-border", "radius"])?.asIntOrNil ?? 10) pt").monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 40, alignment: .trailing)
-                        }
-                    }
-                    ColorRow(title: "Color", color: colorBinding(["focused-border", "color"], fallback: FocusedBorderConfig().color))
-                    Toggle("Different color for floating windows", isOn: floatingColorEnabled)
-                    if floatingColorEnabled.wrappedValue {
-                        ColorRow(title: "Floating window color", color: colorBinding(["focused-border", "floating-color"], fallback: FocusedBorderConfig().color))
-                    }
-                }
-            } header: {
-                Text("Focused window")
-            } footer: {
-                Text("The border hides while you drag a window, and for macOS fullscreen windows.").font(.caption).foregroundStyle(.secondary)
             }
         }
         .onAppear {

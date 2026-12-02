@@ -82,6 +82,10 @@ private final class BorderView: NSView {
           NSEvent.pressedMouseButtons & 1 == 0, // Hide while windows are dragged
           let window = globalFocus.windowOrNil as? MacWindow,
           window.nodeWorkspace?.isVisible == true,
+          // Only the window that's in use: not when another app, e.g. one AeroSpace doesn't manage, is in front, and not
+          // for a hidden app
+          !window.macApp.nsApp.isHidden,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == window.macApp.pid,
           let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId)
     else {
         border.hide()

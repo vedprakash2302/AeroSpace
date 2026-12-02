@@ -59,6 +59,19 @@ struct ConfigDocument: Equatable {
         get([key])?.asArrayOrNil?.compactMap(\.asStringOrNil) ?? []
     }
 
+    var isConfigVersionOutdated: Bool { (int("config-version") ?? 1) < ConfigVersion.max.rawValue }
+
+    /// The latest config version, with the same behavior: the workspaces that version 1 keeps because key bindings
+    /// mention them are written down as persistent workspaces
+    @MainActor mutating func updateConfigVersion() {
+        guard isConfigVersionOutdated else { return }
+        let kept = parseConfig(toml).config.persistentWorkspaces.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        set(["config-version"], .int(Int64(ConfigVersion.max.rawValue)))
+        if get(["persistent-workspaces"]) == nil && !kept.isEmpty {
+            set(["persistent-workspaces"], .array(kept.map { .string($0) }))
+        }
+    }
+
     // MARK: - Key bindings
 
     var modeNames: [String] {

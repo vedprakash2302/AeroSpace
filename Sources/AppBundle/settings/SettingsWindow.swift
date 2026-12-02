@@ -244,6 +244,10 @@ private struct ProblemsView: View {
             }
             HStack {
                 Button("Open Config Editor") { model.isShowingConfigEditor = true }
+                if model.doc.isConfigVersionOutdated {
+                    Button("Update Config Version") { model.doc.updateConfigVersion() }
+                        .help("Keeps how AeroSpace behaves. Workspaces that your shortcuts switch to stay around when empty")
+                }
                 Spacer()
                 Button("Undo Last Change") { model.undo() }.disabled(!model.canUndo)
             }

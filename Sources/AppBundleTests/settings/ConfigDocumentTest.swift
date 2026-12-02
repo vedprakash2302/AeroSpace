@@ -179,6 +179,17 @@ struct ConfigDocumentTest {
         model.doc = before
     }
 
+    @Test func testUpdateConfigVersionKeepsWorkspaces() {
+        var document = doc("[mode.main.binding]\nalt-1 = 'workspace 1'\nalt-2 = 'workspace B'")
+        #expect(document.isConfigVersionOutdated)
+        document.updateConfigVersion()
+        #expect(!document.isConfigVersionOutdated)
+        assertEquals(document.strings("persistent-workspaces"), ["1", "B"])
+        let result = parseConfig(document.toml)
+        assertEquals(result.errors.map { $0.description(.error) }, [])
+        assertEquals(result.warnings.count, 0)
+    }
+
     @Test func testUnsavedChangesSurviveAReloadCheck() {
         let model = SettingsModel.shared
         let before = model.doc

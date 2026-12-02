@@ -90,11 +90,14 @@ struct GeneralPane: View {
                         "enable-normalization-opposite-orientation-for-nested-containers",
                         default: defaults.enableNormalizationOppositeOrientationForNestedContainers,
                     ))
-                    Picker("Config version", selection: model.binding(
-                        { $0.int("config-version") ?? 1 },
-                        { $0.set(["config-version"], .int(Int64($1))) },
-                    )) {
-                        ForEach(ConfigVersion.allCases, id: \.rawValue) { Text(String($0.rawValue)).tag($0.rawValue) }
+                    LabeledContent("Config version") {
+                        HStack {
+                            Text(String(model.doc.int("config-version") ?? 1)).foregroundStyle(.secondary)
+                            if model.doc.isConfigVersionOutdated {
+                                Button("Update to \(ConfigVersion.max.rawValue)") { model.doc.updateConfigVersion() }
+                                    .help("Keeps how AeroSpace behaves. Workspaces that your shortcuts switch to stay around when empty")
+                            }
+                        }
                     }
                     LabeledContent("Commands after AeroSpace starts") {
                         CommandListEditor(commands: commandsBinding("after-startup-command"), emptyText: "None")
