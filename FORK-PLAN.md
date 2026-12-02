@@ -141,6 +141,21 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
     can still overlap it until release (AeroSpace doesn't resize a window during a live drag), then snaps back.
   - A minimum that was never learned can't protect a neighbour: the first such drag for an app still pushes it off
     until release, which teaches the minimum for good.
+- **Done, tested live: dragged windows stop growing at the limit of their layout** (`mouse/resizeLimits.swift`).
+  macOS has no maximum size one app can set on another's window, so an event tap (on its own thread) keeps the
+  left-mouse drag events within the limit: the edge and the cursor stop where the windows beyond the edge get their
+  minimum (the far side of the container, minus their minimums and the gaps; the screen edge if nothing is beyond).
+  - The limit is set at mouse-down, from the last layout, when the press is within 3 pt inside or 12 pt outside a
+    tile's edge and no other window is on top there (checked with the window list, only near edges). Waiting for
+    the app's resize notification was too late for Teams: the edge was 400 pt past the limit before it arrived.
+    The resize notifications then update the limit, only for an axis whose edge moved while the other stayed.
+  - Setting the window's size back during the drag instead (prototype) fought the app's live resize and threw Teams
+    off the screen.
+  - Tested with synthetic drags: Teams stopped at 1873 with the cursor held at 1904 (limit 1903 for Outlook's
+    1045), Aside at 2339 with the cursor at 2375 (limit 2374 for Edge's 574). The synthetic first drag step (30 pt)
+    is lost by the apps, so the edge stops that much short; a real drag's first step is a few points.
+  - Limits: a corner grabbed farther than 3 pt inside is limited only on the axis it's caught on; an unknown
+    minimum counts as zero.
 - **Done, tested live: one place per app (`[extra-windows]`, `tree/extraWindows.swift`).** A window that opens
   while its app already has a tiled window floats at its own size, centred over the tiles of its workspace, so the
   tiles don't reshuffle. It runs after `on-window-detected`, so an app rule like Teams' `layout tiling` no longer

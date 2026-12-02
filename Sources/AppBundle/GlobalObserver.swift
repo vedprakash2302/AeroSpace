@@ -77,6 +77,8 @@ enum GlobalObserver {
             using: onScreenParametersChanged,
         )
 
+        startResizeLimitTap()
+
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { _ in
             guard let token: RunSessionGuard = .isServerEnabled else { return }
             // todo reduce number of refreshSession in the callback

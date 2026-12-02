@@ -30,6 +30,7 @@ func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _: UnsafeMutabl
 
 @MainActor
 func resetManipulatedWithMouseIfPossible() async throws {
+    stopLimitingResizeWithMouse()
     if currentlyManipulatedWithMouseWindowId != nil {
         currentlyManipulatedWithMouseWindowId = nil
         for workspace in Workspace.all {
@@ -55,6 +56,7 @@ private func resizeWithMouse(_ window: Window) async throws { // todo cover with
             // Only the dragged window's minimum can go down, to the size the app shows. Windows that shrink because it grows
             // keep theirs, so that they stay on the screen
             window.lowerLearnedMinimumSize(toAtMost: rect.size)
+            limitResizeWithMouse(window, start: lastAppliedLayoutRect, current: rect)
             let (lParent, lOwnIndex, _) = window.closestParent(hasInhabitedChildrenInDirection: .left, withLayout: .tiles) ?? (nil, nil, nil)
             let (dParent, dOwnIndex, _) = window.closestParent(hasInhabitedChildrenInDirection: .down, withLayout: .tiles) ?? (nil, nil, nil)
             let (uParent, uOwnIndex, _) = window.closestParent(hasInhabitedChildrenInDirection: .up, withLayout: .tiles) ?? (nil, nil, nil)
