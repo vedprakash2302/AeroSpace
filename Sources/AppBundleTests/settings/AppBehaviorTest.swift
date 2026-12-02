@@ -88,7 +88,7 @@ struct AppBehaviorTest {
         assertEquals(safari.workspace, nil)
         #expect(!safari.isConfigured)
 
-        #expect(doc.behavior(of: zoom).callsFollow)
+        #expect(!doc.behavior(of: zoom).callsFollow) // Its exception is only for 'meeting'
         assertEquals(doc.behavior(of: aside).layout, .popup)
         #expect(doc.everyOtherAppFloats)
     }
@@ -185,8 +185,9 @@ struct AppBehaviorTest {
         )
         handMade.setWorkspace("2", of: teams, knownApps: knownApps)
         assertEquals(handMade.rules[0].commands, ["move-node-to-workspace 5", "sticky on"])
+        #expect(!handMade.behavior(of: teams).callsFollow)
         handMade.setCallsFollow(false, of: teams, knownApps: knownApps)
-        assertEquals(handMade.rules[0].commands, ["move-node-to-workspace 5"])
+        assertEquals(handMade.rules[0].commands, ["move-node-to-workspace 5", "sticky on"])
     }
 
     @Test func testCallsToggleChangesItsOwnRule() {
@@ -221,7 +222,9 @@ struct AppBehaviorTest {
             run = ['move-node-to-workspace 5', 'sticky on']
             """,
         )
+        #expect(!doc.behavior(of: teams).callsFollow)
         doc.setCallsFollow(true, of: teams, knownApps: knownApps)
+        #expect(doc.behavior(of: teams).callsFollow)
         assertEquals(doc.rules.count, 2)
         assertEquals(doc.rules[0].commands, ["move-node-to-workspace 5", "sticky on"])
         #expect(doc.isGeneratedCallsRule(1))
@@ -351,7 +354,6 @@ struct AppBehaviorTest {
         doc.setCallsFollow(false, of: mail, knownApps: knownApps)
         assertEquals(doc.rules.count, 1)
         #expect(doc.behavior(of: zoom).callsFollow == false)
-        #expect(userDoc().behavior(of: zoom).callsFollow)
     }
 
     @Test func testLayoutChangeKeepsLaterExceptions() {
