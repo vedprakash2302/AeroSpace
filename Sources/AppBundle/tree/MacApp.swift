@@ -130,6 +130,15 @@ final class MacApp: AbstractApp {
         }
     }
 
+    /// Asks the app. NSRunningApplication.isHidden changes a moment after the app is hidden or shown, so the refresh that
+    /// the change starts would still see the old value
+    func isHidden(_ cm: CancellationMode) async throws -> Bool {
+        let isHidden = try await thread?.runInLoop(cm) { [axApp] _ in
+            axApp.threadGuarded.getIndividual(Ax.isHiddenAttr)
+        }
+        return isHidden ?? nsApp.isHidden
+    }
+
     // todo merge together with detectNewWindows
     func getFocusedWindow(_ cm: CancellationMode) async throws -> Window? {
         let nativeWindowId = try await thread?.runInLoop(cm) { [nsApp, axApp, windows] job in

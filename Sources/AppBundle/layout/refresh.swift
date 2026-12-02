@@ -202,6 +202,9 @@ private func layoutWorkspaces() async throws {
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
         for window in workspace.allLeafWindowsRecursive {
+            // A hidden app's windows can't be seen anyway. In the corner, macOS would slide them back into view with an
+            // animation when the app is shown again, before AeroSpace switches to their workspace
+            if window.parent is MacosHiddenAppsWindowsContainer { continue }
             try await (window as! MacWindow).hideInCorner(corner) // todo as!
         }
     }

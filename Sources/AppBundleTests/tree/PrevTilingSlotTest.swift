@@ -23,9 +23,47 @@ struct PrevTilingSlotTest {
 
         try await exitMacOsNativeUnconventionalState(window: window2, prevParentKind: .tilingContainer, workspace: workspace, .nonCancellable)
         assertEquals(root.layoutDescription, .h_tiles([.window(1), .window(2), .window(3)]))
-        assertEquals(window2.getWeight(.h), 3)
+        // The same part of the space: 3 of 5
+        let weights = root.children.map { $0.getWeight(.h) }
+        assertEquals(weights[1] / weights.reduce(0, +), 0.6)
         assertEquals(window2.layoutReason, .standard)
         #expect(window2.prevTilingSlot == nil)
+    }
+
+    @Test func testComingBackRepeatedlyKeepsTheSameSize() async throws {
+        let workspace = Workspace.get(byName: name)
+        var window2: Window!
+        let root = workspace.rootTilingContainer.apply {
+            TestWindow.new(id: 1, parent: $0, adaptiveWeight: 1476)
+            window2 = TestWindow.new(id: 2, parent: $0, adaptiveWeight: 1476)
+        }
+        for _ in 1 ... 3 {
+            enterMacOsNativeUnconventionalState(window: window2, container: workspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER)
+            root.children[0].setWeight(.h, 2952) // The layout gives window 1 the whole width meanwhile
+            try await exitMacOsNativeUnconventionalState(window: window2, prevParentKind: .tilingContainer, workspace: workspace, .nonCancellable)
+            assertEquals(root.children.map { $0.getWeight(.h) }, [1476, 1476])
+        }
+    }
+
+    @Test func testHidingAndShowingAnAppPutsItsWindowsBack() async throws {
+        let workspace = Workspace.get(byName: name)
+        var floating: Window!
+        let root = workspace.rootTilingContainer.apply {
+            TestWindow.new(id: 1, parent: $0, adaptiveWeight: 1000)
+            TestWindow.new(id: 2, parent: $0, adaptiveWeight: 2000)
+        }
+        floating = TestWindow.new(id: 3, parent: workspace.floatingWindowsContainer)
+
+        try await syncWindowsOfApp(pid: TestApp.shared.pid, isHidden: true)
+        assertEquals(root.layoutDescription, .h_tiles([]))
+        assertEquals(workspace.macOsNativeHiddenAppsWindowsContainer.children.count, 3)
+
+        try await syncWindowsOfApp(pid: TestApp.shared.pid, isHidden: false)
+        assertEquals(root.layoutDescription, .h_tiles([.window(1), .window(2)]))
+        let weights = root.children.map { $0.getWeight(.h) }
+        #expect(abs(weights[1] / weights.reduce(0, +) - 2.0 / 3) < 1e-9)
+        #expect(floating.parent === workspace.floatingWindowsContainer)
+        assertEquals(workspace.macOsNativeHiddenAppsWindowsContainer.children.count, 0)
     }
 
     @Test func testSplitIsRecreatedAfterFlattening() async throws {
@@ -46,8 +84,10 @@ struct PrevTilingSlotTest {
 
         try await exitMacOsNativeUnconventionalState(window: window3, prevParentKind: .tilingContainer, workspace: workspace, .nonCancellable)
         assertEquals(root.layoutDescription, .h_tiles([.window(1), .v_tiles([.window(2), .window(3)])]))
-        assertEquals(window3.getWeight(.v), 2)
-        assertEquals((window3.parent as! TilingContainer).getWeight(.h), 2)
+        // Split 1 to 2 again, as before
+        let container = window3.parent as! TilingContainer
+        assertEquals(window3.getWeight(.v) / container.children.sumOfDouble { $0.getWeight(.v) }, 2.0 / 3)
+        assertEquals(container.getWeight(.h), 2)
     }
 
     @Test func testFirstChildReturnsBeforeItsNeighbor() async throws {
@@ -133,6 +173,6 @@ struct PrevTilingSlotTest {
 
         try await exitMacOsNativeUnconventionalState(window: window1, prevParentKind: .macosMinimizedWindowsContainer, workspace: workspace, .nonCancellable)
         assertEquals(root.layoutDescription, .h_tiles([.window(1), .window(2)]))
-        assertEquals(window1.getWeight(.h), 2)
+        assertEquals(window1.getWeight(.h) / root.children.sumOfDouble { $0.getWeight(.h) }, 2.0 / 3)
     }
 }

@@ -79,11 +79,16 @@ struct PrevTilingSlot {
     weak var parent: TilingContainer?
     let index: Int
     let weight: CGFloat
+    /// The part of the container the window took, from 0 to 1. Weights are sizes in points, and the other windows grow
+    /// while the window is away, so the weight alone would give it a smaller part each time it comes back
+    let share: CGFloat
     let orientation: Orientation
     let layout: Layout
     /// Adjacent sibling. Used to recreate the split if `parent` got flattened after the window left
     weak var neighbor: TreeNode?
     let neighborWeight: CGFloat
+    /// The part of the space of the window and its neighbor that the window took
+    let shareWithNeighbor: CGFloat
     let isAfterNeighbor: Bool
 
     @MainActor init?(_ window: Window) {
@@ -91,13 +96,18 @@ struct PrevTilingSlot {
               let index = window.ownIndex(in: .all) else { return nil }
         self.parent = parent
         self.index = index
-        self.weight = window.getWeight(parent.orientation)
+        let weight = window.getWeight(parent.orientation)
+        self.weight = weight
+        let total = CGFloat(parent.inhabitedChildren.sumOfDouble { $0.getWeight(parent.orientation) })
+        self.share = total > 0 ? weight / total : 1
         self.orientation = parent.orientation
         self.layout = parent.layout
         let siblings = parent.children
         let neighbor = index > 0 ? siblings[index - 1] : siblings.getOrNil(atIndex: index + 1)
         self.neighbor = neighbor
-        self.neighborWeight = neighbor?.getWeight(parent.orientation) ?? 1
+        let neighborWeight = neighbor?.getWeight(parent.orientation) ?? 1
+        self.neighborWeight = neighborWeight
+        self.shareWithNeighbor = weight + neighborWeight > 0 ? weight / (weight + neighborWeight) : 0.5
         self.isAfterNeighbor = index > 0
     }
 }

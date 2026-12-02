@@ -236,6 +236,10 @@ enum Ax {
         getter: { $0 as? Bool },
         setter: { $0 as CFTypeRef },
     )
+    static let isHiddenAttr = ReadableAttrImpl<Bool>(
+        key: kAXHiddenAttribute,
+        getter: { $0 as? Bool },
+    )
     static let isFocused = ReadableAttrImpl<Bool>(
         key: kAXFocusedAttribute,
         getter: { $0 as? Bool },

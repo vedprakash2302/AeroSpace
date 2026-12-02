@@ -24,11 +24,16 @@ import Common
 @MainActor private func _normalizeLayoutReason(workspace: Workspace, windows: [Window]) async throws {
     let cm = CancellationMode.cancellable
     let states = try await windows.mapConcurrentlyOnMain(cm) { try await $0.getMacosWindowNativeState(cm) }
+    var hiddenApps: [pid_t: Bool] = [:]
+    if !config.automaticallyUnhideMacosHiddenApps {
+        for app in Set(windows.map(\.macAppUnsafe)) {
+            hiddenApps[app.pid] = try await app.isHidden(cm)
+        }
+    }
     for (window, state) in zip(windows, states) {
         let isMacosFullscreen = state == .nativeFullscreen
         let isMacosMinimized = state == .nativeMinimized
-        let isMacosWindowOfHiddenApp = !isMacosFullscreen && !isMacosMinimized &&
-            !config.automaticallyUnhideMacosHiddenApps && window.macAppUnsafe.nsApp.isHidden
+        let isMacosWindowOfHiddenApp = !isMacosFullscreen && !isMacosMinimized && hiddenApps[window.macAppUnsafe.pid] == true
         switch window.layoutReason {
             case .standard:
                 guard window.windowParentCases != nil else { continue }
@@ -45,6 +50,31 @@ import Common
                 if !isMacosFullscreen && !isMacosMinimized && !isMacosWindowOfHiddenApp {
                     try await exitMacOsNativeUnconventionalState(window: window, prevParentKind: prevParentKind, workspace: workspace, .cancellable)
                 }
+        }
+    }
+}
+
+/// Hidden app windows leave their slot as soon as macOS says the app is hidden, and come back as soon as it's shown.
+/// Otherwise the layout that runs right away would still treat them the old way: park a hidden window in the corner,
+/// or give its space to its neighbors while it's shown
+@MainActor func syncWindowsOfApp(pid: pid_t, isHidden: Bool) async throws {
+    if config.automaticallyUnhideMacosHiddenApps { return }
+    for workspace in Workspace.all {
+        let windows = workspace.allLeafWindowsRecursive.filter { $0.app.pid == pid }
+        // The last one to leave comes back first, so that each one finds its place as it left it
+        for window in isHidden ? windows : windows.reversed() {
+            switch window.layoutReason {
+                case .standard where isHidden:
+                    guard let parent = window.windowParentCases else { continue }
+                    switch parent.kind {
+                        case .tilingContainer, .floatingWindowsContainer:
+                            enterMacOsNativeUnconventionalState(window: window, container: workspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER)
+                        default: break
+                    }
+                case .macos(let prevParentKind) where !isHidden && window.parent is MacosHiddenAppsWindowsContainer:
+                    try await exitMacOsNativeUnconventionalState(window: window, prevParentKind: prevParentKind, workspace: workspace, .cancellable)
+                default: break
+            }
         }
     }
 }
@@ -102,7 +132,7 @@ extension Window {
         if let parent = slot.parent, parent.nodeWorkspace == workspace, parent.lifeStatus != .deadOrInvisible,
            parent.orientation == slot.orientation, parent.layout == slot.layout
         {
-            bind(to: parent, adaptiveWeight: slot.weight, index: min(slot.index, parent.children.count))
+            bindTakingShare(of: parent.inhabitedChildren, share: slot.share, parent: parent, index: min(slot.index, parent.children.count))
             return true
         }
         // 2. The original container got flattened when this window left it. Recreate the split around the neighbor
@@ -110,7 +140,8 @@ extension Window {
               let neighborParent = neighbor.parent as? TilingContainer,
               let neighborIndex = neighbor.ownIndex(in: .all) else { return false }
         if neighborParent.orientation == slot.orientation && neighborParent.layout == slot.layout {
-            bind(to: neighborParent, adaptiveWeight: slot.weight, index: slot.isAfterNeighbor ? neighborIndex + 1 : neighborIndex)
+            // The space comes from the neighbor only, the way it was split
+            bindTakingShare(of: [neighbor], share: slot.shareWithNeighbor, parent: neighborParent, index: slot.isAfterNeighbor ? neighborIndex + 1 : neighborIndex)
         } else {
             let neighborBinding = neighbor.unbindFromParent()
             let container = TilingContainer(
@@ -120,9 +151,28 @@ extension Window {
                 slot.layout,
                 index: neighborBinding.index,
             )
-            neighbor.bind(to: container, adaptiveWeight: slot.neighborWeight, index: 0)
-            bind(to: container, adaptiveWeight: slot.weight, index: slot.isAfterNeighbor ? INDEX_BIND_LAST : 0)
+            // The neighbor took all the space of the new container. Split it the way it was
+            let size = neighbor.lastAppliedLayoutVirtualRect?.getDimension(slot.orientation) ?? (slot.weight + slot.neighborWeight)
+            neighbor.bind(to: container, adaptiveWeight: size * (1 - slot.shareWithNeighbor), index: 0)
+            bind(to: container, adaptiveWeight: size * slot.shareWithNeighbor, index: slot.isAfterNeighbor ? INDEX_BIND_LAST : 0)
         }
         return true
+    }
+
+    /// Binds the window with the given part of the space of `siblings`, which give it up in proportion to their size.
+    /// The total weight stays the same, so the layout keeps that split
+    @MainActor
+    private func bindTakingShare(of siblings: [TreeNode], share: CGFloat, parent: TilingContainer, index: Int) {
+        let orientation = parent.orientation
+        let total = CGFloat(siblings.sumOfDouble { $0.getWeight(orientation) })
+        guard parent.layout == .tiles, total > 0, share < 1 else {
+            bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: index) // An even split
+            return
+        }
+        let share = share.coerce(in: 0.05 ... 0.95)
+        for sibling in siblings {
+            sibling.setWeight(orientation, sibling.getWeight(orientation) * (1 - share))
+        }
+        bind(to: parent, adaptiveWeight: total * share, index: index)
     }
 }

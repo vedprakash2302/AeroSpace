@@ -9,10 +9,19 @@ enum GlobalObserver {
             return
         }
         let notifName = notification.name.rawValue
+        let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
         Task.startUnstructured { @MainActor in
             if !TrayMenuModel.shared.isEnabled { return }
-            if notifName == NSWorkspace.didActivateApplicationNotification.rawValue {
-                scheduleCancellableCompleteRefreshSession(.globalObserver(notifName), optimisticallyPreLayoutWorkspaces: true)
+            let isActivation = notifName == NSWorkspace.didActivateApplicationNotification.rawValue
+            // An activated app isn't hidden anymore
+            if let pid, isActivation || notifName == NSWorkspace.didUnhideApplicationNotification.rawValue {
+                try? await syncWindowsOfApp(pid: pid, isHidden: false)
+            }
+            if isActivation {
+                // The layout before the refresh uses the focus from before the activation. For an app on another
+                // workspace, it would hide the app's windows in the corner again, only to show them a moment later
+                let isOnFocusedWorkspace = globalFocus.workspace.allLeafWindowsRecursive.contains { $0.app.pid == pid }
+                scheduleCancellableCompleteRefreshSession(.globalObserver(notifName), optimisticallyPreLayoutWorkspaces: isOnFocusedWorkspace)
             } else {
                 scheduleCancellableCompleteRefreshSession(.globalObserver(notifName))
             }
@@ -21,9 +30,11 @@ enum GlobalObserver {
 
     private static func onHideApp(_ notification: Notification) {
         let notifName = notification.name.rawValue
+        let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
         Task.startUnstructured { @MainActor in
             guard let token: RunSessionGuard = .isServerEnabled else { return }
             try await runLightSession(.globalObserver(notifName), token) {
+                if let pid { try await syncWindowsOfApp(pid: pid, isHidden: true) }
                 if config.automaticallyUnhideMacosHiddenApps {
                     if let w = prevFocus?.windowOrNil,
                        w.macAppUnsafe.nsApp.isHidden,
