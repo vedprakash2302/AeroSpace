@@ -85,7 +85,7 @@ private func isOnWorkspace(_ window: Window) -> Bool {
 }
 
 @MainActor
-private func otherWindowsOfApp(_ window: Window) -> [Window] {
+func otherWindowsOfApp(_ window: Window) -> [Window] {
     let windows: [Window] = isUnitTest ? Workspace.all.flatMap(\.allLeafWindowsRecursive) : MacWindow.allWindows
     return windows.filter {
         $0 !== window && $0.app.pid == window.app.pid && $0.lifeStatus == .alive && !($0.parent is MacosPopupWindowsContainer)

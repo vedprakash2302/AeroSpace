@@ -68,8 +68,11 @@ func setUpWorkspacesForTests() {
     check(globalFocus.workspace === Workspace.all.singleOrNil(), Workspace.all.map(\.description).joined(separator: ", "))
     check(mainMonitorInfo.setVisibleWorkspace(globalFocus.workspace))
 
-    TestApp.shared.focusedWindow = nil
-    TestApp.shared.windows = []
+    for app in [TestApp.shared, TestApp.other] {
+        app.focusedWindow = nil
+        app.windows = []
+    }
+    closedTiles = [:]
 
     global_layoutForNextDetectedWindow = nil
 }

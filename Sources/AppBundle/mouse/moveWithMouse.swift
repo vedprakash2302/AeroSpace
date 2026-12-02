@@ -40,9 +40,23 @@ private func moveWithMouse(_ window: Window) async throws { // todo cover with t
         case .macosFullscreenWindowsContainer, .macosMinimizedWindowsContainer, .macosPopupWindowsContainer, .macosHiddenAppsWindowsContainer:
             return // Unconventional windows can't be moved with mouse
         case .tilingContainer:
+            // Dragging the left or top edge moves the window as well as resizing it. That's a resize: see resizeWithMouse
+            if isGrabbedByEdge(window) {
+                // Otherwise, the layout after this event would put the window back where it was
+                if isLeftMouseButtonDown { currentlyManipulatedWithMouseWindowId = window.windowId }
+                return
+            }
             moveTilingWindow(window)
         case nil: return
     }
+}
+
+/// The mouse went down on an edge of the window, rather than in it. Told by the event tap, from where the drag started:
+/// the cursor goes ahead of an edge that the app is slow to move
+@MainActor
+private func isGrabbedByEdge(_ window: Window) -> Bool {
+    guard let window = window as? MacWindow, let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId) else { return false }
+    return nativeWindowId == windowGrabbedByEdge()
 }
 
 @MainActor

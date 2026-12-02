@@ -95,6 +95,8 @@ final class MacWindow: Window {
         }
         if !skipClosedWindowsCache { cacheClosedWindowIfNeeded() }
         markWindowAsReallyClosedIfScreenIsUnlocked(windowId)
+        // While the screen is locked, windows only seem closed. See: closedWindowsCache
+        if !isScreenLocked() { rememberTileOfClosedWindow(self) }
         let parent = unbindFromParent().parent
         let deadWindowWorkspace = parent.nodeWorkspace
         let focus = globalFocus
@@ -335,7 +337,11 @@ func runOnWindowDetected(ifConventional window: Window) async {
             }
             let isTiledByTitleRule = await runWindowDetectedCallbacks(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut, window).isTiledByTitleRule
             // `layout --for-next-detected-window` is about this window in particular
-            if layout == nil { await handleExtraWindow(window, isTiledByTitleRule: isTiledByTitleRule) }
+            if layout == nil {
+                await handleExtraWindow(window, isTiledByTitleRule: isTiledByTitleRule)
+                // Windows that were open before AeroSpace started keep their place
+                if !isStartup { returnToTileOfClosedWindow(window) }
+            }
         case .macosPopupWindowsContainer, nil:
             break
     }

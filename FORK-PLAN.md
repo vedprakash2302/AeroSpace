@@ -212,6 +212,16 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
     `AXEnhancedUserInterface` back on in Cody/Teams/Outlook while AeroSpace moves their windows (2 slides in ~24
     moves). Once a slide has started, AX can't stop it, and checking the setting again right before the move didn't
     help (3 slides in 2 runs).
+- **Done: windows swapping sides.**
+  - Dragging a tile's left or top edge moves the window too. AeroSpace took that as dragging the window onto the tile under
+    the cursor and swapped them. Now a drag that started on an edge (the resize-limits event tap knows) is only a resize.
+    Not reproduced live: on the laptop display, dragging Edge's left edge 210 pt didn't swap with the old build either,
+    and it resized correctly with the new one.
+  - An app's window that opens again (e.g. Teams restarting to update) takes the tile of the app's last tiled window
+    that closed, if the rules put it on the same workspace. It used to go at the end, so Teams came back to the right of
+    Outlook. Live: Terminal and Activity Monitor tiled by a rule like Teams', Terminal quit and reopened: back on the
+    left. Not while the screen is locked (windows only seem closed then), not at startup, and not for an app that still
+    has another tiled window (a new window is an extra one then).
 
 ## Live test checklist
 

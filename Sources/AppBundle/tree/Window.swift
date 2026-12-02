@@ -105,7 +105,8 @@ struct PrevTilingSlot {
         self.index = index
         let weight = window.getWeight(parent.orientation)
         self.weight = weight
-        let total = CGFloat(parent.inhabitedChildren.sumOfDouble { $0.getWeight(parent.orientation) })
+        // The window counts even if it isn't inhabited any more, e.g. it's closed
+        let total = weight + CGFloat(parent.inhabitedChildren.filter { $0 !== window }.sumOfDouble { $0.getWeight(parent.orientation) })
         self.share = total > 0 ? weight / total : 1
         self.orientation = parent.orientation
         self.layout = parent.layout

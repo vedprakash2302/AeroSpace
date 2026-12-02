@@ -20,7 +20,7 @@ import Common
     }
 }
 
-@MainActor private func isScreenLocked() -> Bool {
+@MainActor func isScreenLocked() -> Bool {
     if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == lockScreenAppBundleId { return true }
     let session = CGSessionCopyCurrentDictionary() as? [String: Any]
     return session?["CGSSessionScreenIsLocked"] as? Bool == true

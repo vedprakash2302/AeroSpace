@@ -8,11 +8,14 @@ final class TestApp: AbstractApp {
     let execPath: String? = nil
     let bundlePath: String? = nil
     @MainActor
-    static let shared = TestApp()
+    static let shared = TestApp(pid: 0, rawAppBundleId: "bobko.AeroSpace.test-app")
+    /// For tests about windows of different apps
+    @MainActor
+    static let other = TestApp(pid: 1, rawAppBundleId: "bobko.AeroSpace.test-app-2")
 
-    private init() {
-        self.pid = 0
-        self.rawAppBundleId = "bobko.AeroSpace.test-app"
+    private init(pid: Int32, rawAppBundleId: String) {
+        self.pid = pid
+        self.rawAppBundleId = rawAppBundleId
         self.name = rawAppBundleId
     }
 
