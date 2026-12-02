@@ -81,7 +81,7 @@ aerospace -h;
 
     | scratchpad <scratchpad_name>
 
-    | settings [windows|rules|bindings|workspaces|scratchpads|appearance|general|toml]
+    | settings [apps|workspaces|shortcuts|look|general|config]
 
     | split [--window-id <window_id>] (horizontal|vertical|opposite) [--window-id <window_id>]
 
@@ -103,6 +103,8 @@ aerospace -h;
     | volume [--no-gui] (up|down) [--no-gui]
     | volume [--no-gui] (mute-toggle|mute-on|mute-off) [--no-gui]
     | volume [--no-gui] set <number> [--no-gui]
+
+    | window-panel [--window-id <window_id>]
 
     | workspace [--auto-back-and-forth|--fail-if-noop]... <workspace> [--auto-back-and-forth|--fail-if-noop]...
     | workspace [--wrap-around|--stdin|--no-stdin]... (next|prev) [--wrap-around|--stdin|--no-stdin]...

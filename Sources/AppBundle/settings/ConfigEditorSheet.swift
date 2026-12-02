@@ -2,39 +2,54 @@ import AppKit
 import Common
 import SwiftUI
 
-struct TomlSection: View {
+/// The whole config as text, for anything the panes don't cover
+struct ConfigEditorSheet: View {
     @ObservedObject var model: SettingsModel
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Raw TOML").font(.title2).bold()
-                    Text("The whole config as text, for anything the other sections don't cover. Edits here update the other sections. " +
-                        "Comments aren't kept when saving.")
+                    Text("Config File").font(.title2).bold()
+                    Text("Everything AeroSpace can do, as text. Changes are applied once they're valid, and ⌘Z in Settings undoes them. " +
+                        "Comments aren't kept.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                Button("Tidy Up") { model.tidyUpRawToml() }
-                    .disabled(!model.rawErrors.isEmpty)
-                    .help("Rewrite the text in the layout it's saved in")
-                Link("Config reference", destination: URL(string: "https://nikitabobko.github.io/AeroSpace/guide")!)
+                Link("Reference", destination: URL(string: "https://nikitabobko.github.io/AeroSpace/guide")!)
             }
             .padding(20)
             PlainTextEditor(text: Binding(get: { model.rawText }, set: { model.editRawToml($0) }))
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.separator))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
                 .padding(.horizontal, 20)
-            if !model.rawErrors.isEmpty {
+            let problems = model.rawErrors + model.errors
+            if !problems.isEmpty {
                 ScrollView {
-                    Text(model.rawErrors.joined(separator: "\n")).foregroundStyle(.red).font(.system(.callout, design: .monospaced))
+                    Text(problems.joined(separator: "\n")).foregroundStyle(.red).font(.system(.callout, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }
-                .frame(maxHeight: 80)
+                .frame(maxHeight: 90)
                 .padding(.horizontal, 20)
+                .padding(.top, 8)
             }
-            Spacer(minLength: 12)
+            HStack {
+                Button("Tidy Up") { model.tidyUpRawToml() }
+                    .disabled(!model.rawErrors.isEmpty)
+                    .help("Rewrite the text in the layout it's saved in")
+                Button("Show in Finder") { model.revealConfigFile() }
+                Spacer()
+                Button("Done") {
+                    model.flushRawEdit()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(20)
         }
-        .onAppear { model.showDraftInRawToml() }
+        .frame(minWidth: 760, idealWidth: 820, minHeight: 560, idealHeight: 640)
+        .onAppear { model.showDocInConfigEditor() }
     }
 }
 

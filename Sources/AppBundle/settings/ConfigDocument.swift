@@ -59,11 +59,6 @@ struct ConfigDocument: Equatable {
         get([key])?.asArrayOrNil?.compactMap(\.asStringOrNil) ?? []
     }
 
-    mutating func setStrings(_ key: String, _ values: [String]) {
-        let values = values.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        set([key], values.isEmpty ? nil : .array(values.map(OrderedJson.string)))
-    }
-
     // MARK: - Key bindings
 
     var modeNames: [String] {

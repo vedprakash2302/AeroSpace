@@ -1,0 +1,383 @@
+import AppKit
+import Common
+
+/// An app as shown in the Apps pane
+struct AppIdentity: Hashable, Identifiable {
+    let appId: String
+    let name: String
+
+    var id: String { appId }
+}
+
+/// How an app's windows are handled, worked out from the window rules the same way AeroSpace runs them
+struct AppBehavior: Equatable {
+    enum Layout: Equatable {
+        case tile, float
+        /// Scratchpad
+        case popup
+    }
+
+    var layout: Layout = .tile
+    /// The app's own rule decides the layout. Otherwise it comes from the rule for every other app, or AeroSpace's default
+    var hasOwnLayout = false
+    /// nil: windows open on the current workspace
+    var workspace: String? = nil
+    /// Call and meeting windows are sticky
+    var callsFollow = false
+    /// Every window of the app is sticky
+    var alwaysSticky = false
+    /// The app has a rule of its own, a scratchpad or a calls rule
+    var isConfigured = false
+}
+
+/// Window title pattern of call and meeting windows, used by "Calls follow me"
+let callWindowTitlePattern = "meeting|call|huddle|webinar"
+
+/// A title pattern made only of call words, like `meeting` or `call|huddle`
+private func isCallTitlePattern(_ pattern: String) -> Bool {
+    let words = Set(callWindowTitlePattern.split(separator: "|").map(String.init))
+    let parts = pattern.lowercased().split(separator: "|").map(String.init)
+    return !parts.isEmpty && parts.allSatisfy(words.contains)
+}
+
+extension WindowRuleDraft {
+    /// The rule's only condition is the app (by ID or by name)
+    var isAppWideRule: Bool {
+        commandCondition == nil && windowTitleRegexSubstring.isEmpty && workspace.isEmpty && duringAeroSpaceStartup == nil &&
+            (appId.isEmpty != appNameRegexSubstring.isEmpty)
+    }
+
+    @MainActor func targets(_ app: AppIdentity) -> Bool {
+        if !appId.isEmpty { return appId == app.appId && appNameRegexSubstring.isEmpty }
+        guard !appNameRegexSubstring.isEmpty, let regex = CaseInsensitiveRegex.new(appNameRegexSubstring).getIgnoringErrorsOrNil() else {
+            return false
+        }
+        return app.name.contains(caseInsensitiveRegex: regex)
+    }
+
+    /// No condition at all
+    var isEveryWindowRule: Bool {
+        commandCondition == nil && appId.isEmpty && appNameRegexSubstring.isEmpty && windowTitleRegexSubstring.isEmpty &&
+            workspace.isEmpty && duringAeroSpaceStartup == nil
+    }
+
+    /// Exceptions of an app: rules about some of its windows, by title
+    @MainActor func isException(of app: AppIdentity) -> Bool {
+        commandCondition == nil && !windowTitleRegexSubstring.isEmpty && workspace.isEmpty && duringAeroSpaceStartup == nil &&
+            (appId.isEmpty != appNameRegexSubstring.isEmpty) && targets(app)
+    }
+}
+
+private let moveToWorkspacePrefix = "move-node-to-workspace "
+
+/// `move-node-to-workspace --focus-follows-window 3` -> 3
+func workspaceOfMoveCommand(_ command: String) -> String? {
+    guard command.hasPrefix(moveToWorkspacePrefix) else { return nil }
+    return command.dropFirst(moveToWorkspacePrefix.count).split(separator: " ").first { !$0.hasPrefix("--") }.map(String.init)
+}
+
+private func layoutOfCommand(_ command: String) -> AppBehavior.Layout? {
+    switch command {
+        case "layout floating": .float
+        case "layout tiling": .tile
+        default: nil
+    }
+}
+
+extension ConfigDocument {
+    /// The first rule whose only condition is this app
+    @MainActor func appRuleIndex(_ app: AppIdentity) -> Int? {
+        rules.firstIndex { $0.isAppWideRule && $0.targets(app) }
+    }
+
+    /// The rule that's only about this app: by its ID, else the first one by name
+    @MainActor private func ownRuleIndexIfAny(_ app: AppIdentity) -> Int? {
+        rules.firstIndex { $0.isAppWideRule && $0.appId == app.appId } ?? appRuleIndex(app)
+    }
+
+    /// A rule that makes call windows of the app sticky. Other sticky exceptions are left to the exceptions editor
+    @MainActor func callsRuleIndex(_ app: AppIdentity) -> Int? {
+        rules.firstIndex { $0.isException(of: app) && $0.commands.contains("sticky on") && isCallTitlePattern($0.windowTitleRegexSubstring) }
+    }
+
+    /// The rule is about apps by name, and other known apps have that name too
+    @MainActor private func isShared(_ index: Int, _ app: AppIdentity, _ knownApps: [AppIdentity]) -> Bool {
+        let rule = rules[index]
+        return rule.appId.isEmpty && knownApps.contains { $0.appId != app.appId && rule.targets($0) }
+    }
+
+    func scratchpadName(appId: String) -> String? {
+        scratchpads.first { $0.scratchpad.appId == appId }?.name
+    }
+
+    /// Commands that run for an ordinary window of the app, in order
+    @MainActor private func commandsThatRun(_ app: AppIdentity, title: String = "") -> [(index: Int, command: String)] {
+        let facts = WindowFacts(appId: app.appId, appName: app.name, title: title, workspace: "")
+        let verdicts = ruleVerdicts(rules, facts)
+        return rules.indices.filter { verdicts[$0] == .runs }.flatMap { index in rules[index].commands.map { (index, $0) } }
+    }
+
+    @MainActor func behavior(of app: AppIdentity) -> AppBehavior {
+        var result = AppBehavior()
+        result.callsFollow = callsRuleIndex(app) != nil
+        let ownRule = ownRuleIndexIfAny(app)
+        result.isConfigured = ownRule != nil || result.callsFollow || scratchpadName(appId: app.appId) != nil
+        if scratchpadName(appId: app.appId) != nil {
+            result.layout = .popup
+            result.hasOwnLayout = true
+            return result
+        }
+        for (index, command) in commandsThatRun(app) {
+            if let layout = layoutOfCommand(command) {
+                result.layout = layout
+                if index == ownRule { result.hasOwnLayout = true }
+            }
+            if let workspace = workspaceOfMoveCommand(command) { result.workspace = workspace }
+            if command == "sticky on" && index == ownRule { result.alwaysSticky = true }
+        }
+        return result
+    }
+
+    /// The index of the app's own rule. A rule that is shared with other apps (by name) is split off first, so that the
+    /// other apps are left as they are
+    @MainActor private mutating func ownRuleIndex(_ app: AppIdentity, knownApps: [AppIdentity], create: Bool) -> Int? {
+        var rules = rules
+        if let index = ownRuleIndexIfAny(app) {
+            if !isShared(index, app, knownApps) { return index }
+            guard create else { return nil }
+            var own = rules[index]
+            own.appNameRegexSubstring = ""
+            own.appId = app.appId
+            // The copy has to win over the shared rule: before it if the shared rule stops the checks, after it otherwise
+            let ownIndex = own.checkFurtherCallbacks ? index + 1 : index
+            rules.insert(own, at: ownIndex)
+            self.rules = rules
+            return ownIndex
+        }
+        guard create else { return nil }
+        var rule = WindowRuleDraft()
+        rule.appId = app.appId
+        // Rules below it still run, e.g. the one for every other app, so that only what's set here changes
+        rule.checkFurtherCallbacks = true
+        let index = rules.firstIndex(where: \.isEveryWindowRule) ?? rules.count
+        rules.insert(rule, at: index)
+        self.rules = rules
+        return index
+    }
+
+    @MainActor private mutating func editOwnRule(_ app: AppIdentity, knownApps: [AppIdentity], _ edit: (inout WindowRuleDraft) -> Void) {
+        guard let index = ownRuleIndex(app, knownApps: knownApps, create: true) else { return }
+        var rules = rules
+        edit(&rules[index])
+        if rules[index].commands.isEmpty { rules.remove(at: index) }
+        self.rules = rules
+    }
+
+    /// nil: like every other app
+    @MainActor mutating func setLayout(_ layout: AppBehavior.Layout?, of app: AppIdentity, knownApps: [AppIdentity]) {
+        let scratchpad = scratchpadName(appId: app.appId)
+        if layout == .popup {
+            if scratchpad == nil { setScratchpad(uniqueScratchpadName(app.name), Scratchpad(appId: app.appId)) }
+            return // Pop-up apps don't use window rules. The app's rule is kept for when it stops being a pop-up
+        }
+        if let scratchpad { removeScratchpad(scratchpad) }
+        if layout == nil && appRuleIndex(app) == nil { return }
+        editOwnRule(app, knownApps: knownApps) { rule in
+            rule.commands.removeAll { layoutOfCommand($0) != nil }
+            switch layout {
+                case .float: rule.commands.insert("layout floating", at: 0)
+                case .tile: rule.commands.insert("layout tiling", at: 0)
+                case .popup, nil: break
+            }
+        }
+        if layout != nil { stopLayoutDefaultsAfterOwnRule(app) }
+    }
+
+    /// The app's own layout is the last word: rules after it that would only set a default layout for it are skipped.
+    /// Only when every later rule that could match some window of the app is such a default, so that nothing else is lost
+    @MainActor private mutating func stopLayoutDefaultsAfterOwnRule(_ app: AppIdentity) {
+        guard let index = ownRuleIndexIfAny(app), rules[index].checkFurtherCallbacks else { return }
+        let later = rules.indices.filter { $0 > index && rules[$0].couldMatchSomeWindow(of: app) }
+        if later.allSatisfy({ rules[$0].isEveryWindowRule && rules[$0].commands.allSatisfy { layoutOfCommand($0) != nil } }) {
+            var rules = rules
+            rules[index].checkFurtherCallbacks = false
+            self.rules = rules
+        }
+    }
+
+    /// nil: windows open on the current workspace
+    @MainActor mutating func setWorkspace(_ workspace: String?, of app: AppIdentity, knownApps: [AppIdentity]) {
+        if workspace == nil && appRuleIndex(app) == nil { return }
+        editOwnRule(app, knownApps: knownApps) { rule in
+            let existing = rule.commands.firstIndex { workspaceOfMoveCommand($0) != nil }
+            switch (existing, workspace) {
+                case (let index?, let workspace?):
+                    // Keep flags such as --focus-follows-window
+                    let old = workspaceOfMoveCommand(rule.commands[index]) ?? ""
+                    let words = rule.commands[index].split(separator: " ").map { $0 == old ? workspace : String($0) }
+                    rule.commands[index] = words.joined(separator: " ")
+                case (let index?, nil): rule.commands.remove(at: index)
+                case (nil, let workspace?): rule.commands.append(moveToWorkspacePrefix + workspace)
+                case (nil, nil): break
+            }
+        }
+    }
+
+    @MainActor mutating func setAlwaysSticky(_ isOn: Bool, of app: AppIdentity, knownApps: [AppIdentity]) {
+        if !isOn && appRuleIndex(app) == nil { return }
+        editOwnRule(app, knownApps: knownApps) { rule in
+            rule.commands.removeAll { $0 == "sticky on" }
+            if isOn { rule.commands.append("sticky on") }
+        }
+    }
+
+    @MainActor mutating func setCallsFollow(_ isOn: Bool, of app: AppIdentity, knownApps: [AppIdentity]) {
+        let index = callsRuleIndex(app)
+        if isOn == (index != nil) { return }
+        var rules = rules
+        if let index {
+            if isShared(index, app, knownApps) { return } // It's about other apps too
+            rules[index].commands.removeAll { $0 == "sticky on" }
+            if rules[index].commands.isEmpty { rules.remove(at: index) }
+        } else {
+            var rule = WindowRuleDraft()
+            rule.appId = app.appId
+            rule.windowTitleRegexSubstring = callWindowTitlePattern
+            rule.commands = ["sticky on"]
+            rule.checkFurtherCallbacks = true // The app's own rule still applies
+            rules.insert(rule, at: appRuleIndex(app) ?? rules.firstIndex(where: \.isEveryWindowRule) ?? rules.count)
+        }
+        self.rules = rules
+    }
+
+    /// Removes what's only about this app: its own rules, pop-up and calls rule. Rules shared with other apps stay
+    @MainActor mutating func resetApp(_ app: AppIdentity, knownApps: [AppIdentity]) {
+        if let scratchpad = scratchpadName(appId: app.appId) { removeScratchpad(scratchpad) }
+        setCallsFollow(false, of: app, knownApps: knownApps)
+        var rules = rules
+        rules.removeAll { $0.isAppWideRule && $0.appId == app.appId }
+        self.rules = rules
+        while let index = appRuleIndex(app), !isShared(index, app, knownApps) {
+            var rules = self.rules
+            rules.remove(at: index)
+            self.rules = rules
+        }
+    }
+
+    /// The name pattern of a rule about this app and other apps
+    @MainActor func sharedRuleName(_ app: AppIdentity, knownApps: [AppIdentity]) -> String? {
+        rules.indices.first { rules[$0].isAppWideRule && rules[$0].targets(app) && isShared($0, app, knownApps) }
+            .map { rules[$0].appNameRegexSubstring }
+    }
+
+    /// Something that Reset to Default would remove
+    @MainActor func hasOwnSettings(_ app: AppIdentity, knownApps: [AppIdentity]) -> Bool {
+        if scratchpadName(appId: app.appId) != nil { return true }
+        if let index = callsRuleIndex(app), !isShared(index, app, knownApps) { return true }
+        return rules.indices.contains { rules[$0].isAppWideRule && rules[$0].targets(app) && !isShared($0, app, knownApps) }
+    }
+
+    private func uniqueScratchpadName(_ appName: String) -> String {
+        var base = appName.lowercased().replacing(" ", with: "-").filter { $0.isLetter || $0.isNumber || $0 == "-" }
+        if base.isEmpty { base = "app" }
+        var name = base
+        var counter = 2
+        while scratchpads.contains(where: { $0.name == name }) {
+            name = "\(base)-\(counter)"
+            counter += 1
+        }
+        return name
+    }
+
+    /// Also removes the key bindings that show it
+    mutating func removeScratchpad(_ name: String) {
+        set(["scratchpad", name], nil)
+        for mode in modeNames {
+            for binding in bindings(mode: mode) where binding.commands.contains("scratchpad \(name)") {
+                removeBinding(mode: mode, key: binding.key)
+            }
+        }
+    }
+
+    // MARK: - Every other app
+
+    /// Layout of apps without a rule of their own
+    var everyOtherAppFloats: Bool {
+        rules.first(where: \.isEveryWindowRule)?.commands.contains("layout floating") == true
+    }
+
+    mutating func setEveryOtherAppFloats(_ floats: Bool) {
+        var rules = rules
+        if let index = rules.firstIndex(where: \.isEveryWindowRule) {
+            rules[index].commands.removeAll { layoutOfCommand($0) != nil }
+            if floats { rules[index].commands.insert("layout floating", at: 0) }
+            if rules[index].commands.isEmpty { rules.remove(at: index) }
+        } else if floats {
+            var rule = WindowRuleDraft()
+            rule.checkFurtherCallbacks = true
+            rule.commands = ["layout floating"]
+            rules.append(rule)
+        }
+        self.rules = rules
+    }
+
+    // MARK: - Exceptions and other rules
+
+    @MainActor func exceptionIndices(_ app: AppIdentity) -> [Int] {
+        rules.indices.filter { rules[$0].isException(of: app) }
+    }
+
+    /// Rules that the Apps pane doesn't show as an app: conditions on commands, workspaces or startup, title rules for
+    /// every app, and name rules that match no known app
+    @MainActor func otherRuleIndices(knownApps: [AppIdentity]) -> [Int] {
+        rules.indices.filter { index in
+            let rule = rules[index]
+            if rule.isEveryWindowRule { return false }
+            if rule.isAppWideRule || rule.isException(ofAnyOf: knownApps) {
+                return !rule.appId.isEmpty ? false : !knownApps.contains(where: rule.targets)
+            }
+            return true
+        }
+    }
+
+    /// Apps that rules or scratchpads are about. Name rules are resolved with `knownApps`
+    @MainActor func configuredApps(knownApps: [AppIdentity]) -> [AppIdentity] {
+        var result: [AppIdentity] = []
+        func add(_ app: AppIdentity) {
+            if !result.contains(where: { $0.appId == app.appId }) { result.append(app) }
+        }
+        func app(_ appId: String) -> AppIdentity {
+            knownApps.first { $0.appId == appId } ?? AppIdentity(appId: appId, name: appId)
+        }
+        for rule in rules where rule.isAppWideRule || rule.isException(ofAnyOf: knownApps) || (!rule.appId.isEmpty && rule.isTitleRule) {
+            if !rule.appId.isEmpty {
+                add(app(rule.appId))
+            } else {
+                for known in knownApps where rule.targets(known) { add(known) }
+            }
+        }
+        for (_, scratchpad) in scratchpads where !scratchpad.appId.isEmpty { add(app(scratchpad.appId)) }
+        return result
+    }
+}
+
+extension WindowRuleDraft {
+    /// The rule may match a window of the app, depending on its title, workspace or a command
+    @MainActor fileprivate func couldMatchSomeWindow(of app: AppIdentity) -> Bool {
+        if commandCondition != nil { return true }
+        if !appId.isEmpty && appId != app.appId { return false }
+        if !appNameRegexSubstring.isEmpty {
+            guard let regex = CaseInsensitiveRegex.new(appNameRegexSubstring).getIgnoringErrorsOrNil() else { return true }
+            return app.name.contains(caseInsensitiveRegex: regex)
+        }
+        return true
+    }
+
+    fileprivate var isTitleRule: Bool {
+        commandCondition == nil && !windowTitleRegexSubstring.isEmpty && workspace.isEmpty && duringAeroSpaceStartup == nil
+    }
+
+    @MainActor fileprivate func isException(ofAnyOf apps: [AppIdentity]) -> Bool {
+        isTitleRule && (appId.isEmpty != appNameRegexSubstring.isEmpty) && (!appId.isEmpty || apps.contains(where: targets))
+    }
+}

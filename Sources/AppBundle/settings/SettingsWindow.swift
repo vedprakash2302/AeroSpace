@@ -7,19 +7,17 @@ import SwiftUI
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
     private var window: NSWindow?
+    private var keyMonitor: Any?
 
     override private init() {}
 
     func show(section: SettingsSection? = nil) {
         let model = SettingsModel.shared
-        if let window, window.isVisible {
-            model.reloadIfUnchanged()
-        } else {
-            model.loadFromDisk()
-        }
+        model.reloadIfFileChanged()
         if let section { model.section = section }
         let window = self.window ?? makeWindow(model)
         self.window = window
+        installKeyMonitor()
         // Otherwise, the window can't become key, because AeroSpace is a menu bar app
         NSApp.setActivationPolicy(.accessory)
         NSApp.activate(ignoringOtherApps: true)
@@ -28,12 +26,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private func makeWindow(_ model: SettingsModel) -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720),
+            contentRect: NSRect(x: 0, y: 0, width: 980, height: 680),
             styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false,
         )
         window.title = "AeroSpace Settings"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 860, height: 560)
         let hostingView = NSHostingView(rootView: SettingsRootView(model: model))
@@ -42,42 +42,41 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.contentView = hostingView
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("AeroSpaceSettingsWindow")
+        window.setFrameAutosaveName("AeroSpaceSettingsWindow2")
         return window
     }
 
-    func windowDidBecomeKey(_: Notification) {
-        SettingsModel.shared.reloadIfUnchanged()
+    /// Cmd-Z undoes changes to the config, unless a text field is being edited. Then it undoes the typing
+    private func installKeyMonitor() {
+        if keyMonitor != nil { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            let characters = event.charactersIgnoringModifiers?.lowercased()
+            let isUndo = characters == "z" && flags == .command
+            let isRedo = characters == "z" && flags == [.command, .shift]
+            guard isUndo || isRedo else { return event }
+            let isHandled = MainActor.assumeIsolated {
+                guard let window = SettingsWindowController.shared.window, window.isKeyWindow, window.attachedSheet == nil,
+                      !(window.firstResponder is NSText) else { return false }
+                isUndo ? SettingsModel.shared.undo() : SettingsModel.shared.redo()
+                return true
+            }
+            return isHandled ? nil : event
+        }
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        let model = SettingsModel.shared
-        model.flushRawEdit()
-        guard model.isDirty else { return true }
-        let alert = NSAlert()
-        alert.messageText = "Save changes to the AeroSpace config?"
-        alert.informativeText = model.canSave
-            ? "Your changes will be lost if you don't save them."
-            : "The config has errors, so it can't be saved yet. Discard the changes, or cancel and fix the errors."
-        let canSave = model.canSave
-        if canSave { alert.addButton(withTitle: "Save") }
-        alert.addButton(withTitle: "Don't Save")
-        alert.addButton(withTitle: "Cancel")
-        let response = alert.runModal()
-        let offset = canSave ? 0 : 1
-        switch response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + offset {
-            case 0:
-                Task.startUnstructured {
-                    await model.save()
-                    if !model.isDirty { sender.close() }
-                }
-                return false
-            case 1:
-                model.revert()
-                return true
-            default:
-                return false
-        }
+    func windowDidBecomeKey(_: Notification) {
+        SettingsModel.shared.reloadIfFileChanged()
+    }
+
+    func windowDidResignKey(_: Notification) {
+        SettingsModel.shared.saveNow()
+    }
+
+    func windowWillClose(_: Notification) {
+        SettingsModel.shared.saveNow()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
     }
 }
 
@@ -87,20 +86,23 @@ struct SettingsRootView: View {
     var body: some View {
         NavigationSplitView {
             List(SettingsSection.allCases, selection: sectionBinding) { section in
-                Label(section.title, systemImage: section.systemImage).tag(section)
+                SidebarLabel(section: section).tag(section)
             }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 260)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 260)
+            .safeAreaInset(edge: .bottom) { SaveStatusView(model: model) }
         } detail: {
             VStack(spacing: 0) {
                 if let problem = model.loadProblem {
-                    Banner(text: problem, systemImage: "exclamationmark.octagon.fill", color: .red)
+                    Banner(text: problem, systemImage: "exclamationmark.octagon.fill", color: .red) {
+                        Button("Open Config Editor") { model.isShowingConfigEditor = true }
+                    }
                 }
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                Divider()
-                SettingsStatusBar(model: model)
+                    .id(model.section)
             }
         }
+        .sheet(isPresented: $model.isShowingConfigEditor) { ConfigEditorSheet(model: model) }
     }
 
     private var sectionBinding: Binding<SettingsSection?> {
@@ -109,96 +111,152 @@ struct SettingsRootView: View {
 
     @ViewBuilder private var detail: some View {
         switch model.section {
-            case .windows: WindowsSection(model: model)
-            case .rules: RulesSection(model: model)
-            case .bindings: BindingsSection(model: model)
-            case .workspaces: WorkspacesSection(model: model)
-            case .scratchpads: ScratchpadsSection(model: model)
-            case .appearance: AppearanceSection(model: model)
-            case .general: GeneralSection(model: model)
-            case .toml: TomlSection(model: model)
+            case .apps: AppsPane(model: model)
+            case .workspaces: WorkspacesPane(model: model)
+            case .shortcuts: ShortcutsPane(model: model)
+            case .look: LookPane(model: model)
+            case .general: GeneralPane(model: model)
         }
     }
 }
 
-private struct SettingsStatusBar: View {
+private struct SidebarLabel: View {
+    let section: SettingsSection
+
+    var body: some View {
+        Label {
+            Text(section.title)
+        } icon: {
+            IconBadge(systemImage: section.systemImage, color: Color(nsColor: section.tint))
+        }
+    }
+}
+
+/// A white symbol on a colored rounded square, like in System Settings
+struct IconBadge: View {
+    let systemImage: String
+    let color: Color
+    var size: CGFloat = 22
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: size * 0.5, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(
+                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                    .fill(LinearGradient(colors: [color.opacity(0.85), color], startPoint: .top, endPoint: .bottom)),
+            )
+            .shadow(color: .black.opacity(0.12), radius: 0.5, y: 0.5)
+    }
+}
+
+/// Whether the changes are saved, and undo/redo
+private struct SaveStatusView: View {
     @ObservedObject var model: SettingsModel
     @State private var showProblems = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            problemsButton
-            if let message = model.statusMessage, !model.isDirty {
-                Text(message).foregroundStyle(.secondary).lineLimit(1)
-            } else if model.isDirty {
-                Text("Unsaved changes").foregroundStyle(.secondary)
-            }
-            Spacer()
+        HStack(spacing: 8) {
             Button {
-                model.revealConfigFile()
+                showProblems.toggle()
             } label: {
-                Text(model.fileUrl.path.replacing(FileManager.default.homeDirectoryForCurrentUser.path, with: "~"))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .buttonStyle(.link)
-            .help("Show the config file in Finder")
-            Menu("Backups") {
-                let backups = model.backups
-                if backups.isEmpty { Text("No backups yet. One is made every time you save") }
-                ForEach(backups.prefix(20), id: \.self) { url in
-                    Button(url.deletingPathExtension().lastPathComponent.replacing("aerospace-", with: "")) {
-                        model.loadBackup(url)
-                    }
+                HStack(spacing: 5) {
+                    Image(systemName: symbol).foregroundStyle(color)
+                    Text(text).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .font(.callout)
+                .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Load an earlier version of the config. It's applied when you save")
-            Button("Revert") { model.revert() }
-                .disabled(!model.isDirty)
-            Button("Save") { Task.startUnstructured { await model.save() } }
-                .keyboardShortcut("s", modifiers: .command)
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.canSave)
+            .buttonStyle(.plain)
+            .disabled(model.allErrors.isEmpty && model.warnings.isEmpty && !isFailed)
+            .help(helpText)
+            .popover(isPresented: $showProblems) { ProblemsView(model: model) }
+            Spacer(minLength: 0)
+            Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .disabled(!model.canUndo)
+                .help("Undo (⌘Z)")
+            Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                .disabled(!model.canRedo)
+                .help("Redo (⇧⌘Z)")
         }
-        .padding(.horizontal, 16)
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .animation(.default, value: model.saveState)
     }
 
-    @ViewBuilder private var problemsButton: some View {
-        let errors = model.allErrors.count
-        let warnings = model.warnings.count
-        Button {
-            showProblems.toggle()
-        } label: {
-            if errors > 0 {
-                Label("\(errors) error\(errors == 1 ? "" : "s")", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
-            } else if warnings > 0 {
-                Label("\(warnings) warning\(warnings == 1 ? "" : "s")", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            } else {
-                Label("No problems", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            }
+    private var isFailed: Bool {
+        if case .failed = model.saveState { return true }
+        return false
+    }
+
+    private var symbol: String {
+        switch model.saveState {
+            case .saved: "checkmark.circle.fill"
+            case .pending: "ellipsis.circle.fill"
+            case .invalid, .failed: "xmark.octagon.fill"
         }
-        .buttonStyle(.plain)
-        .disabled(errors + warnings == 0)
-        .popover(isPresented: $showProblems) {
+    }
+
+    private var color: Color {
+        switch model.saveState {
+            case .saved: .green
+            case .pending: .secondary
+            case .invalid, .failed: .red
+        }
+    }
+
+    private var text: String {
+        switch model.saveState {
+            case .saved: model.warnings.isEmpty ? "Saved" : "Saved · \(model.warnings.count) note\(model.warnings.count == 1 ? "" : "s")"
+            case .pending: "Saving…"
+            case .invalid: "Not saved: fix \(model.allErrors.count == 1 ? "a problem" : "\(model.allErrors.count) problems")"
+            case .failed: "Couldn't save"
+        }
+    }
+
+    private var helpText: String {
+        switch model.saveState {
+            case .saved: model.warnings.isEmpty
+            ? "Changes are saved and applied as you make them"
+            : "Changes are saved and applied as you make them. Click to see notes about the config"
+            case .pending: "Saving…"
+            case .invalid: "The config has problems, so the latest changes aren't saved. Click for details"
+            case .failed(let reason): reason
+        }
+    }
+}
+
+private struct ProblemsView: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                    if case .failed(let reason) = model.saveState { Text(reason) }
                     ForEach(Array((model.allErrors + model.warnings).enumerated()), id: \.offset) { _, problem in
-                        Text(problem).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Text(problem).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                     }
                 }
-                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(width: 560, height: 260)
+            HStack {
+                Button("Open Config Editor") { model.isShowingConfigEditor = true }
+                Spacer()
+                Button("Undo Last Change") { model.undo() }.disabled(!model.canUndo)
+            }
         }
+        .padding()
+        .frame(width: 520, height: 240)
     }
 }
 
 // MARK: - Shared building blocks
 
-struct SectionPage<Content: View>: View {
+/// A pane: a large title and a grouped form, like in System Settings
+struct SettingsPane<Content: View>: View {
     let title: String
     let subtitle: String
     @ViewBuilder let content: () -> Content
@@ -208,12 +266,7 @@ struct SectionPage<Content: View>: View {
             Section {
                 EmptyView()
             } header: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.title2).bold().foregroundStyle(.primary)
-                    Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                .textCase(nil)
-                .padding(.bottom, 4)
+                PaneHeader(title: title, subtitle: subtitle)
             }
             content()
         }
@@ -221,23 +274,77 @@ struct SectionPage<Content: View>: View {
     }
 }
 
-struct Banner: View {
+struct PaneHeader: View {
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 26, weight: .bold)).foregroundStyle(.primary)
+            Text(subtitle).font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .textCase(nil)
+        .padding(.top, 18)
+        .padding(.bottom, 2)
+    }
+}
+
+struct Banner<Actions: View>: View {
     let text: String
     let systemImage: String
     let color: Color
+    @ViewBuilder var actions: () -> Actions
 
     var body: some View {
-        HStack(alignment: .top) {
+        HStack(alignment: .top, spacing: 10) {
             Image(systemName: systemImage).foregroundStyle(color)
             Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            actions()
         }
-        .padding(10)
+        .padding(12)
         .background(color.opacity(0.1))
     }
 }
 
+/// A row title with an explanation under it, like in System Settings
+struct RowLabel: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// A capsule that can be selected, e.g. a workspace
+struct Chip: View {
+    let title: String
+    let isSelected: Bool
+    var isWide = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(.body, design: .rounded).weight(.medium))
+                .monospacedDigit()
+                .frame(minWidth: isWide ? nil : 18)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .foregroundStyle(isSelected ? Color.white : .primary)
+                .background(Capsule().fill(isSelected ? Color.accentColor : Color.primary.opacity(0.07)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isSelected)
+    }
+}
+
 extension SettingsModel {
-    /// A binding to a part of the draft config
+    /// A binding to a part of the config
     func binding<T>(_ get: @escaping (ConfigDocument) -> T, _ set: @escaping (inout ConfigDocument, T) -> Void) -> Binding<T> {
         Binding(get: { get(self.doc) }, set: { newValue in set(&self.doc, newValue) })
     }
@@ -245,11 +352,29 @@ extension SettingsModel {
     func boolBinding(_ key: String, default defaultValue: Bool) -> Binding<Bool> {
         binding({ $0.bool(key) ?? defaultValue }, { $0.set([key], .bool($1)) })
     }
+
+    /// Existing workspaces and the ones mentioned in the config
+    var workspaceNames: [String] {
+        var names = Set(workspaces.map(\.name))
+        names.formUnion(doc.workspaceAssignments.map(\.workspace))
+        names.formUnion(doc.strings("persistent-workspaces"))
+        for rule in doc.rules {
+            for command in rule.commands { if let workspace = workspaceOfMoveCommand(command) { names.insert(workspace) } }
+        }
+        for binding in doc.bindings(mode: mainModeId) {
+            for command in binding.commands where command.hasPrefix("workspace ") {
+                if let name = command.split(separator: " ").dropFirst().last(where: { !$0.hasPrefix("--") }) { names.insert(String(name)) }
+            }
+        }
+        names.remove("next")
+        names.remove("prev")
+        return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
 }
 
 /// nil if the command is valid
 @MainActor func commandProblem(_ command: String) -> String? {
-    if command.trimmingCharacters(in: .whitespaces).isEmpty { return nil } // Reported in the status bar. See: blankCommandPaths
+    if command.trimmingCharacters(in: .whitespaces).isEmpty { return nil } // Reported in the status. See: blankCommandPaths
     return switch parseCommand(command, allowExecAndForget: true, allowEval: false) {
         case .cmd: nil
         case .help: "Remove --help"
@@ -266,6 +391,7 @@ let commonCommands: [(title: String, command: String)] = [
     ("Focus left", "focus left"),
     ("Move left", "move left"),
     ("Toggle fullscreen", "fullscreen"),
+    ("Show the window panel", "window-panel"),
     ("Open an app", "exec-and-forget open -a 'App Name'"),
     ("Switch binding mode", "mode main"),
     ("Reload config", "reload-config"),
@@ -350,7 +476,7 @@ extension Color {
         let color = NSColor(self).usingColorSpace(.sRGB) ?? .black
         let parts = [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
         let alpha = Int((color.alphaComponent * 255).rounded())
-        let rgb = parts.map { String(format: "%02X", min(max($0, 0), 255)) }.joined()
-        return "#" + rgb + (alpha >= 255 ? "" : String(format: "%02X", max(alpha, 0)))
+        let rgb = parts.map { unsafe String(format: "%02X", min(max($0, 0), 255)) }.joined()
+        return "#" + rgb + (alpha >= 255 ? "" : unsafe String(format: "%02X", max(alpha, 0)))
     }
 }

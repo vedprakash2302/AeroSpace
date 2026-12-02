@@ -86,6 +86,30 @@ Branch `fork/settings-ui`, stacked on `fork/border`.
 - Tested live with a GUI driver: every section renders the user's config; the border width preview, Revert,
   Save (file, backup, reload), "Create Rule for Windows Like This…", and the key recorder all work.
 
+Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
+
+- **Done, tested live: the Settings redesign and the window panel.** Same engine (writer, draft, validation,
+  backups, live preview), new screens: Apps, Workspaces, Shortcuts, Look, General.
+  - No Save button. Valid changes are saved and applied 0.5 s after they're made. ⌘Z / ⇧⌘Z undo and redo
+    (quick changes such as a slider drag are one step). One backup before the first save after loading.
+    A config with errors isn't saved; the status at the bottom of the sidebar says so.
+  - Apps (`AppBehavior.swift`): one tile per app with a rule or scratchpad. Behaviour is worked out the way
+    AeroSpace runs the rules (first match stops unless `check-further-callbacks`). An edit changes only that
+    app's own rule, in place, keeping its condition (name regex or app ID). A name rule that also matches other
+    installed apps is split off into an app-ID rule first. Rules the pane can't show stay as they are and are
+    editable under "All Rules…" and in the config editor.
+  - Workspaces: displays to scale; drag a workspace onto a display to keep it there
+    (`workspace-to-monitor-force-assignment`); remembered desks.
+  - Shortcuts (`ShortcutCatalog.swift`): bindings grouped by intent (⌥H/J/K/L is one row), keycaps, click to record.
+  - Look: live miniature, presets, sliders; a separate value for the built-in display (`monitor.built-in`).
+  - General: startup, layout, mouse, keyboard, config file editor, restore a backup, advanced options.
+- **`window-panel` command** (`alt-cmd-w` in the test config): a glass HUD over the focused window. Tile, float,
+  every workspace, fill screen, send to a workspace, and "Always do this for <app>" which writes the app's rule
+  (for a call window: the "Calls follow me" rule). Keys: T F S M R 1–9, Esc.
+- Tested live: Edge Float → Tile wrote the Edge rule in place, ⌘Z restored the file byte for byte; Roomy preset
+  changed only the built-in values, undone; key recording ⌥H → ⌥Y, undone; Teams "Calls follow me", undone;
+  the panel's "Always do this" wrote an app-ID rule, undone from Settings; Esc and a second `window-panel` close it.
+
 ## Live test checklist
 
 How to run the fork (the installed AeroSpace switches itself off while the fork runs, and back on when it quits):

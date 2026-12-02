@@ -3,98 +3,126 @@ import Common
 import HotKey
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case windows, rules, bindings, workspaces, scratchpads, appearance, general, toml
+    case apps, workspaces, shortcuts, look, general
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-            case .windows: "Windows"
-            case .rules: "App Rules"
-            case .bindings: "Key Bindings"
-            case .workspaces: "Workspaces & Monitors"
-            case .scratchpads: "Scratchpads"
-            case .appearance: "Border & Gaps"
+            case .apps: "Apps"
+            case .workspaces: "Workspaces"
+            case .shortcuts: "Shortcuts"
+            case .look: "Look"
             case .general: "General"
-            case .toml: "Raw TOML"
         }
     }
 
     var systemImage: String {
         switch self {
-            case .windows: "macwindow.on.rectangle"
-            case .rules: "list.bullet.rectangle"
-            case .bindings: "keyboard"
-            case .workspaces: "display.2"
-            case .scratchpads: "rectangle.on.rectangle.angled"
-            case .appearance: "paintbrush"
-            case .general: "gearshape"
-            case .toml: "doc.plaintext"
+            case .apps: "square.grid.2x2.fill"
+            case .workspaces: "rectangle.on.rectangle"
+            case .shortcuts: "keyboard.fill"
+            case .look: "paintpalette.fill"
+            case .general: "gearshape.fill"
+        }
+    }
+
+    var tint: NSColor {
+        switch self {
+            case .apps: .systemBlue
+            case .workspaces: .systemPurple
+            case .shortcuts: .systemGray
+            case .look: .systemPink
+            case .general: .darkGray
         }
     }
 }
 
-struct LiveWindow: Identifiable, Equatable {
-    let id: OpaqueWindowId
-    let appName: String
-    let appId: String
-    let title: String
-    let workspace: String
-    let state: String
-    let isFloating: Bool
-    let isSticky: Bool
-    let isScratchpad: Bool
-    let isFocused: Bool
+/// A connected display, for the Workspaces pane
+struct DisplayInfo: Identifiable, Equatable {
+    let id: String
+    let name: String
+    /// Top-left origin, like the rest of AeroSpace
+    let frame: CGRect
+    let isMain: Bool
 
-    var facts: WindowFacts { WindowFacts(appId: appId, appName: appName, title: title, workspace: workspace) }
+    var isBuiltIn: Bool { name.localizedCaseInsensitiveContains("built-in") }
 }
 
-/// State of the Settings window. The draft config is `doc`, the file on disk is `savedDoc`
+/// A workspace, for the Workspaces pane
+struct WorkspaceInfo: Identifiable, Equatable {
+    let name: String
+    /// nil if the workspace doesn't exist yet
+    let displayId: String?
+    let isVisible: Bool
+    let isFocused: Bool
+    /// One entry per app, in the order of their windows
+    let appIds: [String]
+
+    var id: String { name }
+}
+
+enum SaveState: Equatable {
+    case saved
+    case pending
+    /// The draft has errors, so it isn't saved
+    case invalid
+    case failed(String)
+}
+
+/// State of the Settings window and of anything else that edits the config, like the window panel.
+/// `doc` is the config being edited. Valid changes are saved and applied automatically, a moment after they're made
 @MainActor
 final class SettingsModel: ObservableObject {
     static let shared = SettingsModel()
 
     @Published var doc = ConfigDocument() {
-        didSet { if doc != oldValue { validate() } }
+        didSet { if doc != oldValue { docDidChange(from: oldValue) } }
     }
     @Published private(set) var savedDoc = ConfigDocument()
-    @Published var section: SettingsSection = .windows
+    @Published var section: SettingsSection = .apps
+    @Published var isShowingConfigEditor = false
     @Published private(set) var errors: [String] = []
     @Published private(set) var warnings: [String] = []
-    /// The file on disk couldn't be read or parsed. Until it's fixed in Raw TOML, nothing can be saved,
-    /// so that the file isn't replaced with an empty draft
+    /// The file on disk couldn't be read or parsed. Until it's fixed in the config editor, nothing is saved,
+    /// so that the file isn't replaced with an empty config
     @Published private(set) var loadProblem: String? = nil
     @Published private(set) var diskText: String = ""
-    @Published private(set) var statusMessage: String? = nil
-    @Published private(set) var isSaving = false
-    @Published private(set) var liveWindows: [LiveWindow] = []
+    @Published private(set) var saveState: SaveState = .saved
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
     @Published private(set) var desks: [RememberedDesk] = []
-    @Published private(set) var monitorNames: [String] = []
-    @Published private(set) var runningApps: [(name: String, appId: String)] = []
-    @Published private(set) var existingWorkspaceNames: [String] = []
-    /// The rule to show in the App Rules section
-    @Published var selectedRuleIndex: Int? = nil
+    @Published private(set) var displays: [DisplayInfo] = []
+    @Published private(set) var workspaces: [WorkspaceInfo] = []
+    @Published private(set) var runningAppIds: Set<String> = []
+    @Published private(set) var windowCounts: [String: Int] = [:]
+    /// Installed and running apps
+    @Published private(set) var knownApps: [AppIdentity] = []
     /// While a key recorder is active, AeroSpace's own hotkeys are off, so that they can be recorded
     @Published private(set) var isRecordingKey = false
 
-    /// Text of the Raw TOML section. It replaces the draft once it's valid TOML. See: editRawToml
+    /// Text of the config editor. It replaces `doc` once it's valid TOML. See: editRawToml
     @Published private(set) var rawText: String = ""
     @Published private(set) var rawErrors: [String] = []
     private var rawEditIsPending = false
     private var rawEditJob: Task<(), any Error>? = nil
 
+    private var isLoaded = false
+    private var isReplacingDoc = false
+    private var saveJob: Task<(), any Error>? = nil
+    private var isSaving = false
+    /// The file is backed up before the first save after it's loaded
+    private var isBackedUp = false
+
+    private var undoStack: [ConfigDocument] = []
+    private var redoStack: [ConfigDocument] = []
+    private var lastEditTime: Date = .distantPast
+
     /// Border and gaps of the config that's in effect, without the live preview of the draft
     private var committedAppearance: (border: FocusedBorderConfig, gaps: Gaps)? = nil
+    private var iconCache: [String: NSImage] = [:]
 
-    var isDirty: Bool { doc != savedDoc || rawEditIsPending || !rawErrors.isEmpty }
     var allErrors: [String] { rawErrors + errors }
-    var canSave: Bool { isDirty && allErrors.isEmpty && loadProblem == nil && !isSaving }
-
-    /// Existing workspaces and the ones mentioned in the draft
-    var workspaceNames: [String] {
-        let mentioned = doc.workspaceAssignments.map(\.workspace) + doc.strings("persistent-workspaces")
-        return Set(existingWorkspaceNames + mentioned).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
 
     private init() {}
 
@@ -105,7 +133,11 @@ final class SettingsModel: ObservableObject {
             : configUrl
     }
 
+    // MARK: - Loading
+
     func loadFromDisk() {
+        saveJob?.cancel()
+        cancelRawEdit()
         let url = fileUrl
         let text: String
         if FileManager.default.fileExists(atPath: url.path) {
@@ -123,7 +155,7 @@ final class SettingsModel: ObservableObject {
         let root = parseToml(text, &parseErrors)
         if !parseErrors.isEmpty {
             setLoadProblem(
-                "The config file has a TOML syntax error. Fix it in Raw TOML, nothing can be saved until then:\n" +
+                "The config file has a TOML syntax error. Fix it in the config editor. Nothing is saved until then:\n" +
                     parseErrors.lazy.map { $0.description(.error) }.joined(separator: "\n"),
                 diskText: text,
             )
@@ -132,61 +164,119 @@ final class SettingsModel: ObservableObject {
         loadProblem = nil
         diskText = text
         captureCommittedAppearance()
-        savedDoc = ConfigDocument(root: root)
-        doc = savedDoc
-        resetRawText()
-        validate()
+        replaceDoc(ConfigDocument(root: root))
         refreshEnvironment()
     }
 
     private func setLoadProblem(_ problem: String, diskText: String) {
         loadProblem = problem
         self.diskText = diskText
-        savedDoc = ConfigDocument()
-        doc = savedDoc
         captureCommittedAppearance()
-        resetRawText()
-        section = .toml
+        replaceDoc(ConfigDocument())
+        isShowingConfigEditor = true
         refreshEnvironment()
     }
 
-    /// Loads the file again unless there are unsaved changes. Picks up edits made in a text editor
-    func reloadIfUnchanged() {
-        if !isDirty && !isSaving { loadFromDisk() } else { refreshEnvironment() }
+    /// A new starting point: the history is cleared and nothing is saved
+    private func replaceDoc(_ newDoc: ConfigDocument) {
+        isReplacingDoc = true
+        savedDoc = newDoc
+        doc = newDoc
+        isReplacingDoc = false
+        isLoaded = true
+        isBackedUp = false
+        undoStack = []
+        redoStack = []
+        updateHistoryState()
+        validate()
+        saveState = errors.isEmpty ? .saved : .invalid
+        resetRawText()
     }
 
-    func revert() {
-        cancelRawEdit()
-        doc = savedDoc
-        resetRawText()
-        restoreCommittedAppearance()
-        statusMessage = "Reverted unsaved changes"
+    /// Picks up edits made in a text editor, unless there are unsaved changes
+    func reloadIfFileChanged() {
+        // Unsaved changes, even invalid ones, aren't thrown away
+        if saveState == .pending || isSaving || rawEditIsPending || !rawErrors.isEmpty || doc != savedDoc {
+            return refreshEnvironment()
+        }
+        if !isLoaded { return loadFromDisk() }
+        refreshEnvironment()
+        let url = FileManager.default.fileExists(atPath: fileUrl.path) ? fileUrl : defaultConfigUrl
+        if (try? String(contentsOf: url, encoding: .utf8)) != diskText { loadFromDisk() }
+    }
+
+    // MARK: - Editing
+
+    /// Changes the config from outside the Settings window, e.g. from the window panel
+    func edit(_ change: (inout ConfigDocument) -> Void) {
+        reloadIfFileChanged()
+        change(&doc)
+    }
+
+    private func docDidChange(from oldValue: ConfigDocument) {
+        if isReplacingDoc { return }
+        recordHistory(oldValue)
+        validate()
+        scheduleSave()
     }
 
     private func validate() {
-        clampSelection()
         let result = parseConfig(doc.toml)
         errors = result.errors.map { $0.description(.error) } + blankCommandPaths(doc.root).map { "[ERROR] \($0): Empty command" }
         warnings = result.warnings.map { $0.description(.warning) }
-        if loadProblem != nil { return }
-        if errors.isEmpty {
-            applyPreview(result.config)
-        }
+        if loadProblem == nil && errors.isEmpty { applyPreview(result.config) }
     }
 
-    private func clampSelection() {
-        if let index = selectedRuleIndex, !doc.rules.indices.contains(index) {
-            selectedRuleIndex = nil
+    // MARK: - Undo
+
+    /// Changes made in quick succession, like dragging a slider or typing, are undone together
+    private func recordHistory(_ oldValue: ConfigDocument) {
+        let now = Date()
+        if undoStack.isEmpty || now.timeIntervalSince(lastEditTime) > 0.8 {
+            undoStack.append(oldValue)
+            if undoStack.count > 200 { undoStack.removeFirst() }
         }
+        lastEditTime = now
+        redoStack = []
+        updateHistoryState()
+    }
+
+    func undo() {
+        flushRawEdit()
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(doc)
+        restore(previous)
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(doc)
+        restore(next)
+    }
+
+    private func restore(_ state: ConfigDocument) {
+        isReplacingDoc = true
+        doc = state
+        isReplacingDoc = false
+        lastEditTime = .distantPast
+        updateHistoryState()
+        validate()
+        resetRawText()
+        scheduleSave()
+    }
+
+    private func updateHistoryState() {
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
     }
 
     // MARK: - Live preview of border and gaps
 
-    /// Called after the config is loaded from disk, by Settings or by anything else
+    /// Called after the config is loaded, by Settings or by anything else
     func onConfigReloaded() {
         if isUnitTest { return }
         captureCommittedAppearance()
-        if isDirty && errors.isEmpty && loadProblem == nil {
+        if doc != savedDoc && errors.isEmpty && loadProblem == nil {
             applyPreview(parseConfig(doc.toml).config)
         }
     }
@@ -213,23 +303,52 @@ final class SettingsModel: ObservableObject {
 
     // MARK: - Saving
 
-    func save() async {
+    private func scheduleSave() {
+        saveJob?.cancel()
+        if doc == savedDoc {
+            saveState = .saved
+            return
+        }
+        if loadProblem != nil || !errors.isEmpty {
+            saveState = .invalid
+            restoreCommittedAppearance()
+            return
+        }
+        saveState = .pending
+        if isUnitTest { return }
+        saveJob = Task.startUnstructured { @MainActor in
+            try await Task.sleep(for: .milliseconds(500))
+            // Its own task: cancelling the wait mustn't cancel a save that has started
+            Task.startUnstructured { await self.save() }
+        }
+    }
+
+    /// Saves right away, e.g. when the window closes
+    func saveNow() {
         flushRawEdit()
-        guard canSave else { return }
+        if saveState == .pending && !isSaving {
+            saveJob?.cancel()
+            Task.startUnstructured { await self.save() }
+        }
+    }
+
+    private func save() async {
+        guard !isSaving else { return scheduleSave() }
+        guard doc != savedDoc, errors.isEmpty, loadProblem == nil else { return }
         isSaving = true
         defer { isSaving = false }
-        // Edits made while saving stay unsaved
         let snapshot = doc
         let text = snapshot.toml
         do {
             let target = fileUrl.resolvingSymlinksInPath()
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let previous = try? String(contentsOf: target, encoding: .utf8), previous != text {
+            if !isBackedUp, let previous = try? String(contentsOf: target, encoding: .utf8), previous != text {
                 try backUp(previous)
+                isBackedUp = true
             }
             try text.write(to: target, atomically: true, encoding: .utf8)
         } catch {
-            statusMessage = "Couldn't save: \(error.localizedDescription)"
+            saveState = .failed(error.localizedDescription)
             return
         }
         diskText = text
@@ -239,7 +358,15 @@ final class SettingsModel: ObservableObject {
         } else {
             await reloadConfig_nonCancellable()
         }
-        statusMessage = result?.isOk == false ? "Saved, but AeroSpace reported problems" : "Saved and applied"
+        if doc != snapshot {
+            scheduleSave() // Changed while saving
+        } else {
+            saveState = switch result?.isOk {
+                case true?: .saved
+                case false?: .failed("AeroSpace reported problems with the config")
+                case nil: .failed("Saved, but AeroSpace didn't reload it. Use Reload Config in the menu bar")
+            }
+        }
     }
 
     // MARK: - Backups
@@ -269,17 +396,16 @@ final class SettingsModel: ObservableObject {
         return files.filter { $0.pathExtension == "toml" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
-    /// Loads a backup into the draft. It's saved only when the user saves
-    func loadBackup(_ url: URL) {
+    /// Goes back to a backup. It can be undone
+    func restoreBackup(_ url: URL) {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
         var parseErrors: [ConfigParseDiagnostic] = []
         let root = parseToml(text, &parseErrors)
         if parseErrors.isEmpty {
             cancelRawEdit()
+            if loadProblem != nil { loadProblem = nil }
             doc = ConfigDocument(root: root)
             resetRawText()
-            if loadProblem != nil { loadProblem = nil }
-            statusMessage = "Loaded \(url.lastPathComponent). Save to use it"
         }
     }
 
@@ -287,7 +413,7 @@ final class SettingsModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([fileUrl])
     }
 
-    // MARK: - Raw TOML
+    // MARK: - Config editor
 
     func editRawToml(_ text: String) {
         if text == rawText { return }
@@ -295,12 +421,12 @@ final class SettingsModel: ObservableObject {
         rawEditIsPending = true
         rawEditJob?.cancel()
         rawEditJob = Task.startUnstructured { @MainActor in
-            try await Task.sleep(for: .milliseconds(400))
+            try await Task.sleep(for: .milliseconds(600))
             self.flushRawEdit()
         }
     }
 
-    /// Applies a pending Raw TOML edit right away, e.g. before saving or closing the window
+    /// Applies a pending edit of the config text right away, e.g. before closing the window
     func flushRawEdit() {
         guard rawEditIsPending else { return }
         rawEditJob?.cancel()
@@ -314,8 +440,8 @@ final class SettingsModel: ObservableObject {
         }
     }
 
-    /// Shows the draft in Raw TOML, unless the text there has unapplied edits
-    func showDraftInRawToml() {
+    /// Shows the config in the editor, unless the text there has unapplied edits
+    func showDocInConfigEditor() {
         if !rawEditIsPending && rawErrors.isEmpty { resetRawText() }
     }
 
@@ -337,44 +463,71 @@ final class SettingsModel: ObservableObject {
     // MARK: - Live state
 
     func refreshEnvironment() {
-        desks = rememberedDesks()
-        existingWorkspaceNames = Workspace.all.map(\.name)
-        monitorNames = globalSortedMonitorInfos.map(\.name)
-        runningApps = NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular }
-            .compactMap { app in app.bundleIdentifier.map { (app.localizedName ?? $0, $0) } }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        Task.startUnstructured { await self.refreshWindows() }
+        desks = rememberedDesks().sorted { ($0.isCurrent ? 0 : 1, $0.monitorNames.joined()) < ($1.isCurrent ? 0 : 1, $1.monitorNames.joined()) }
+        let sortedMonitors = globalSortedMonitorInfos
+        displays = sortedMonitors.map { monitor in
+            DisplayInfo(
+                id: monitor.displayId,
+                name: monitor.name,
+                frame: CGRect(x: monitor.rect.topLeftX, y: monitor.rect.topLeftY, width: monitor.rect.width, height: monitor.rect.height),
+                isMain: monitor.isMain,
+            )
+        }
+        let focusedWorkspace = globalFocus.workspace.name
+        workspaces = Workspace.all.map { workspace in
+            var appIds: [String] = []
+            for window in workspace.allLeafWindowsRecursive {
+                if let appId = window.app.rawAppBundleId, !appIds.contains(appId) { appIds.append(appId) }
+            }
+            return WorkspaceInfo(
+                name: workspace.name,
+                displayId: workspace.nodeMonitorInfo?.displayId,
+                isVisible: workspace.isVisible,
+                isFocused: workspace.name == focusedWorkspace,
+                appIds: appIds,
+            )
+        }
+        var counts: [String: Int] = [:]
+        for window in MacWindow.allWindows where window.lifeStatus == .alive {
+            if let appId = window.app.rawAppBundleId { counts[appId, default: 0] += 1 }
+        }
+        windowCounts = counts
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        runningAppIds = Set(running.compactMap(\.bundleIdentifier))
+        var apps = installedApps
+        for app in running {
+            if let appId = app.bundleIdentifier, !apps.contains(where: { $0.appId == appId }) {
+                apps.append(AppIdentity(appId: appId, name: app.localizedName ?? appId))
+            }
+        }
+        knownApps = apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    func refreshWindows() async {
-        let focused = globalFocus.windowOrNil?.windowId
-        var result: [LiveWindow] = []
-        for window in MacWindow.allWindows where window.lifeStatus == .alive {
-            let state: String = switch window.windowParentCases {
-                case .tilingContainer: "Tiled"
-                case .floatingWindowsContainer: "Floating"
-                case .macosHiddenAppsWindowsContainer: "App hidden"
-                case .macosMinimizedWindowsContainer: "Minimized"
-                case .macosFullscreenWindowsContainer: "Fullscreen"
-                case .macosPopupWindowsContainer: "Popup"
-                case nil: "Unknown"
+    private lazy var installedApps: [AppIdentity] = {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let dirs = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", "\(home)/Applications"]
+        var result: [AppIdentity] = []
+        for dir in dirs {
+            for file in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where file.hasSuffix(".app") {
+                let url = URL(filePath: dir).appending(path: file)
+                guard let appId = Bundle(url: url)?.bundleIdentifier, !result.contains(where: { $0.appId == appId }) else { continue }
+                let name = FileManager.default.displayName(atPath: url.path)
+                result.append(AppIdentity(appId: appId, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name))
             }
-            if state == "Popup" { continue }
-            result.append(LiveWindow(
-                id: window.windowId,
-                appName: window.app.name ?? "?",
-                appId: window.app.rawAppBundleId ?? "",
-                title: (try? await window.getTitle(.nonCancellable)) ?? "",
-                workspace: window.nodeWorkspace?.name ?? "",
-                state: state,
-                isFloating: window.isFloating,
-                isSticky: window.isSticky,
-                isScratchpad: window.scratchpad != nil,
-                isFocused: window.windowId == focused,
-            ))
         }
-        liveWindows = result.sorted { ($0.workspace, $0.appName, $0.title) < ($1.workspace, $1.appName, $1.title) }
+        return result
+    }()
+
+    func app(_ appId: String) -> AppIdentity {
+        knownApps.first { $0.appId == appId } ?? AppIdentity(appId: appId, name: appId)
+    }
+
+    func icon(_ appId: String) -> NSImage {
+        if let icon = iconCache[appId] { return icon }
+        let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appId).map { NSWorkspace.shared.icon(forFile: $0.path) }
+            ?? NSWorkspace.shared.icon(for: .application)
+        iconCache[appId] = icon
+        return icon
     }
 
     func forget(desk: RememberedDesk) {
@@ -382,7 +535,7 @@ final class SettingsModel: ObservableObject {
         desks = rememberedDesks()
     }
 
-    /// Runs an AeroSpace command, e.g. from the Windows section. Returns an error message
+    /// Runs an AeroSpace command. Returns an error message
     @discardableResult
     func run(_ command: String, windowId: OpaqueWindowId? = nil) async -> String? {
         guard let token: RunSessionGuard = .isServerEnabled else { return "AeroSpace is disabled" }
@@ -394,7 +547,6 @@ final class SettingsModel: ObservableObject {
             if let windowId { env = env.withWindowId(windowId) }
             return await shell.run(env, .emptyStdin)
         }
-        await refreshWindows()
         guard let result else { return "Command was cancelled" }
         return result.exitCode.rawValue == 0 ? nil : (result.stderr + result.stdout).joined(separator: "\n")
     }
@@ -416,7 +568,7 @@ final class SettingsModel: ObservableObject {
         }
     }
 
-    /// Key notations of the draft's keyboard layout, for the key recorder
+    /// Key notations of the config's keyboard layout, for the key recorder
     var keyNotations: [String: Key] {
         parseConfig(doc.toml).config.keyMapping.resolve()
     }

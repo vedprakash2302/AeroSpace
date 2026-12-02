@@ -2,23 +2,26 @@ import AppKit
 import Common
 import SwiftUI
 
-struct RulesSection: View {
+/// Every window rule in order, for full control. The Apps pane shows the same rules per app
+struct AllRulesSheet: View {
     @ObservedObject var model: SettingsModel
+    @State private var selectedRuleIndex: Int? = nil
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("App Rules").font(.title2).bold()
+                Text("All Rules").font(.title2).bold()
                 Text("What happens when a new window appears. Rules are checked from top to bottom. " +
-                    "The first rule that matches stops the checks, unless it's set to also run the rules below it. Drag to reorder.")
+                    "The first rule that matches stops the checks, unless it's set to also run the rules below it.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding([.horizontal, .top], 20)
             .padding(.bottom, 12)
             HSplitView {
-                ruleList.frame(minWidth: 280, idealWidth: 340, maxWidth: 460)
+                ruleList.frame(minWidth: 280, idealWidth: 330, maxWidth: 460)
                 Group {
-                    if let index = model.selectedRuleIndex, model.doc.rules.indices.contains(index) {
+                    if let index = selectedRuleIndex, model.doc.rules.indices.contains(index) {
                         RuleEditor(model: model, index: index)
                     } else {
                         Text(model.doc.rules.isEmpty ? "No rules yet. Add one with +" : "Select a rule to edit it")
@@ -28,13 +31,18 @@ struct RulesSection: View {
                 }
                 .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
             }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(16)
         }
-        .onAppear { model.refreshEnvironment() }
+        .frame(minWidth: 860, idealWidth: 920, minHeight: 560, idealHeight: 620)
     }
 
     private var ruleList: some View {
         VStack(spacing: 0) {
-            List(selection: $model.selectedRuleIndex) {
+            List(selection: $selectedRuleIndex) {
                 ForEach(Array(model.doc.rules.enumerated()), id: \.offset) { index, rule in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
@@ -53,21 +61,21 @@ struct RulesSection: View {
                     var rules = model.doc.rules
                     rules.move(fromOffsets: from, toOffset: to)
                     model.doc.rules = rules
-                    model.selectedRuleIndex = nil
+                    selectedRuleIndex = nil
                 }
             }
             Divider()
             HStack(spacing: 2) {
                 Button { addRule() } label: { Image(systemName: "plus") }.help("Add a rule")
                 Button { removeRule() } label: { Image(systemName: "minus") }
-                    .disabled(model.selectedRuleIndex == nil).help("Delete the selected rule")
+                    .disabled(selectedRuleIndex == nil).help("Delete the selected rule")
                 Button { duplicateRule() } label: { Image(systemName: "plus.square.on.square") }
-                    .disabled(model.selectedRuleIndex == nil).help("Duplicate the selected rule")
+                    .disabled(selectedRuleIndex == nil).help("Duplicate the selected rule")
                 Divider().frame(height: 16)
                 Button { moveRule(by: -1) } label: { Image(systemName: "arrow.up") }
-                    .disabled((model.selectedRuleIndex ?? 0) == 0).help("Move up")
+                    .disabled((selectedRuleIndex ?? 0) == 0).help("Move up")
                 Button { moveRule(by: 1) } label: { Image(systemName: "arrow.down") }
-                    .disabled(model.selectedRuleIndex.map { $0 >= model.doc.rules.count - 1 } ?? true).help("Move down")
+                    .disabled(selectedRuleIndex.map { $0 >= model.doc.rules.count - 1 } ?? true).help("Move down")
                 Spacer()
             }
             .buttonStyle(.borderless)
@@ -77,38 +85,38 @@ struct RulesSection: View {
 
     private func addRule() {
         var rule = WindowRuleDraft()
-        rule.appId = model.runningApps.first?.appId ?? ""
+        rule.appId = model.knownApps.first { model.runningAppIds.contains($0.appId) }?.appId ?? ""
         rule.commands = ["layout floating"]
         var rules = model.doc.rules
         rules.insert(rule, at: 0)
         model.doc.rules = rules
-        model.selectedRuleIndex = 0
+        selectedRuleIndex = 0
     }
 
     private func removeRule() {
         var rules = model.doc.rules
-        guard let index = model.selectedRuleIndex, rules.indices.contains(index) else { return }
+        guard let index = selectedRuleIndex, rules.indices.contains(index) else { return }
         rules.remove(at: index)
         model.doc.rules = rules
-        model.selectedRuleIndex = rules.isEmpty ? nil : min(index, rules.count - 1)
+        selectedRuleIndex = rules.isEmpty ? nil : min(index, rules.count - 1)
     }
 
     private func duplicateRule() {
         var rules = model.doc.rules
-        guard let index = model.selectedRuleIndex, rules.indices.contains(index) else { return }
+        guard let index = selectedRuleIndex, rules.indices.contains(index) else { return }
         rules.insert(rules[index], at: index + 1)
         model.doc.rules = rules
-        model.selectedRuleIndex = index + 1
+        selectedRuleIndex = index + 1
     }
 
     private func moveRule(by delta: Int) {
         var rules = model.doc.rules
-        guard let index = model.selectedRuleIndex, rules.indices.contains(index) else { return }
+        guard let index = selectedRuleIndex, rules.indices.contains(index) else { return }
         let target = index + delta
         guard rules.indices.contains(target) else { return }
         rules.swapAt(index, target)
         model.doc.rules = rules
-        model.selectedRuleIndex = target
+        selectedRuleIndex = target
     }
 }
 
@@ -146,7 +154,7 @@ private struct RuleEditor: View {
                     HStack {
                         TextField("App ID", text: rule.appId, prompt: Text("Any app"))
                         Menu {
-                            ForEach(model.runningApps, id: \.appId) { app in
+                            ForEach(model.knownApps.filter { model.runningAppIds.contains($0.appId) }) { app in
                                 Button("\(app.name) — \(app.appId)") { rule.wrappedValue.appId = app.appId }
                             }
                         } label: {
@@ -184,16 +192,19 @@ private struct RuleEditor: View {
                     CommandListEditor(commands: rule.commands, emptyText: "No commands. A rule needs at least one")
                 }
             }
-            Section("Open windows it matches now") {
-                let matching = model.liveWindows.filter { rule.wrappedValue.matches($0.facts) == true }
+            Section("Running apps it matches") {
+                let matching = model.knownApps.filter { app in
+                    model.runningAppIds.contains(app.appId) &&
+                        rule.wrappedValue.matches(WindowFacts(appId: app.appId, appName: app.name, title: "", workspace: "")) == true
+                }
                 if rule.wrappedValue.commandCondition != nil {
                     Text("Command conditions can't be checked here").foregroundStyle(.secondary)
+                } else if !rule.wrappedValue.windowTitleRegexSubstring.isEmpty {
+                    Text("Depends on the window title").foregroundStyle(.secondary)
                 } else if matching.isEmpty {
                     Text("None").foregroundStyle(.secondary)
                 } else {
-                    ForEach(matching) { window in
-                        Text("\(window.appName) — \(window.title)").lineLimit(1)
-                    }
+                    Text(matching.map(\.name).joined(separator: ", "))
                 }
             }
         }

@@ -330,6 +330,13 @@ include::./aerospace-volume.adoc[tags=synopsis]
 include::./aerospace-volume.adoc[tags=purpose]
 include::./aerospace-volume.adoc[tags=body]
 
+== window-panel
+----
+include::aerospace-window-panel.adoc[tags=synopsis]
+----
+include::aerospace-window-panel.adoc[tags=purpose]
+include::aerospace-window-panel.adoc[tags=body]
+
 == workspace
 ----
 include::aerospace-workspace.adoc[tags=synopsis]

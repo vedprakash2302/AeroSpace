@@ -51,6 +51,7 @@ public enum CmdKind: String, CaseIterable, Equatable, Sendable {
     case _true = "true"
 
     case volume
+    case windowPanel = "window-panel"
     case workspace
     case workspaceBackAndForth = "workspace-back-and-forth"
 }
@@ -155,6 +156,8 @@ func initSubcommands() -> [String: any SubCommandParserProtocol] {
                 result[kind.rawValue] = SubCommandParser(TrueCmdArgs.init)
             case .volume:
                 result[kind.rawValue] = SubCommandParser(VolumeCmdArgs.init)
+            case .windowPanel:
+                result[kind.rawValue] = SubCommandParser(parseWindowPanelCmdArgs)
             case .workspace:
                 result[kind.rawValue] = SubCommandParser(parseWorkspaceCmdArgs)
             case .workspaceBackAndForth:

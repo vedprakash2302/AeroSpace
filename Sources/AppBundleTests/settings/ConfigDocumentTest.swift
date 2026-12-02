@@ -158,32 +158,44 @@ struct ConfigDocumentTest {
         assertEquals(blankCommandPaths(self.doc(defaultToml).root), [])
     }
 
-    @Test func testRawTomlEditsBlockSavingUntilValid() {
+    @Test func testConfigEditorEditsApplyOnceValidAndCanBeUndone() {
         let model = SettingsModel.shared
-        model.revert()
+        let before = model.doc
         model.doc = doc("start-at-login = true\n[mode.main.binding]\nalt-h = 'focus left'")
         model.editRawToml("start-at-login = [")
         model.flushRawEdit()
         #expect(!model.rawErrors.isEmpty)
-        #expect(model.isDirty)
-        #expect(!model.canSave)
+        assertEquals(model.doc.bool("start-at-login"), true)
         model.editRawToml("start-at-login = false\n[mode.main.binding]\nalt-h = 'focus left'")
         model.flushRawEdit()
         assertEquals(model.rawErrors, [])
         assertEquals(model.doc.bool("start-at-login"), false)
-        model.revert()
-        #expect(!model.isDirty)
+        #expect(model.canUndo)
+        // Quick changes are undone together
+        model.undo()
+        #expect(model.doc == before)
+        model.redo()
+        assertEquals(model.doc.bool("start-at-login"), false)
+        model.doc = before
     }
 
-    @Test func testRuleSelectionIsClearedWhenTheRuleIsGone() {
+    @Test func testUnsavedChangesSurviveAReloadCheck() {
         let model = SettingsModel.shared
-        model.revert()
-        var rule = WindowRuleDraft()
-        rule.commands = ["layout floating"]
-        model.doc.rules = [rule, rule]
-        model.selectedRuleIndex = 1
-        model.revert()
-        assertEquals(model.selectedRuleIndex, nil)
+        let before = model.doc
+        model.doc = doc("[mode.main.binding]\nalt-h = ''")
+        let invalid = model.doc
+        model.reloadIfFileChanged()
+        #expect(model.doc == invalid)
+        #expect(model.canUndo)
+        model.doc = before
+    }
+
+    @Test func testInvalidConfigIsNotSaved() {
+        let model = SettingsModel.shared
+        let before = model.doc
+        model.doc = doc("[mode.main.binding]\nalt-h = ''")
+        assertEquals(model.saveState, .invalid)
+        model.doc = before
     }
 
     @Test func testRuleVerdicts() {
@@ -215,12 +227,17 @@ struct ConfigDocumentTest {
         assertEquals(prettyKey("alt-shift-h"), "⌥⇧H")
         assertEquals(prettyKey("ctrl-alt-cmd-semicolon"), "⌃⌥⌘;")
         assertEquals(prettyKey("esc"), "⎋")
+        assertEquals(keycapLabels("cmd-alt-w"), ["⌥", "⌘", "W"])
+        assertEquals(keycapLabels("alt-minus"), ["⌥", "-"])
     }
 
     @Test func testSettingsCommandParses() {
         #expect(parseCommand("settings").errorOrNil == nil)
-        #expect(parseCommand("settings rules").errorOrNil == nil)
+        #expect(parseCommand("settings apps").errorOrNil == nil)
+        #expect(parseCommand("settings config").errorOrNil == nil)
         #expect(parseCommand("settings nope").errorOrNil != nil)
-        assertEquals(Set(settingsSectionNames), Set(SettingsSection.allCases.map(\.rawValue)))
+        assertEquals(Set(settingsSectionNames), Set(SettingsSection.allCases.map(\.rawValue) + ["config"]))
+        #expect(parseCommand("window-panel").errorOrNil == nil)
+        #expect(parseCommand("window-panel nope").errorOrNil != nil)
     }
 }
