@@ -48,6 +48,11 @@ private var deskMemoryFileUrl: URL {
     }
 }
 
+/// Displays were connected, disconnected or rearranged in the last few seconds
+@MainActor var displaysChangedRecently: Bool {
+    lastDisplayChange.map { $0.duration(to: .now) < .seconds(5) } ?? false
+}
+
 @MainActor private var isDisplayConfigurationSettled: Bool {
     lastDisplayChange.map { $0.duration(to: .now) >= deskSettleDelay } ?? true
 }

@@ -127,6 +127,13 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
   stops the checks (only in hand-written configs) can't beat a catch-all `layout floating` after it. The pane
   shows the effective layout, so it's visible. Fill Screen in the window panel isn't remembered.
 
+- **Done, tested live: windows' minimum sizes** (`layout/minimumSize.swift`). Some apps don't let a window be as
+  small as its tile; the size is learned a moment after the layout and the split is fitted around it, kept per app
+  in `~/.local/state/aerospace/minimum-sizes.json`. Fixed after Outlook got stuck at half the Dell: it had learned
+  1672 pt, the laptop's whole width, when macOS squeezed it to fit after undocking, and a learned size could only
+  grow. Now a size as big as the display isn't learned, nothing is learned for 5 s after displays change, making a
+  tile smaller with the mouse forgets the minimum of what shrinks and learns it again, and the remembered size is
+  the latest one, so it can go down.
 - **Done, tested live: one place per app (`[extra-windows]`, `tree/extraWindows.swift`).** A window that opens
   while its app already has a tiled window floats at its own size, centred over the tiles of its workspace, so the
   tiles don't reshuffle. It runs after `on-window-detected`, so an app rule like Teams' `layout tiling` no longer

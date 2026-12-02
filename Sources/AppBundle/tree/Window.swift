@@ -18,6 +18,8 @@ open class Window: TreeNode, Hashable {
     /// The smallest size the app lets the window have. macOS doesn't tell, so it's learned when the window stays bigger
     /// than its tiling slot. See: checkMinimumSizesAfterLayout
     var learnedMinimumSize: CGSize = .zero
+    /// The learned minimum size was forgotten. The next one learned is remembered for the app even if it's zero
+    var isRelearningMinimumSize = false
     /// The window opened while its app already had a window. See: handleExtraWindow
     var extraWindow: ExtraWindowKind? = nil
 

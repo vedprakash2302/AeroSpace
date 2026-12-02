@@ -36,22 +36,33 @@ extension TreeNode {
 }
 
 extension Window {
-    /// Returns true if the learned minimum size changed
-    @MainActor func learnMinimumSize(actual: CGSize, slot: CGSize) -> Bool {
+    /// Returns true if the learned minimum size changed. `area` is the space for tiles on the window's display
+    @MainActor func learnMinimumSize(actual: CGSize, slot: CGSize, area: CGSize) -> Bool {
         let tolerance: CGFloat = 2
-        func learned(_ actual: CGFloat, _ slot: CGFloat, _ known: CGFloat) -> CGFloat {
-            if actual > slot + tolerance { return actual } // The app didn't let the window be smaller
+        func learned(_ actual: CGFloat, _ slot: CGFloat, _ area: CGFloat, _ known: CGFloat) -> CGFloat {
+            // The app didn't let the window be smaller. Unless it's as big as the whole area: then macOS fitted it to a
+            // smaller display, e.g. after undocking, which isn't the app's limit
+            if actual > slot + tolerance && actual < area - tolerance { return actual }
             if actual < known - tolerance { return actual } // It can be smaller than was thought
             return known
         }
         let new = CGSize(
-            width: learned(actual.width, slot.width, learnedMinimumSize.width),
-            height: learned(actual.height, slot.height, learnedMinimumSize.height),
+            width: learned(actual.width, slot.width, area.width, learnedMinimumSize.width),
+            height: learned(actual.height, slot.height, area.height, learnedMinimumSize.height),
         )
-        if new == learnedMinimumSize { return false }
+        if new == learnedMinimumSize && !isRelearningMinimumSize { return false }
+        let isChanged = new != learnedMinimumSize
         learnedMinimumSize = new
+        isRelearningMinimumSize = false
         if let appKey = app.rawAppBundleId { rememberMinimumSize(new, appKey: appKey) }
-        return true
+        return isChanged
+    }
+
+    /// The user made the window smaller with the mouse. A minimum learned before mustn't stop that: it may be wrong, so
+    /// it's learned again from what the app does with the smaller size
+    @MainActor func forgetLearnedMinimumSize() {
+        learnedMinimumSize = .zero
+        isRelearningMinimumSize = true
     }
 }
 
@@ -104,11 +115,11 @@ private var minimumSizesFileUrl: URL {
     rememberedMinimumSizes[appKey].map { CGSize(width: $0.width, height: $0.height) } ?? .zero
 }
 
-/// The biggest one of the app's windows is kept, which is usually its main window
+/// The last one learned for a tiled window of the app, so that a wrong one gets corrected. The app's other windows, e.g.
+/// a compose window with a smaller minimum, usually float. See: handleExtraWindow
 @MainActor private func rememberMinimumSize(_ size: CGSize, appKey: String) {
-    let old = rememberedMinimumSizes[appKey] ?? RememberedSize(width: 0, height: 0)
-    let new = RememberedSize(width: max(old.width, size.width), height: max(old.height, size.height))
-    if new != old { rememberedMinimumSizes[appKey] = new }
+    let new = size == .zero ? nil : RememberedSize(width: size.width, height: size.height)
+    if rememberedMinimumSizes[appKey] != new { rememberedMinimumSizes[appKey] = new }
 }
 
 @MainActor private var minimumSizeCheck: Task<(), any Error>? = nil
@@ -121,18 +132,22 @@ private var minimumSizesFileUrl: URL {
     minimumSizeCheck?.cancel()
     minimumSizeCheck = Task.startUnstructured { @MainActor in
         try await Task.sleep(for: .milliseconds(350))
-        guard TrayMenuModel.shared.isEnabled, currentlyManipulatedWithMouseWindowId == nil, !isLeftMouseButtonDown else { return }
-        let windows = globalUnsortedMonitorInfos
-            .flatMap { $0.visibleWorkspace.rootTilingContainer.allLeafWindowsRecursive }
-            .filter { $0.lifeStatus == .alive && !$0.isFullscreen && $0.lastAppliedLayoutPhysicalRect != nil }
-        let first = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.getAxSize(.cancellable) }
+        // While displays change, macOS resizes windows to fit, which says nothing about the apps' limits
+        guard TrayMenuModel.shared.isEnabled, currentlyManipulatedWithMouseWindowId == nil, !isLeftMouseButtonDown,
+              !displaysChangedRecently else { return }
+        let windows = globalUnsortedMonitorInfos.flatMap { monitor in
+            monitor.visibleWorkspace.rootTilingContainer.allLeafWindowsRecursive
+                .filter { $0.lifeStatus == .alive && !$0.isFullscreen && $0.lastAppliedLayoutPhysicalRect != nil }
+                .map { (window: $0, area: monitor.visibleRectPaddedByOuterGaps.size) }
+        }
+        let first = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.window.getAxSize(.cancellable) }
         try await Task.sleep(for: .milliseconds(150))
-        let second = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.getAxSize(.cancellable) }
+        let second = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.window.getAxSize(.cancellable) }
         var isChanged = false
-        for (index, window) in windows.enumerated() {
+        for (index, (window, area)) in windows.enumerated() {
             // Only sizes that settled. A window that is still being resized would teach a wrong minimum
             guard let actual = second[index], actual == first[index], let slot = window.lastAppliedLayoutPhysicalRect else { continue }
-            if window.learnMinimumSize(actual: actual, slot: slot.size) { isChanged = true }
+            if window.learnMinimumSize(actual: actual, slot: slot.size, area: area) { isChanged = true }
         }
         if isChanged { scheduleCancellableCompleteRefreshSession(.globalObserver("minimumSizeLearned")) }
     }

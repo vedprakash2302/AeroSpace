@@ -61,15 +61,44 @@ struct MinimumSizeTest {
         assertEquals(startingMinimumSize(remembered: CGSize(width: 1045, height: 0), windowSize: nil), .zero)
     }
 
+    private let laptop = CGSize(width: 1672, height: 1061)
+    private let dell = CGSize(width: 2952, height: 1621)
+
     @Test func testLearnMinimumSize() {
         let workspace = Workspace.get(byName: name)
         let window = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
-        #expect(window.learnMinimumSize(actual: CGSize(width: 1045, height: 1043), slot: CGSize(width: 830, height: 1043)))
+        #expect(window.learnMinimumSize(actual: CGSize(width: 1045, height: 1043), slot: CGSize(width: 830, height: 1043), area: laptop))
         assertEquals(window.learnedMinimumSize, CGSize(width: 1045, height: 0))
         // Fits a bigger slot: nothing new
-        #expect(!window.learnMinimumSize(actual: CGSize(width: 1460, height: 1624), slot: CGSize(width: 1460, height: 1624)))
+        #expect(!window.learnMinimumSize(actual: CGSize(width: 1460, height: 1624), slot: CGSize(width: 1460, height: 1624), area: dell))
         // Smaller than was thought, e.g. the app changed its minimum
-        #expect(window.learnMinimumSize(actual: CGSize(width: 900, height: 1043), slot: CGSize(width: 830, height: 1043)))
+        #expect(window.learnMinimumSize(actual: CGSize(width: 900, height: 1043), slot: CGSize(width: 830, height: 1043), area: laptop))
         assertEquals(window.learnedMinimumSize.width, 900)
+    }
+
+    @Test func testAWindowAsBigAsTheDisplayTeachesNothing() {
+        let window = TestWindow.new(id: 1, parent: Workspace.get(byName: name).rootTilingContainer)
+        // After undocking, macOS fits a window that was wider to the laptop's display
+        #expect(!window.learnMinimumSize(actual: CGSize(width: 1672, height: 1061), slot: CGSize(width: 826, height: 1061), area: laptop))
+        assertEquals(window.learnedMinimumSize, .zero)
+    }
+
+    @Test func testAWrongMinimumIsCorrectedWhenTheUserMakesTheWindowSmaller() {
+        let window = TestWindow.new(id: 1, parent: Workspace.get(byName: name).rootTilingContainer)
+        let appKey = TestApp.shared.rawAppBundleId.orDie()
+        window.learnedMinimumSize = CGSize(width: 1672, height: 0)
+        window.forgetLearnedMinimumSize()
+        // The app lets it be as small as the slot the user gave it
+        #expect(!window.learnMinimumSize(actual: CGSize(width: 1100, height: 1621), slot: CGSize(width: 1100, height: 1621), area: dell))
+        assertEquals(window.learnedMinimumSize, .zero)
+        assertEquals(rememberedMinimumSize(appKey: appKey), .zero)
+
+        // Or it doesn't, and its real minimum is learned
+        window.forgetLearnedMinimumSize()
+        #expect(window.learnMinimumSize(actual: CGSize(width: 1045, height: 1621), slot: CGSize(width: 900, height: 1621), area: dell))
+        assertEquals(rememberedMinimumSize(appKey: appKey), CGSize(width: 1045, height: 0))
+        // The remembered size can go down too
+        #expect(window.learnMinimumSize(actual: CGSize(width: 980, height: 1621), slot: CGSize(width: 900, height: 1621), area: dell))
+        assertEquals(rememberedMinimumSize(appKey: appKey), CGSize(width: 980, height: 0))
     }
 }
