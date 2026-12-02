@@ -11,7 +11,13 @@ func isManipulatedWithMouse(_ window: Window) async throws -> Bool {
         // Checked when the drag started. Asking the app again for every move would wait for it, and an app is slow to
         // answer while its window is resized
         case window.windowId: return true
-        case nil: return try await getNativeFocusedWindow(.cancellable) == window
+        case nil:
+            if let window = window as? MacWindow, let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId),
+               nativeWindowId == windowGrabbedByEdge()
+            {
+                return true
+            }
+            return try await getNativeFocusedWindow(.cancellable) == window
         default: return false
     }
 }

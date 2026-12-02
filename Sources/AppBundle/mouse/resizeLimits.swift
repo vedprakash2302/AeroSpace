@@ -69,9 +69,15 @@ struct ResizableTile: Sendable {
     let limits: EdgeLimits
 }
 
-/// The clamp for a drag that starts at `point`, if it grabs the edge of a tile. `windowUnderPoint` gives the topmost
-/// window at the point: nil if there's none, as in the gaps between tiles. It's asked only near an edge
-func clampForGrab(at point: CGPoint, tiles: [ResizableTile], windowUnderPoint: () -> CGWindowID?) -> CursorClamp? {
+/// The edge of a tile that a drag grabs
+struct EdgeGrab: Equatable, Sendable {
+    let windowNumber: CGWindowID
+    let clamp: CursorClamp
+}
+
+/// The tile edge that a drag starting at `point` grabs, if any. `windowUnderPoint` gives the topmost window at the point:
+/// nil if there's none, as in the gaps between tiles. It's asked only near an edge
+func grabbedEdge(at point: CGPoint, tiles: [ResizableTile], windowUnderPoint: () -> CGWindowID?) -> EdgeGrab? {
     // How far inside and outside a window macOS lets the user grab its edge. Farther inside, the click is the app's
     let (inside, outside): (CGFloat, CGFloat) = (3, 12)
     var topmost: CGWindowID?? = nil
@@ -95,7 +101,7 @@ func clampForGrab(at point: CGPoint, tiles: [ResizableTile], windowUnderPoint: (
         let window = topmost ?? windowUnderPoint()
         topmost = window
         let isInside = point.x >= rect.minX && point.x <= rect.maxX && point.y >= rect.minY && point.y <= rect.maxY
-        if isInside ? window == tile.windowNumber : window == nil { return clamp }
+        if isInside ? window == tile.windowNumber : window == nil { return EdgeGrab(windowNumber: tile.windowNumber, clamp: clamp) }
     }
     return nil
 }
@@ -142,6 +148,8 @@ private struct MouseDragState: Sendable {
     var knownWindows: Set<CGWindowID> = []
     var mouseDown: CGPoint? = nil
     var clamp: CursorClamp? = nil
+    /// The tile whose edge the mouse went down on
+    var grabbedWindow: CGWindowID? = nil
 }
 
 /// Shared with the event tap's thread
@@ -177,17 +185,21 @@ private func resizeLimitTapCallback(_: CGEventTapProxy, type: CGEventType, event
         case .leftMouseDown:
             let location = event.location
             let (tiles, knownWindows) = mouseDragState.withLock { ($0.tiles, $0.knownWindows) }
-            let clamp = clampForGrab(at: location, tiles: tiles) { topmostWindow(at: location, knownWindows: knownWindows) }
+            let grab = grabbedEdge(at: location, tiles: tiles) { topmostWindow(at: location, knownWindows: knownWindows) }
             mouseDragState.withLock {
                 $0.mouseDown = location
-                $0.clamp = clamp
+                $0.clamp = grab?.clamp
+                $0.grabbedWindow = grab?.windowNumber
             }
         case .leftMouseDragged:
             if let clamp = mouseDragState.withLock({ $0.clamp }) {
                 event.location = clamp.apply(event.location)
             }
         case .leftMouseUp:
-            mouseDragState.withLock { $0.clamp = nil }
+            mouseDragState.withLock {
+                $0.clamp = nil
+                $0.grabbedWindow = nil
+            }
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let tap = unsafe resizeLimitTap { CGEvent.tapEnable(tap: tap, enable: true) }
         default:
@@ -249,6 +261,11 @@ func limitResizeWithMouse(_ window: Window, start: Rect, current: Rect) {
     mouseDragState.withLock {
         $0.clamp = updatedClamp($0.clamp ?? CursorClamp(), limits: limits, start: start, current: current, mouseDown: mouseDown)
     }
+}
+
+/// The tile whose edge the mouse button is down on. macOS lets the user drag the edge of a window that isn't focused
+func windowGrabbedByEdge() -> CGWindowID? {
+    mouseDragState.withLock { $0.grabbedWindow }
 }
 
 func stopLimitingResizeWithMouse() {

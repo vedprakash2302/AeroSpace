@@ -69,31 +69,31 @@ struct ResizeLimitsTest {
     @Test func testPressingOnAnEdgeSetsTheLimitAtOnce() {
         let tiles = [teams, outlook]
         // In the gap, one point right of Teams' edge: the cursor stops one point right of the limit
-        assertEquals(clampForGrab(at: CGPoint(x: 1489, y: 800), tiles: tiles, windowUnderPoint: { nil }), CursorClamp(maxX: 1904))
+        assertEquals(grabbedEdge(at: CGPoint(x: 1489, y: 800), tiles: tiles, windowUnderPoint: { nil }), EdgeGrab(windowNumber: 7697, clamp: CursorClamp(maxX: 1904)))
         // Just inside Teams
-        assertEquals(clampForGrab(at: CGPoint(x: 1487, y: 800), tiles: tiles, windowUnderPoint: { 7697 }), CursorClamp(maxX: 1902))
+        assertEquals(grabbedEdge(at: CGPoint(x: 1487, y: 800), tiles: tiles, windowUnderPoint: { 7697 }), EdgeGrab(windowNumber: 7697, clamp: CursorClamp(maxX: 1902)))
         // Outlook's left edge
-        assertEquals(clampForGrab(at: CGPoint(x: 1518, y: 800), tiles: tiles, windowUnderPoint: { nil }), CursorClamp(minX: 58))
+        assertEquals(grabbedEdge(at: CGPoint(x: 1518, y: 800), tiles: tiles, windowUnderPoint: { nil }), EdgeGrab(windowNumber: 2573, clamp: CursorClamp(minX: 58)))
         // The bottom right corner of Teams: it can't grow below the screen either
         assertEquals(
-            clampForGrab(at: CGPoint(x: 1490, y: 1665), tiles: tiles, windowUnderPoint: { nil }),
-            CursorClamp(maxX: 1905, maxY: 1665),
+            grabbedEdge(at: CGPoint(x: 1490, y: 1665), tiles: tiles, windowUnderPoint: { nil }),
+            EdgeGrab(windowNumber: 7697, clamp: CursorClamp(maxX: 1905, maxY: 1665)),
         )
     }
 
     @Test func testPressingElsewhereSetsNoLimit() {
         let tiles = [teams, outlook]
         // Teams' content, near its edge
-        assertEquals(clampForGrab(at: CGPoint(x: 1480, y: 800), tiles: tiles, windowUnderPoint: { 7697 }), nil)
+        assertEquals(grabbedEdge(at: CGPoint(x: 1480, y: 800), tiles: tiles, windowUnderPoint: { 7697 }), nil)
         // A floating window, a menu or a notification on top of the gap
-        assertEquals(clampForGrab(at: CGPoint(x: 1489, y: 800), tiles: tiles, windowUnderPoint: { 99 }), nil)
-        assertEquals(clampForGrab(at: CGPoint(x: 1489, y: 800), tiles: tiles, windowUnderPoint: { 0 }), nil)
+        assertEquals(grabbedEdge(at: CGPoint(x: 1489, y: 800), tiles: tiles, windowUnderPoint: { 99 }), nil)
+        assertEquals(grabbedEdge(at: CGPoint(x: 1489, y: 800), tiles: tiles, windowUnderPoint: { 0 }), nil)
         // Another window on top of Teams' edge
-        assertEquals(clampForGrab(at: CGPoint(x: 1487, y: 800), tiles: tiles, windowUnderPoint: { 99 }), nil)
-        assertEquals(clampForGrab(at: CGPoint(x: 700, y: 800), tiles: tiles, windowUnderPoint: { 7697 }), nil)
+        assertEquals(grabbedEdge(at: CGPoint(x: 1487, y: 800), tiles: tiles, windowUnderPoint: { 99 }), nil)
+        assertEquals(grabbedEdge(at: CGPoint(x: 700, y: 800), tiles: tiles, windowUnderPoint: { 7697 }), nil)
         // Away from the edges, the window list isn't asked for
         var asked = false
-        _ = clampForGrab(at: CGPoint(x: 700, y: 800), tiles: tiles) {
+        _ = grabbedEdge(at: CGPoint(x: 700, y: 800), tiles: tiles) {
             asked = true
             return 7697
         }

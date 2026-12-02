@@ -216,18 +216,18 @@ private func layoutWorkspaces() async throws {
     }
 
     // to reduce flicker, first unhide visible workspaces, then hide invisible ones
-    var shownApps: Set<MacApp> = []
+    var shownWindows: [MacWindow] = []
     for monitor in monitors {
         let workspace = monitor.visibleWorkspace
         let windows = workspace.allLeafWindowsRecursive.map { $0 as! MacWindow } // todo as!
         windows.forEach { $0.unhideFromCorner() }
         try await workspace.layoutWorkspace()
-        shownApps.formUnion(windows.map(\.macApp))
+        shownWindows += windows
     }
     let isHidingWindows = Workspace.all.contains { workspace in
         !workspace.isVisible && workspace.allLeafWindowsRecursive.contains { !$0.isHiddenInCorner && !($0.parent is MacosHiddenAppsWindowsContainer) }
     }
-    if isHidingWindows { await MacApp.waitForFrames(of: Array(shownApps), timeout: 0.2) }
+    if isHidingWindows { await MacApp.waitForFrames(of: shownWindows, timeout: .milliseconds(200)) }
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
         for window in workspace.allLeafWindowsRecursive {

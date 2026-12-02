@@ -1,6 +1,5 @@
 import AppKit
 import Common
-import os
 
 // Potential alternative implementation
 // https://github.com/swiftlang/swift-evolution/blob/main/proposals/0392-custom-actor-executors.md
@@ -32,10 +31,14 @@ final class MacApp: AbstractApp {
     // todo think if it's possible to integrate this global mutable state to https://github.com/nikitabobko/AeroSpace/issues/1215
     //      and make deinitialization automatic in deinit
     @MainActor static var allAppsMap: [pid_t: MacApp] = [:]
-    /// Asking a process for its activation policy takes a call to another process, and most of the running processes
-    /// aren't apps with windows. Those are asked again a few seconds later. An activated app is registered right away
-    /// anyway. See: getNativeFocusedWindow
-    @MainActor private static var notRegularAppsCheckedAt: [pid_t: TimeInterval] = [:]
+    /// Listing the running apps is cheap, but the first look at each of them takes a call to another process: 10-15 ms
+    /// for all of them, on every refresh. So they're listed again only once an app launched or quit, or a while after the
+    /// last time, e.g. for an app that became a regular one. An activated app is registered right away anyway. See:
+    /// getNativeFocusedWindow
+    @MainActor private static var runningAppsGeneration = 0
+    @MainActor private static var listedRunningAppsGeneration: Int? = nil
+    @MainActor private static var runningAppsListedAt: TimeInterval = -.infinity
+    @MainActor private static var runningAppsObservation: NSKeyValueObservation? = nil
     @MainActor private static var wipPids: [pid_t: AwaitableOneTimeBroadcastLatch] = [:]
 
     private init(
@@ -200,11 +203,12 @@ final class MacApp: AbstractApp {
             try disableAnimations(app: axApp.threadGuarded, job) {
                 // A failed job is cancelled, so that the frame is set again next time
                 if !(try setFrame(window, topLeft, size, job)) { job.cancel() }
-            }
-            // Where the window ended up. The app or macOS can keep it from going exactly where it was asked to
-            let applied = windowServerRect(nativeWindowId)
-            Task.startUnstructured { @MainActor in
-                MacApp.allAppsMap[pid]?.frameApplied(windowId, job, applied)
+                // Where the window ended up. The app or macOS can keep it from going exactly where it was asked to.
+                // Reported before the animations are switched back on, which takes a while for some apps (e.g. Teams)
+                let applied = windowServerRect(nativeWindowId)
+                Task.startUnstructured { @MainActor in
+                    MacApp.allAppsMap[pid]?.frameApplied(windowId, job, applied)
+                }
             }
         }
         setFrameJobs[windowId] = job
@@ -230,6 +234,11 @@ final class MacApp: AbstractApp {
     /// The window has `frame`, or will have it once the app gets to it, unless something moves the window meanwhile
     private func hasFrame(_ windowId: OpaqueWindowId, _ frame: RequestedFrame) -> Bool {
         currentFrame(windowId)?.requested == frame
+    }
+
+    /// The frame asked for last is yet to be set, or the result is yet to reach the main thread
+    func isFramePending(_ windowId: OpaqueWindowId) -> Bool {
+        currentFrame(windowId).map { $0.applied == nil } ?? false
     }
 
     /// A job that changes the window's frame is yet to run, or its result is yet to reach the main thread
@@ -262,19 +271,14 @@ final class MacApp: AbstractApp {
         }
     }
 
-    /// The windows of `apps` that are about to be shown take the place of the ones that are about to be hidden. Waits
-    /// until the apps set the frames asked for so far, but not longer than `timeout`. Otherwise, a fast app hides its
-    /// windows before a slow one shows its own, and the desktop shows through for a moment.
-    @MainActor static func waitForFrames(of apps: [MacApp], timeout: TimeInterval) async {
-        let threads = apps.filter { app in app.setFrameJobs.keys.contains(where: app.hasPendingFrameChange) }.compactMap(\.thread)
-        if threads.isEmpty { return }
-        await withCheckedContinuation { (cont: CheckedContinuation<(), Never>) in
-            let waiter = FramesWaiter(cont, count: threads.count)
-            // An app's jobs run in order
-            for thread in threads {
-                thread.runInLoopAsync(job: RunLoopJob(.nonCancellable)) { _ in waiter.appDone() }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { waiter.timeout() }
+    /// `windows` are about to be shown in place of the ones that are about to be hidden. Waits until their apps set the
+    /// frames asked for, but not longer than `timeout`. Otherwise, a fast app hides its windows before a slow one shows
+    /// its own, and the desktop shows through for a moment.
+    @MainActor static func waitForFrames(of windows: [MacWindow], timeout: Duration) async {
+        let start = ContinuousClock.now
+        while windows.contains(where: { $0.macApp.isFramePending($0.windowId) }), ContinuousClock.now - start < timeout {
+            if Task.isCancelled { return }
+            try? await Task.sleep(for: .milliseconds(2))
         }
     }
 
@@ -416,23 +420,23 @@ final class MacApp: AbstractApp {
                 refreshTheApp(app)
             }
             // Register new apps
-            let now = ProcessInfo.processInfo.systemUptime
-            var notRegularCheckedAt: [pid_t: TimeInterval] = [:]
-            for nsApp in NSWorkspace.shared.runningApplications {
-                try checkCancellation(.cancellable)
-                let pid = nsApp.processIdentifier
-                if MacApp.allAppsMap[pid] != nil { continue }
-                if let checkedAt = notRegularAppsCheckedAt[pid], now - checkedAt < 5 {
-                    notRegularCheckedAt[pid] = checkedAt
-                    continue
-                }
-                if nsApp.activationPolicy != .regular {
-                    notRegularCheckedAt[pid] = now
-                } else if let app = try await MacApp.getOrRegister(nsApp) {
-                    refreshTheApp(app)
+            if runningAppsObservation == nil {
+                runningAppsObservation = NSWorkspace.shared.observe(\.runningApplications) { _, _ in
+                    Task.startUnstructured { @MainActor in MacApp.runningAppsGeneration += 1 }
                 }
             }
-            notRegularAppsCheckedAt = notRegularCheckedAt
+            let now = ProcessInfo.processInfo.systemUptime
+            let generation = runningAppsGeneration
+            if listedRunningAppsGeneration != generation || now - runningAppsListedAt > 10 {
+                for nsApp in NSWorkspace.shared.runningApplications {
+                    try checkCancellation(.cancellable)
+                    if nsApp.activationPolicy == .regular, let app = try await MacApp.getOrRegister(nsApp) {
+                        refreshTheApp(app)
+                    }
+                }
+                listedRunningAppsGeneration = generation
+                runningAppsListedAt = now
+            }
             // The apps that were registered meanwhile
             // "About this Mac" window, TouchID, and a lot of other utility windows
             // We don't monitor them actively as we do for regular apps, but if a window of one of those utility
@@ -651,26 +655,6 @@ private struct FrameState {
     let job: RunLoopJob
     /// Where the window ended up. Nil until the app set the frame
     var applied: Rect? = nil
-}
-
-/// Waits for several apps, or until the timeout
-private final class FramesWaiter: Sendable {
-    private let state: OSAllocatedUnfairLock<(cont: CheckedContinuation<(), Never>?, remaining: Int)>
-
-    init(_ cont: CheckedContinuation<(), Never>, count: Int) {
-        state = OSAllocatedUnfairLock(initialState: (cont, count))
-    }
-
-    func appDone() {
-        state.withLock { state in
-            state.remaining -= 1
-            return state.remaining == 0 ? state.cont.take() : nil
-        }?.resume()
-    }
-
-    func timeout() {
-        state.withLock { $0.cont.take() }?.resume()
-    }
 }
 
 struct RequestedFrame: Equatable {

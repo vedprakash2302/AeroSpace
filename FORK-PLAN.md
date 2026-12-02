@@ -175,23 +175,31 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
     scripting addition with SIP off for this. A focused tile under the corner covers the call.
   - **Limit: a call that is the app's only window isn't docked**, e.g. Zoom opened from a link with its home window
     closed. Title alone can't tell a meeting window from the main one.
-- **Done, to be measured live: performance.** Measured before (debug build, Time Profiler + frame-by-frame window
+- **Done, measured live: performance.** Measured before (debug build, Time Profiler + frame-by-frame window
   positions): a workspace switch took ~80 ms of AeroSpace work, an activation 100–150 ms before anything moved, the
   desktop showed for ~28 ms between Cody leaving and Teams arriving, and dragged edges trailed by 68–83 ms.
+  After (optimized build, same steps): main-thread work over the run 3.5 s → 0.96 s; per-session work 11–74 ms →
+  2–5 ms; command switches show after 51–96 ms (was 110–240, CLI start included); Cody activations 55–96 ms (was
+  104–125). Teams activations stay at ~120–140 ms: Teams takes ~20 ms to name its focused window and ~60 ms to move it.
+  Dragged edges still trail by ~80 ms; AeroSpace's work per drag event is ~2 ms now, so the rest is the apps (no
+  baseline without AeroSpace yet).
   - 68% of the main thread went to `Thread.callStackSymbols` on every tree unbind, and every refresh re-attached the
     five force-assigned workspaces. Now raw return addresses are kept and symbolized only when printed, and a
     workspace that's already in place isn't re-attached.
   - A frame is set only if it changed, the app failed to set it, or the window moved since (checked against the
     window server on AX moved/resized notifications). Every layout used to set every window's frame, including the
     ones parked in the corner, and toggle `AXEnhancedUserInterface` around each (up to 283 ms for Outlook).
-  - Outgoing windows are hidden once the incoming apps have set their frames (at most 200 ms), so the desktop doesn't
-    show through between a fast app and a slow one.
+  - Outgoing windows are hidden once the incoming apps have set their frames (at most 200 ms; reported before the
+    app's accessibility setting is switched back on), so the desktop doesn't show through between a fast app and a
+    slow one.
   - Activation lays out as soon as the focus moves to the app's workspace, before the full refresh.
   - A cancelled AX job returns at once instead of waiting for a busy app's thread.
   - During a drag: no AX calls to the dragged app (its rect comes from the window server), no full refresh per
-    resize event (one on mouse-up).
-  - Smaller: concurrent hidden/native state queries, activation policy cached for 5 s for background processes,
-    monitor infos cached within a main-queue job, menu bar model assigned only on change.
+    resize event (one on mouse-up). The edge of a window that isn't focused can be dragged too: the window grabbed at
+    mouse-down counts (it used to be snapped back on every refresh).
+  - Smaller: concurrent hidden/native state queries, running apps listed only after a launch or quit (or every 10 s;
+    reading each one's pid costs a call to another process), monitor infos cached within a main-queue job, menu bar
+    model assigned only on change.
   - `script/run-fork-app.sh` builds an optimized build by default (`--debug` for the debug one).
 
 ## Live test checklist
