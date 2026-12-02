@@ -178,10 +178,11 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
 - **Done, measured live: performance.** Measured before (debug build, Time Profiler + frame-by-frame window
   positions): a workspace switch took ~80 ms of AeroSpace work, an activation 100–150 ms before anything moved, the
   desktop showed for ~28 ms between Cody leaving and Teams arriving, and dragged edges trailed by 68–83 ms.
-  After (optimized build, same steps): main-thread work over the run 3.5 s → 0.96 s; per-session work 11–74 ms →
-  2–5 ms; command switches show after 51–96 ms (was 110–240, CLI start included); Cody activations 55–96 ms (was
-  104–125). Teams activations stay at ~120–140 ms: Teams takes ~20 ms to name its focused window and ~60 ms to move it.
-  Dragged edges still trail by ~80 ms; AeroSpace's work per drag event is ~2 ms now, so the rest is the apps (no
+  After (optimized build, same steps): main-thread work over the run 3.5 s → 0.92 s; per-session work 11–74 ms →
+  2–4 ms; command switches show after 59–130 ms (was 110–240; ~60 ms of it is the CLI starting, which hotkeys skip);
+  activations 44–95 ms (was 104–150), Teams included; no desktop flash in 8 switches. The rest is the apps moving their
+  windows: Outlook acknowledges a move at once but shows it up to ~100 ms later.
+  Dragged edges still trail by ~80–90 ms; AeroSpace's work per drag event is ~2 ms now, so the rest is the apps (no
   baseline without AeroSpace yet).
   - 68% of the main thread went to `Thread.callStackSymbols` on every tree unbind, and every refresh re-attached the
     five force-assigned workspaces. Now raw return addresses are kept and symbolized only when printed, and a
