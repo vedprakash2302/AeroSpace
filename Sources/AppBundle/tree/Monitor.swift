@@ -113,7 +113,14 @@ extension MonitorInfo {
 }
 
 @MainActor func gcMonitors() {
-    if pointToMonitor.count != globalUnsortedMonitorInfos.count {
-        rearrangeMonitors()
+    let infos = globalUnsortedMonitorInfos
+    if pointToMonitor.count != infos.count {
+        return rearrangeMonitors()
+    }
+    // A display can be replaced by another one at the same place, e.g. when the lid is closed with an external display
+    // connected, or change its resolution. Its size and name have to be updated too
+    for info in infos {
+        guard let monitor = pointToMonitor[info.rect.topLeftCorner] else { return rearrangeMonitors() }
+        monitor._info = info
     }
 }
