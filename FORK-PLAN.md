@@ -131,9 +131,16 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
   small as its tile; the size is learned a moment after the layout and the split is fitted around it, kept per app
   in `~/.local/state/aerospace/minimum-sizes.json`. Fixed after Outlook got stuck at half the Dell: it had learned
   1672 pt, the laptop's whole width, when macOS squeezed it to fit after undocking, and a learned size could only
-  grow. Now a size as big as the display isn't learned, nothing is learned for 5 s after displays change, making a
-  tile smaller with the mouse forgets the minimum of what shrinks and learns it again, and the remembered size is
-  the latest one, so it can go down.
+  grow. Now a size as big as the display isn't learned, nothing is learned for 5 s after displays change, a window
+  dragged smaller by its own edge lowers its minimum to the size the app shows (the app stops the drag at its real
+  one), and the remembered size is the latest one, so it can go down.
+  - At first, a drag forgot the minimum of every window that shrank and learned it again after release. That broke
+    twice: the neighbour of a window dragged wider lost its protection and was pushed off the screen until release;
+    and a window that the app stopped at its minimum during the drag fitted its new slot exactly, so it "learned"
+    no minimum at all. Now nothing is forgotten. The neighbour stays on screen at its minimum; the dragged window
+    can still overlap it until release (AeroSpace doesn't resize a window during a live drag), then snaps back.
+  - A minimum that was never learned can't protect a neighbour: the first such drag for an app still pushes it off
+    until release, which teaches the minimum for good.
 - **Done, tested live: one place per app (`[extra-windows]`, `tree/extraWindows.swift`).** A window that opens
   while its app already has a tiled window floats at its own size, centred over the tiles of its workspace, so the
   tiles don't reshuffle. It runs after `on-window-detected`, so an app rule like Teams' `layout tiling` no longer

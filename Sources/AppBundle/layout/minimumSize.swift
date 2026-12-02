@@ -50,19 +50,25 @@ extension Window {
             width: learned(actual.width, slot.width, area.width, learnedMinimumSize.width),
             height: learned(actual.height, slot.height, area.height, learnedMinimumSize.height),
         )
-        if new == learnedMinimumSize && !isRelearningMinimumSize { return false }
-        let isChanged = new != learnedMinimumSize
+        if new == learnedMinimumSize { return false }
         learnedMinimumSize = new
-        isRelearningMinimumSize = false
         if let appKey = app.rawAppBundleId { rememberMinimumSize(new, appKey: appKey) }
-        return isChanged
+        return true
     }
 
-    /// The user made the window smaller with the mouse. A minimum learned before mustn't stop that: it may be wrong, so
-    /// it's learned again from what the app does with the smaller size
-    @MainActor func forgetLearnedMinimumSize() {
-        learnedMinimumSize = .zero
-        isRelearningMinimumSize = true
+    /// The window is this big while the user resizes it with the mouse, so its minimum isn't bigger. This corrects a
+    /// wrong minimum: the layout never gives the window a slot smaller than the learned one, so the app can't show
+    /// otherwise. The app stops the drag at its real minimum, so the learned one doesn't go below that
+    @MainActor func lowerLearnedMinimumSize(toAtMost size: CGSize) {
+        let tolerance: CGFloat = 2
+        func lowered(_ known: CGFloat, _ actual: CGFloat) -> CGFloat { actual < known - tolerance ? actual : known }
+        let new = CGSize(
+            width: lowered(learnedMinimumSize.width, size.width),
+            height: lowered(learnedMinimumSize.height, size.height),
+        )
+        if new == learnedMinimumSize { return }
+        learnedMinimumSize = new
+        if let appKey = app.rawAppBundleId { rememberMinimumSize(new, appKey: appKey) }
     }
 }
 

@@ -52,6 +52,9 @@ private func resizeWithMouse(_ window: Window) async throws { // todo cover with
         case .tilingContainer:
             guard let rect = try await window.getAxRect(.cancellable) else { return }
             guard let lastAppliedLayoutRect = window.lastAppliedLayoutPhysicalRect else { return }
+            // Only the dragged window's minimum can go down, to the size the app shows. Windows that shrink because it grows
+            // keep theirs, so that they stay on the screen
+            window.lowerLearnedMinimumSize(toAtMost: rect.size)
             let (lParent, lOwnIndex, _) = window.closestParent(hasInhabitedChildrenInDirection: .left, withLayout: .tiles) ?? (nil, nil, nil)
             let (dParent, dOwnIndex, _) = window.closestParent(hasInhabitedChildrenInDirection: .down, withLayout: .tiles) ?? (nil, nil, nil)
             let (uParent, uOwnIndex, _) = window.closestParent(hasInhabitedChildrenInDirection: .up, withLayout: .tiles) ?? (nil, nil, nil)
@@ -73,16 +76,11 @@ private func resizeWithMouse(_ window: Window) async throws { // todo cover with
                             return parent?.orientation == orientation && parent?.layout == .tiles
                         }
                         .forEach { $0.setWeight(orientation, $0.getWeightBeforeResize(orientation) + diff) }
-                    // Whatever the user makes smaller may be smaller than its learned minimum. See: forgetLearnedMinimumSize
-                    if diff < 0 {
-                        window.parentsWithSelf.prefix(while: { $0 != parent }).last?.allLeafWindowsRecursive.forEach { $0.forgetLearnedMinimumSize() }
-                    }
                     let inhabitedSiblings = (parent.children.slice(startIndex ..< untilIndex) ?? [])
                         .filter { $0.tilingTreeNodeCasesOrDie().isInhabited }
                     guard let siblingDiff = diff.div(inhabitedSiblings.count) else { return }
                     for sibling in inhabitedSiblings {
                         sibling.setWeight(orientation, sibling.getWeightBeforeResize(orientation) - siblingDiff)
-                        if siblingDiff > 0 { sibling.allLeafWindowsRecursive.forEach { $0.forgetLearnedMinimumSize() } }
                     }
                 }
             }

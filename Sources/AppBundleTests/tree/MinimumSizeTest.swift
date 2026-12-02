@@ -87,17 +87,22 @@ struct MinimumSizeTest {
         let window = TestWindow.new(id: 1, parent: Workspace.get(byName: name).rootTilingContainer)
         let appKey = TestApp.shared.rawAppBundleId.orDie()
         window.learnedMinimumSize = CGSize(width: 1672, height: 0)
-        window.forgetLearnedMinimumSize()
-        // The app lets it be as small as the slot the user gave it
-        #expect(!window.learnMinimumSize(actual: CGSize(width: 1100, height: 1621), slot: CGSize(width: 1100, height: 1621), area: dell))
-        assertEquals(window.learnedMinimumSize, .zero)
-        assertEquals(rememberedMinimumSize(appKey: appKey), .zero)
-
-        // Or it doesn't, and its real minimum is learned
-        window.forgetLearnedMinimumSize()
-        #expect(window.learnMinimumSize(actual: CGSize(width: 1045, height: 1621), slot: CGSize(width: 900, height: 1621), area: dell))
+        // The user drags the window's edge, and the app lets it be smaller than was thought
+        window.lowerLearnedMinimumSize(toAtMost: CGSize(width: 1100, height: 1621))
+        assertEquals(window.learnedMinimumSize, CGSize(width: 1100, height: 0))
+        assertEquals(rememberedMinimumSize(appKey: appKey), CGSize(width: 1100, height: 0))
+        // Until the app stops the drag at its real minimum
+        window.lowerLearnedMinimumSize(toAtMost: CGSize(width: 1045, height: 1621))
         assertEquals(rememberedMinimumSize(appKey: appKey), CGSize(width: 1045, height: 0))
-        // The remembered size can go down too
+
+        // After the drag, the window fits the slot the user gave it. That's no reason to forget its minimum
+        #expect(!window.learnMinimumSize(actual: CGSize(width: 1045, height: 1621), slot: CGSize(width: 1045, height: 1621), area: dell))
+        // Neither is a drag that makes it bigger
+        window.lowerLearnedMinimumSize(toAtMost: CGSize(width: 2000, height: 1621))
+        assertEquals(window.learnedMinimumSize, CGSize(width: 1045, height: 0))
+        assertEquals(rememberedMinimumSize(appKey: appKey), CGSize(width: 1045, height: 0))
+
+        // The remembered size can go down after a layout too
         #expect(window.learnMinimumSize(actual: CGSize(width: 980, height: 1621), slot: CGSize(width: 900, height: 1621), area: dell))
         assertEquals(rememberedMinimumSize(appKey: appKey), CGSize(width: 980, height: 0))
     }
