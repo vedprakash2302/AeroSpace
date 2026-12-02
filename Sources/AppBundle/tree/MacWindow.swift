@@ -39,6 +39,9 @@ final class MacWindow: Window {
         if let existing = allWindowsMap[windowId] { return existing }
         let window = MacWindow(windowId, macApp, lastFloatingSize: rect?.size, parent: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
         allWindowsMap[windowId] = window
+        if let appKey = macApp.rawAppBundleId {
+            window.learnedMinimumSize = startingMinimumSize(remembered: rememberedMinimumSize(appKey: appKey), windowSize: rect?.size)
+        }
 
         try await debugWindowsIfRecording(window, .cancellable)
         if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {

@@ -53,6 +53,14 @@ struct MinimumSizeTest {
         assertEquals(try await window3.getAxRect(.nonCancellable)?.width, 1500)
     }
 
+    @Test func testStartingMinimumSize() {
+        // The main window, which is at least as big as its minimum
+        assertEquals(startingMinimumSize(remembered: CGSize(width: 1045, height: 0), windowSize: CGSize(width: 1460, height: 1624)), CGSize(width: 1045, height: 0))
+        // A smaller window of the same app can't have that minimum
+        assertEquals(startingMinimumSize(remembered: CGSize(width: 1045, height: 0), windowSize: CGSize(width: 700, height: 600)), CGSize(width: 700, height: 0))
+        assertEquals(startingMinimumSize(remembered: CGSize(width: 1045, height: 0), windowSize: nil), .zero)
+    }
+
     @Test func testLearnMinimumSize() {
         let workspace = Workspace.get(byName: name)
         let window = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)

@@ -50,8 +50,65 @@ extension Window {
         )
         if new == learnedMinimumSize { return false }
         learnedMinimumSize = new
+        if let appKey = app.rawAppBundleId { rememberMinimumSize(new, appKey: appKey) }
         return true
     }
+}
+
+// MARK: - Remembered across restarts
+
+/// A new window starts with the minimum size learned for its app. Not more than the window's own size: a window can't
+/// be smaller than its minimum, and other windows of the app, e.g. a compose window, can have a smaller one
+func startingMinimumSize(remembered: CGSize, windowSize: CGSize?) -> CGSize {
+    guard let windowSize else { return .zero }
+    return CGSize(width: min(remembered.width, windowSize.width), height: min(remembered.height, windowSize.height))
+}
+
+private struct RememberedSize: Codable, Equatable {
+    var width: Double
+    var height: Double
+}
+
+private var minimumSizesFileUrl: URL {
+    FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/state/aerospace/minimum-sizes.json")
+}
+
+@MainActor private var _rememberedMinimumSizes: [String: RememberedSize]? = nil
+@MainActor private var saveMinimumSizesJob: Task<(), any Error>? = nil
+
+/// By app bundle ID
+@MainActor private var rememberedMinimumSizes: [String: RememberedSize] {
+    get {
+        if let _rememberedMinimumSizes { return _rememberedMinimumSizes }
+        let loaded = isUnitTest ? [:] : (try? Data(contentsOf: minimumSizesFileUrl))
+            .flatMap { try? JSONDecoder().decode([String: RememberedSize].self, from: $0) } ?? [:]
+        _rememberedMinimumSizes = loaded
+        return loaded
+    }
+    set {
+        _rememberedMinimumSizes = newValue
+        if isUnitTest { return }
+        saveMinimumSizesJob?.cancel()
+        saveMinimumSizesJob = Task.startUnstructured { @MainActor in
+            try await Task.sleep(for: .seconds(2))
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(newValue)
+            try FileManager.default.createDirectory(at: minimumSizesFileUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: minimumSizesFileUrl, options: .atomic)
+        }
+    }
+}
+
+@MainActor func rememberedMinimumSize(appKey: String) -> CGSize {
+    rememberedMinimumSizes[appKey].map { CGSize(width: $0.width, height: $0.height) } ?? .zero
+}
+
+/// The biggest one of the app's windows is kept, which is usually its main window
+@MainActor private func rememberMinimumSize(_ size: CGSize, appKey: String) {
+    let old = rememberedMinimumSizes[appKey] ?? RememberedSize(width: 0, height: 0)
+    let new = RememberedSize(width: max(old.width, size.width), height: max(old.height, size.height))
+    if new != old { rememberedMinimumSizes[appKey] = new }
 }
 
 @MainActor private var minimumSizeCheck: Task<(), any Error>? = nil
