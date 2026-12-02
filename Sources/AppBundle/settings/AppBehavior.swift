@@ -101,7 +101,7 @@ extension ConfigDocument {
     }
 
     /// The rule is about apps by name, and other known apps have that name too
-    @MainActor private func isShared(_ index: Int, _ app: AppIdentity, _ knownApps: [AppIdentity]) -> Bool {
+    @MainActor func isShared(_ index: Int, _ app: AppIdentity, _ knownApps: [AppIdentity]) -> Bool {
         let rule = rules[index]
         return rule.appId.isEmpty && knownApps.contains { $0.appId != app.appId && rule.targets($0) }
     }
@@ -133,7 +133,10 @@ extension ConfigDocument {
                 if index == ownRule { result.hasOwnLayout = true }
             }
             if let workspace = workspaceOfMoveCommand(command) { result.workspace = workspace }
-            if command == "sticky on" && index == ownRule { result.alwaysSticky = true }
+            if command == "sticky on" {
+                result.layout = .float // Sticky windows always float, like StickyCommand does
+                if index == ownRule { result.alwaysSticky = true }
+            }
         }
         return result
     }
@@ -186,7 +189,9 @@ extension ConfigDocument {
             rule.commands.removeAll { layoutOfCommand($0) != nil }
             switch layout {
                 case .float: rule.commands.insert("layout floating", at: 0)
-                case .tile: rule.commands.insert("layout tiling", at: 0)
+                case .tile:
+                    rule.commands.removeAll { $0 == "sticky on" } // Sticky windows can't be tiled
+                    rule.commands.insert("layout tiling", at: 0)
                 case .popup, nil: break
             }
         }

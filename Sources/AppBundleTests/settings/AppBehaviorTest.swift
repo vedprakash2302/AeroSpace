@@ -185,9 +185,32 @@ struct AppBehaviorTest {
         var doc = userDoc()
         doc.setAlwaysSticky(true, of: cody, knownApps: knownApps)
         #expect(doc.behavior(of: cody).alwaysSticky)
+        assertEquals(doc.behavior(of: cody).layout, .float) // Sticky windows float
         assertEquals(doc.rules[0].commands, ["move-node-to-workspace 1", "sticky on"])
         doc.setAlwaysSticky(false, of: cody, knownApps: knownApps)
         assertEquals(doc.rules[0].commands, ["move-node-to-workspace 1"])
+    }
+
+    @Test func testTilingEndsAlwaysSticky() {
+        var doc = userDoc()
+        doc.setAlwaysSticky(true, of: cody, knownApps: knownApps)
+        doc.setLayout(.tile, of: cody, knownApps: knownApps)
+        assertEquals(doc.behavior(of: cody).layout, .tile)
+        #expect(!doc.behavior(of: cody).alwaysSticky)
+    }
+
+    @Test func testSharedExceptionIsDetected() {
+        let doc = parse(
+            """
+            [[on-window-detected]]
+            if.app-name-regex-substring = 'Mail'
+            if.window-title-regex-substring = 'Login'
+            run = 'layout floating'
+            """,
+        )
+        assertEquals(doc.exceptionIndices(mail), [0])
+        #expect(doc.isShared(0, mail, knownApps))
+        #expect(!doc.isShared(0, mail, [mail]))
     }
 
     @Test func testEveryOtherApp() {

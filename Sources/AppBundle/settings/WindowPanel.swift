@@ -204,7 +204,11 @@ final class WindowPanelState: ObservableObject {
 
     func setRemembers(_ isOn: Bool) {
         remembers = isOn
-        if isOn {
+        guard isOn else { return }
+        if isSticky && isCallWindow {
+            // Only about calls. The window floats because it's sticky, which says nothing about other windows of the app
+            remember(.sticky(true), app: app, isCallWindow: true)
+        } else {
             remember(.layout(isFloating ? .float : .tile), app: app, isCallWindow: isCallWindow)
             if isSticky { remember(.sticky(true), app: app, isCallWindow: isCallWindow) }
         }

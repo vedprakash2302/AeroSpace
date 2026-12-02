@@ -342,8 +342,9 @@ final class SettingsModel: ObservableObject {
         do {
             let target = fileUrl.resolvingSymlinksInPath()
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if !isBackedUp, let previous = try? String(contentsOf: target, encoding: .utf8), previous != text {
-                try backUp(previous)
+            if let previous = try? String(contentsOf: target, encoding: .utf8), previous != text {
+                // Also when the file was changed elsewhere since it was loaded, so that those changes can be restored
+                if !isBackedUp || previous != diskText { try backUp(previous) }
                 isBackedUp = true
             }
             try text.write(to: target, atomically: true, encoding: .utf8)

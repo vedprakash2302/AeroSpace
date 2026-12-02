@@ -435,7 +435,7 @@ private struct ExceptionsSheet: View {
             .padding(20)
             Form {
                 ForEach(model.doc.exceptionIndices(app), id: \.self) { index in
-                    ExceptionEditor(model: model, index: index)
+                    ExceptionEditor(model: model, index: index, isShared: model.doc.isShared(index, app, model.knownApps))
                 }
                 Section("New exception") {
                     HStack {
@@ -474,6 +474,8 @@ private struct ExceptionsSheet: View {
 private struct ExceptionEditor: View {
     @ObservedObject var model: SettingsModel
     let index: Int
+    /// About other apps too. It's edited in All Rules, so that those apps aren't changed by accident
+    let isShared: Bool
     @State private var title = ""
 
     private var rule: Binding<WindowRuleDraft> {
@@ -489,36 +491,44 @@ private struct ExceptionEditor: View {
 
     var body: some View {
         Section {
-            TextField("Title contains", text: $title)
-                .onChangeCompat(of: title) { if !$0.isEmpty { rule.wrappedValue.windowTitleRegexSubstring = $0 } }
-            Picker("Windows", selection: commandChoice(["layout floating", "layout tiling"])) {
-                Text("Don't change").tag("")
-                Text("Tile").tag("layout tiling")
-                Text("Float").tag("layout floating")
-            }
-            Toggle("On every workspace", isOn: Binding(
-                get: { rule.wrappedValue.commands.contains("sticky on") },
-                set: { isOn in
-                    rule.wrappedValue.commands.removeAll { $0 == "sticky on" }
-                    if isOn { rule.wrappedValue.commands.append("sticky on") }
-                },
-            ))
-            Picker("Opens on", selection: workspaceChoice) {
-                Text("Don't change").tag("")
-                ForEach(model.workspaceNames, id: \.self) { Text("Workspace \($0)").tag($0) }
-            }
-            HStack {
-                Spacer()
-                Button("Remove Exception", role: .destructive) {
-                    var rules = model.doc.rules
-                    if rules.indices.contains(index) { rules.remove(at: index) }
-                    model.doc.rules = rules
+            Group {
+                TextField("Title contains", text: $title)
+                    .onChangeCompat(of: title) { if !$0.isEmpty { rule.wrappedValue.windowTitleRegexSubstring = $0 } }
+                Picker("Windows", selection: commandChoice(["layout floating", "layout tiling"])) {
+                    Text("Don't change").tag("")
+                    Text("Tile").tag("layout tiling")
+                    Text("Float").tag("layout floating")
+                }
+                Toggle("On every workspace", isOn: Binding(
+                    get: { rule.wrappedValue.commands.contains("sticky on") },
+                    set: { isOn in
+                        rule.wrappedValue.commands.removeAll { $0 == "sticky on" }
+                        if isOn { rule.wrappedValue.commands.append("sticky on") }
+                    },
+                ))
+                Picker("Opens on", selection: workspaceChoice) {
+                    Text("Don't change").tag("")
+                    ForEach(model.workspaceNames, id: \.self) { Text("Workspace \($0)").tag($0) }
+                }
+                HStack {
+                    Spacer()
+                    Button("Remove Exception", role: .destructive) {
+                        var rules = model.doc.rules
+                        if rules.indices.contains(index) { rules.remove(at: index) }
+                        model.doc.rules = rules
+                    }
                 }
             }
+            .disabled(isShared)
         } header: {
             Text(rule.wrappedValue.windowTitleRegexSubstring == callWindowTitlePattern
                 ? "Calls and meetings"
                 : "Windows named “\(rule.wrappedValue.windowTitleRegexSubstring)”")
+        } footer: {
+            if isShared {
+                Text("This exception is about other apps too (“\(rule.wrappedValue.appNameRegexSubstring)”). Change it in All Rules.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .onAppear { title = rule.wrappedValue.windowTitleRegexSubstring }
         // Another rule is shown at this index after a removal or an undo
