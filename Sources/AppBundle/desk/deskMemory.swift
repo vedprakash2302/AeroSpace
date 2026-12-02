@@ -106,6 +106,11 @@ struct RememberedDesk {
             _ = monitorsById[monitor]?.setVisibleWorkspace(Workspace.get(byName: workspace))
         }
         restoredFloatingWindows = restoreFloatingWindows(saved.floatingWindows)
+        let away = windowsAwayFromTiling()
+        for workspace in Workspace.all {
+            guard let layout = saved.tilingLayouts?[workspace.name] else { continue }
+            restoreTilingLayout(layout, on: workspace, key: windowDeskKey, away: away)
+        }
     }
     try await bringOffscreenFloatingWindowsBack(except: restoredFloatingWindows)
 }
@@ -138,6 +143,11 @@ struct RememberedDesk {
         }
     }
     let previous = deskMemory[currentDeskKey]
+    let away = windowsAwayFromTiling()
+    var tilingLayouts: [String: DeskTilingNode] = [:]
+    for workspace in Workspace.all {
+        tilingLayouts[workspace.name] = deskTilingLayout(of: workspace, key: windowDeskKey, away: away)
+    }
     let state = DeskState(
         monitors: currentDeskMonitorStates(monitors),
         floatingWindows: mergeDeskFloatingWindows(
@@ -145,6 +155,7 @@ struct RememberedDesk {
             previous: previous?.floatingWindows ?? [:],
             aliveUnobservedKeys: aliveUnobserved,
         ),
+        tilingLayouts: tilingLayouts,
     )
     if previous != state {
         deskMemory[currentDeskKey] = state
@@ -204,3 +215,5 @@ extension MacWindow {
         }
     }
 }
+
+@MainActor private func windowDeskKey(_ window: Window) -> String? { (window as? MacWindow)?.deskWindowKey }

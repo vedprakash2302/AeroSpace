@@ -47,9 +47,15 @@ Branch `fork/desk-restore`, stacked on `fork/floating-fixes`.
   - `deskMemory.swift` covers recording after each layout, restoring once displays settle (1.5 s), saving to
     `~/.local/state/aerospace/desk-memory.json`, and bringing off-screen floating windows back.
   - Displays are identified by UUID (`MonitorInfo.displayId`).
-- **Known limit: tiling layouts aren't saved to disk.** Within a session they're preserved anyway, because a
-  workspace keeps its tree when it moves between monitors. After restarting AeroSpace, the tiling trees are
-  rebuilt as usual. Only workspace placement and floating windows are restored.
+- **Done, tested with a restart: each desk remembers each workspace's tiling tree** (`deskTilingLayout.swift`).
+  Container structure, tiles or accordion, orientation and each window's part of its container (parts, not
+  points, so it fits another display). This was missing at first: a workspace kept one tree across desks, so an
+  accordion set on the laptop came back when docking. Restored on a desk change and at startup; recorded after
+  every layout. Closed windows are skipped, windows opened since get a tile at the end, and a window of a hidden
+  app keeps its spot in the restored tree (its `PrevTilingSlot` is rewritten). Only windows already on the
+  workspace are rearranged; none move between workspaces. Memory saved before this has no trees: a desk learns its
+  layouts the first time it's used after the update. The laptop desk was seeded with the user's accordion for
+  workspaces 2 and 3.
 
 Branch `fork/sticky`, stacked on `fork/desk-restore`.
 

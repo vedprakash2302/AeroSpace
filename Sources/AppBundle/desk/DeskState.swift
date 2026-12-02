@@ -9,6 +9,8 @@ struct DeskState: Codable, Equatable, Sendable {
     var monitors: [String: DeskMonitorState] = [:]
     /// ``DeskWindowKey`` -> floating window position
     var floatingWindows: [String: DeskFloatingWindow] = [:]
+    /// Workspace name -> its tiling tree. nil in memory saved before tiling trees were remembered
+    var tilingLayouts: [String: DeskTilingNode]? = nil
 }
 
 struct DeskMonitorState: Codable, Equatable, Sendable {
