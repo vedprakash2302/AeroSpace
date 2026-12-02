@@ -51,6 +51,7 @@ func runHeavyCompleteRefreshSession(
             if shouldLayoutWorkspaces {
                 try await layoutWorkspaces()
                 recordDeskState()
+                checkMinimumSizesAfterLayout()
             }
             try await updateFocusedWindowBorder()
         }

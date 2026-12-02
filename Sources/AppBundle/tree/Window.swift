@@ -15,6 +15,9 @@ open class Window: TreeNode, Hashable {
     /// Where the window was tiled before macOS hid, minimized or fullscreened it. See ``PrevTilingSlot``
     var prevTilingSlot: PrevTilingSlot? = nil
     var lifeStatus: WindowLifeStatus = .alive
+    /// The smallest size the app lets the window have. macOS doesn't tell, so it's learned when the window stays bigger
+    /// than its tiling slot. See: checkMinimumSizesAfterLayout
+    var learnedMinimumSize: CGSize = .zero
 
     @MainActor
     init(id: OpaqueWindowId, _ app: any AbstractApp, lastFloatingSize: CGSize?, parent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, index: Int) {

@@ -93,7 +93,13 @@ private final class BorderView: NSView {
     }
     let rect: Rect? = switch window.windowParentCases {
         case .tilingContainer:
-            try await window.lastAppliedLayoutPhysicalRect.orAsync { try await window.getAxRect(.cancellable) }
+            switch window.lastAppliedLayoutPhysicalRect {
+                // Too big for its slot, even with its minimum size. The border goes around the window
+                case let slot? where window.learnedMinimumSize.width > slot.width + 2 || window.learnedMinimumSize.height > slot.height + 2:
+                    try await window.getAxRect(.cancellable) ?? slot
+                case let slot?: slot
+                case nil: try await window.getAxRect(.cancellable)
+            }
         case .floatingWindowsContainer:
             try await window.getAxRect(.cancellable)
         case .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer, .macosMinimizedWindowsContainer,
@@ -106,11 +112,4 @@ private final class BorderView: NSView {
     }
     let color = window.isFloating ? cfg.floatingColor ?? cfg.color : cfg.color
     border.show(around: rect, aboveNativeWindowId: nativeWindowId, color: color, cfg)
-}
-
-extension Optional {
-    fileprivate func orAsync(_ fallback: () async throws -> Wrapped?) async rethrows -> Wrapped? {
-        if let self { return self }
-        return try await fallback()
-    }
 }
