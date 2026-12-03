@@ -284,6 +284,36 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
         (−6.8 ms); `A show` `key_to_all` **107.9 / 94.9 / 245.8** (−12.3 ms). `alt 2→1` (n=4/block: 16.8 / 18.6 / 17.6)
         and `D show` `key_to_target` were within single-sample noise. Limits: single laptop display, 5-window topology
         (no open accessory windows during this run), ~4.2 ms bounds sampling.
+  - **Done, measured live (2026-12-03): generic `focus-app` command, stale-focus guard, and hot-path signposts.**
+    - Added generic `focus-app [--no-launch] [--cycle] <app>` (matching by exact bundle ID, case-insensitive bundle ID,
+      or case-insensitive app name; preferring managed windows via an in-memory `MacApp.allAppsMap` fast path before
+      falling back to `NSWorkspace.shared.runningApplications`; never hiding on a second press; launching if not running
+      unless `--no-launch`), CLI docs/BNF grammar, and Settings `ShortcutCatalog` integration.
+    - Added a stale-focus guard to `PendingNativeFocus.focusIfPending()` so a session that resumes after `globalFocus`
+      moved elsewhere never steals macOS focus back.
+    - Added `os_signpost` intervals on `waitForShownWindows`, `waitForFocusedWindow`, `hideWindows`, `nativeFocus`,
+      `updateTrayText`, `updateFocusedWindowBorder`, and `menuBarImageRenderer`.
+    - Zero-regression A1/B/A2 check vs Phase 1.5 (`20261203-125258-abab`, 114 trials, baseline `60F0AB43` vs candidate
+      `E9FBE1B8`): no regressions (`alt 3→1` **17.2 / 13.4 / 17.4 ms**, `alt 2→1` **18.1 / 17.7 / 17.0 ms**, 0
+      intermediate slide rects in B).
+    - Direct app-switch comparison on Phase 2 (`20261203-125728-focus-app`, temporary `--config-path` copy with
+      `alt-6..9 = 'focus-app ...'`, 42/42 completed trials `ok=True`; non-overlapping min–max ranges vs Tinycast A1,
+      n=4/condition):
+      - `A show (ws3 last Teams)`: **84.1 [81.2–96.6] → 20.2 [19.6–21.6] ms** (**4.2× faster**; `key_to_all` **84.1 → 20.2 ms**)
+      - `A show (ws3 last Outlook)`: **83.4 [78.3–84.5] → 18.3 [13.7–23.8] ms** (**4.6× faster**; `key_to_all` **83.4 → 21.9 ms**)
+      - `S show (ws2 last Aside)`: **62.6 [60.3–66.6] → 21.3 [17.7–22.1] ms** (**3.0× faster**; `key_to_all` **67.7 → 21.3 ms**)
+      - `D show (from Aside)`: **57.7 [45.5–60.8] → 16.5 [12.5–20.2] ms** (**3.5× faster**; `key_to_all` **66.3 → 24.1 ms**)
+      - `F show (ws3 last Outlook)`: **58.3 [58.2–126.9] → 14.9 [12.7–17.2] ms** (**3.9× faster**; `key_to_all` **71.4 → 26.2 ms**)
+      - Same-workspace `Teams→Outlook` **11.7 ms**, `Outlook→Teams` **12.5 ms** (n=1 each).
+      - Limits: single laptop display, ~4.2 ms bounds sampling; Block A2, 2nd-press no-hide, and rapid `focus-app` trials
+        aborted cleanly after a slight pointer nudge (`refused=user input: pointer moved`), so live `focus-app` numbers
+        are A1/B (with full 114-trial A1/B/A2 Tinycast baseline captured immediately prior) and 2nd-press/rapid remain
+        unit-tested pending the next live run.
+    - Hot-path signpost findings from Block B (`signposts-B-pid76930.ndjson`) identifying Phase 3 targets:
+      `nativeFocus` (`nsApp.activate()` on main thread) **5.65 ms** median / **11.62 ms** p90 / **16.05 ms** max;
+      `waitForShownWindows` waiting **2.5–5.6 ms** *after* the AX move already finished; `updateTrayText` **0.91 ms**
+      (up to **6.21 ms**); `updateFocusedWindowBorder` **0.19 ms** (up to **5.15 ms**); `menuBarImageRenderer` **0.68 ms**
+      (up to **4.70 ms**, 59× per block).
 - **Done: windows swapping sides.**
   - Dragging a tile's left or top edge moves the window too. AeroSpace took that as dragging the window onto the tile under
     the cursor and swapped them. Now a drag that started on an edge (the resize-limits event tap knows) is only a resize.

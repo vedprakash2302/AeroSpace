@@ -165,9 +165,13 @@ func runLightSession<T>(
         let pendingFocus = PendingNativeFocus(focusBefore: focusBefore, focusAfter: focusAfter)
         if !event.isFocusFollowsMouse { try await layoutWorkspaces(focusing: pendingFocus) }
         pendingFocus.focusIfPending()
+        let trayState = signposter.beginInterval("updateTrayText")
         updateTrayText()
+        signposter.endInterval("updateTrayText", trayState)
         SecureInputPanel.shared.refresh()
+        let borderState = signposter.beginInterval("updateFocusedWindowBorder")
         try await updateFocusedWindowBorder()
+        signposter.endInterval("updateFocusedWindowBorder", borderState)
         // A drag gets one when the mouse button goes up. See: resetManipulatedWithMouseIfPossible
         if !event.isFocusFollowsMouse && !isDraggingWindowWithMouse { trailingRefresh = event }
         return result
@@ -248,7 +252,11 @@ final class PendingNativeFocus {
     }
 
     func focusIfPending() {
-        window?.nativeFocus() // syncFocusToMacOs
+        // Another session may have moved the focus while this one waited for the windows. The stale one must not take
+        // the macOS focus back
+        if let window, window == globalFocus.windowOrNil {
+            window.nativeFocus() // syncFocusToMacOs
+        }
         window = nil
     }
 }
@@ -331,11 +339,22 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
         switch step {
             case .waitForFocusedWindow:
                 if let window = pendingFocus?.window as? MacWindow {
+                    let s = signposter.beginInterval("waitForFocusedWindow")
                     await MacApp.waitForFrames(of: [window], timeout: timeout - ContinuousClock.now)
+                    signposter.endInterval("waitForFocusedWindow", s)
                 }
-            case .nativeFocus: pendingFocus?.focusIfPending()
-            case .waitForShownWindows: await MacApp.waitForFrames(of: shownWindows, timeout: timeout - ContinuousClock.now)
-            case .hideWindows: try await hideWindowsOfInvisibleWorkspaces(monitorToOptimalHideCorner)
+            case .nativeFocus:
+                let s = signposter.beginInterval("nativeFocus")
+                pendingFocus?.focusIfPending()
+                signposter.endInterval("nativeFocus", s)
+            case .waitForShownWindows:
+                let s = signposter.beginInterval("waitForShownWindows")
+                await MacApp.waitForFrames(of: shownWindows, timeout: timeout - ContinuousClock.now)
+                signposter.endInterval("waitForShownWindows", s)
+            case .hideWindows:
+                let s = signposter.beginInterval("hideWindows")
+                try await hideWindowsOfInvisibleWorkspaces(monitorToOptimalHideCorner)
+                signposter.endInterval("hideWindows", s)
         }
     }
 }

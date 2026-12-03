@@ -19,6 +19,14 @@ struct ShortcutCatalogTest {
         assertEquals(shortcutMeaning(["focus left", "move right"]), nil)
     }
 
+    @Test func testFocusAppMeaning() {
+        let expected = ShortcutMeaning(group: .apps, family: "focus-app com.example.App", familyTitle: "Focus com.example.App",
+                                       title: "Focus com.example.App", order: 0)
+        assertEquals(shortcutMeaning(["focus-app com.example.App"]), expected)
+        assertEquals(shortcutMeaning(["focus-app --cycle com.example.App"]), expected)
+        assertEquals(shortcutMeaning(["focus-app --no-launch com.example.App", "mode main"]), expected)
+    }
+
     @Test func testFamiliesAreGrouped() {
         let rows = shortcutRows([
             binding("alt-l", "focus right"),

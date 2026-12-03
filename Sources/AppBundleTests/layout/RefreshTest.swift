@@ -80,12 +80,28 @@ struct RefreshTest {
         let window1 = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
         let window2 = TestWindow.new(id: 2, parent: workspace.rootTilingContainer)
 
+        assertTrue(window2.focusWindow())
+
         let focus = PendingNativeFocus(focusBefore: window1, focusAfter: window2)
         focus.focusIfPending()
         assertEquals(TestApp.shared.focusedWindow, window2)
         TestApp.shared.focusedWindow = nil
         focus.focusIfPending()
         assertNil(TestApp.shared.focusedWindow)
+    }
+
+    @Test func staleSessionDoesNotTakeTheNativeFocusBack() {
+        let workspace = Workspace.get(byName: name)
+        let window1 = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        let window2 = TestWindow.new(id: 2, parent: workspace.rootTilingContainer)
+        let window3 = TestWindow.new(id: 3, parent: workspace.rootTilingContainer)
+
+        // The session focused window2, then another session focused window3 while this one waited for the windows
+        let focus = PendingNativeFocus(focusBefore: window1, focusAfter: window2)
+        assertTrue(window3.focusWindow())
+        focus.focusIfPending()
+        assertNil(TestApp.shared.focusedWindow)
+        assertNil(focus.window)
     }
 
     @Test func noNativeFocusIfTheFocusDidNotChange() {

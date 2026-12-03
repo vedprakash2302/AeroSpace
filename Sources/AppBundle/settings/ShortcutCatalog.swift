@@ -95,6 +95,8 @@ func shortcutMeaning(_ commands: [String]) -> ShortcutMeaning? {
             return .init(group: .arrange, family: "windowPanel", familyTitle: "Show the window panel", title: "Show the window panel", order: 0)
         case ("scratchpad", 1):
             return .init(group: .apps, family: "scratchpad \(last)", familyTitle: "Show or hide \(last)", title: "Show or hide \(last)", order: 0)
+        case ("focus-app", 1):
+            return .init(group: .apps, family: "focus-app \(last)", familyTitle: "Focus \(last)", title: "Focus \(last)", order: 0)
         case ("mode", 1):
             let title = last == mainModeId ? "Back to normal shortcuts" : "Switch to \(last) shortcuts"
             return .init(group: .other, family: "mode \(last)", familyTitle: title, title: title, order: 0)

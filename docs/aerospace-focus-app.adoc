@@ -1,0 +1,63 @@
+= aerospace-focus-app(1)
+include::util/man-attributes.adoc[]
+:manname: aerospace-focus-app
+// tag::purpose[]
+:manpurpose: Focus a window of an application, launching it if needed
+// end::purpose[]
+
+// =========================================================== Synopsis
+== Synopsis
+[verse]
+// tag::synopsis[]
+aerospace focus-app [-h|--help] [--no-launch] [--cycle] <app>
+
+// end::synopsis[]
+
+// =========================================================== Description
+== Description
+
+// tag::body[]
+{manpurpose}
+
+The app is matched by its bundle ID or by its name, case-insensitively.
+An exact bundle ID match wins over a case-insensitive one, which wins over a name match.
+
+The command switches to the workspace of the app's window and focuses the window, the same fast way as `focus` and `workspace` do:
+the windows of the target workspace are moved into place before the app is activated.
+Activating the app in other ways (cmd-tab, Dock, an app launcher's hotkey) makes macOS activate the app first, and AeroSpace follows afterwards.
+
+* If the app isn't running, the command launches it, unless `--no-launch` is passed
+* If the app is already focused, the command does nothing. It never hides the app
+* Otherwise, the command focuses the window of the app that was focused last.
+If there is no such window, a window of the app on the focused workspace is preferred, to avoid switching workspaces
+
+If the app is a scratchpad app, the command shows it over the focused workspace, the same as xref:commands.adoc#scratchpad[scratchpad] does, but it never hides it.
+
+[source,toml]
+----
+[mode.main.binding]
+alt-b = 'focus-app com.apple.Safari'
+alt-t = 'focus-app --cycle Terminal'
+----
+
+// =========================================================== Options
+include::./util/conditional-options-header.adoc[]
+
+-h, --help:: Print help
+
+--no-launch::
+Don't launch the app if it isn't running. The command fails instead
+
+--cycle::
+If the app is already focused, focus its next window instead of doing nothing
+
+// =========================================================== Arguments
+include::./util/conditional-arguments-header.adoc[]
+
+<app>::
+Bundle ID (e.g. `com.apple.Safari`) or name (e.g. `Safari`) of the app
+
+// end::body[]
+
+// =========================================================== Footer
+include::util/man-footer.adoc[]

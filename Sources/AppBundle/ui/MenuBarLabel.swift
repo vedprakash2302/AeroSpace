@@ -25,8 +25,7 @@ struct MenuBarLabel: View {
 
     var body: some View {
         if #available(macOS 14, *) { // https://github.com/nikitabobko/AeroSpace/issues/1122
-            let renderer = ImageRenderer(content: menuBarContent)
-            switch renderer.cgImage {
+            switch renderMenuBarImage() {
                 // Using scale: 1 results in a blurry image for unknown reasons
                 case let cgImage?: Image(cgImage, scale: 2, label: Text(viewModel.trayText))
 
@@ -36,6 +35,13 @@ struct MenuBarLabel: View {
         } else { // #macos13 and lower
             Text(viewModel.trayText)
         }
+    }
+
+    @available(macOS 14, *)
+    private func renderMenuBarImage() -> CGImage? {
+        let state = signposter.beginInterval("menuBarImageRenderer")
+        defer { signposter.endInterval("menuBarImageRenderer", state) }
+        return ImageRenderer(content: menuBarContent).cgImage
     }
 
     var menuBarContent: some View {

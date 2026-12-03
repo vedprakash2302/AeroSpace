@@ -38,6 +38,8 @@ aerospace -h;
     | focus --dfs-index <number>
     | focus [<focus_dfs_relative_flag>]... (dfs-next|dfs-prev) [<focus_dfs_relative_flag>]...
 
+    | focus-app [--no-launch|--cycle]... <app>
+
     | focus-back-and-forth
 
     | focus-monitor [--wrap-around] (left|down|up|right) [--wrap-around]
@@ -132,6 +134,7 @@ aerospace -h;
 <binding> ::= {{{ aerospace config --get mode --keys | xargs -I{} aerospace config --get mode.{}.binding --keys }}};
 <mode_id> ::= {{{ aerospace config --get mode --keys }}};
 <scratchpad_name> ::= {{{ aerospace config --get scratchpad --keys }}};
+<app> ::= {{{ aerospace list-apps --format '%{app-bundle-id}' }}};
 <workspace> ::= {{{ aerospace list-workspaces --monitor all --empty no }}};
 <number> ::= {{{ true }}};
 <monitor_pattern> ::= {{{ true }}};

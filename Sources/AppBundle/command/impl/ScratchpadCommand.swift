@@ -37,7 +37,7 @@ struct ScratchpadCommand: Command {
 }
 
 extension MacApp {
-    @MainActor fileprivate var scratchpadWindowCandidate: MacWindow? {
+    @MainActor var scratchpadWindowCandidate: MacWindow? {
         let windows = MacWindow.allWindows.filter { $0.macApp === self && $0.lifeStatus == .alive && !($0.parent is MacosPopupWindowsContainer) }
         return windows.first { $0.windowId == lastFocusedNativeWindowOpaqueId } ?? windows.first
     }
