@@ -7,6 +7,13 @@ import Foundation
         initTerminationHandler()
         unsafe _isCli = false
         unsafe _isUnitTest = false
+        if !isUnitTest {
+            // App Nap would delay AeroSpace's response to the user's keys and to the apps. The Mac can still sleep when idle
+            windowManagementActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "Window management",
+            )
+        }
         initServerArgs()
         await waitForAccessibilityPermission_nonCancellable()
         // todo: set the global timeout once we get rid of closedWindowsCache
@@ -42,6 +49,9 @@ import Foundation
         }
     }
 }
+
+// periphery:ignore - The activity lasts as long as the token is kept
+@MainActor private var windowManagementActivity: (any NSObjectProtocol)? = nil
 
 @MainActor private func bootstrapConfig_nonCancellable() async {
     let result = await reloadConfig_nonCancellable(forceConfigUrl: defaultConfigUrl)

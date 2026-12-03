@@ -39,6 +39,7 @@ private struct AppServerTerminationHandler: TerminationHandler {
             )
             window.macApp.setAxFrameForTermination(window.windowId, point, windowSize)
         }
+        MacApp.restoreAnimationsForTermination()
         if isDebug {
             let semaphore = DispatchSemaphore(value: 0)
             // Use Task.detached to avoid inheriting @MainActor.

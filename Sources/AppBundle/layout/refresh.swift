@@ -3,14 +3,60 @@ import Common
 
 @MainActor
 private var activeRefreshTask: Task<(), any Error>? = nil
+@MainActor
+private var heavyRefreshGate = HeavyRefreshGate()
 
 /// A layout that runs right away, before the refresh finds new windows and the like, so that the windows move sooner
-enum OptimisticPreLayout {
+enum OptimisticPreLayout: Equatable {
     case no
     case yes
     /// Only if the focused workspace has a window of the app once the focus is updated. An app is activated before its
     /// focused window is known sometimes. The layout would hide its windows in the corner then, only to show them again
     case ifFocusedWorkspaceHasWindowOf(pid_t)
+
+    /// The pre-layout of two refreshes that run as one. A refresh that doesn't ask for one doesn't take it from the other,
+    /// and the app activated last is the one that counts
+    func merged(withNewer newer: OptimisticPreLayout) -> OptimisticPreLayout {
+        switch (self, newer) {
+            case (_, .no), (.yes, _): self
+            case (_, .yes), (_, .ifFocusedWorkspaceHasWindowOf): newer
+        }
+    }
+}
+
+struct HeavyRefresh {
+    let event: RefreshSessionEvent
+    let optimisticPreLayout: OptimisticPreLayout
+}
+
+/// A heavy refresh that is asked for while a light session runs waits until it ends. Otherwise, it runs alongside it,
+/// e.g. before the session focuses the window that it switched to. The refreshes asked for meanwhile run as one
+struct HeavyRefreshGate {
+    private var activeLightSessionCount = 0
+    private var deferred: HeavyRefresh? = nil
+
+    /// Returns the refresh to start now. Nil if it waits for the light sessions
+    mutating func schedule(_ refresh: HeavyRefresh) -> HeavyRefresh? {
+        let merged = deferred.map {
+            HeavyRefresh(event: refresh.event, optimisticPreLayout: $0.optimisticPreLayout.merged(withNewer: refresh.optimisticPreLayout))
+        } ?? refresh
+        deferred = activeLightSessionCount > 0 ? merged : nil
+        return activeLightSessionCount > 0 ? nil : merged
+    }
+
+    mutating func lightSessionStarted() {
+        activeLightSessionCount += 1
+    }
+
+    /// `trailingRefresh`: the refresh that the session asks for at its end. Nil if it doesn't, or if it didn't get there,
+    /// e.g. it was cancelled. Returns the refresh to start now
+    mutating func lightSessionEnded(trailingRefresh: RefreshSessionEvent?) -> HeavyRefresh? {
+        activeLightSessionCount -= 1
+        if let trailingRefresh { return schedule(HeavyRefresh(event: trailingRefresh, optimisticPreLayout: .no)) }
+        if activeLightSessionCount > 0 { return nil }
+        defer { deferred = nil }
+        return deferred
+    }
 }
 
 @MainActor
@@ -19,14 +65,22 @@ func scheduleCancellableCompleteRefreshSession(
     optimisticallyPreLayoutWorkspaces: OptimisticPreLayout = .no,
 ) {
     activeRefreshTask?.cancel()
+    if let refresh = heavyRefreshGate.schedule(HeavyRefresh(event: event, optimisticPreLayout: optimisticallyPreLayoutWorkspaces)) {
+        startHeavyRefresh(refresh)
+    }
+}
+
+@MainActor
+private func startHeavyRefresh(_ refresh: HeavyRefresh) {
+    activeRefreshTask?.cancel()
     let prev = activeRefreshTask
     activeRefreshTask = Task.startUnstructured { @MainActor in
         _ = await prev?.result
         try checkCancellation(.cancellable)
         await runHeavyCompleteRefreshSession(
-            event,
+            refresh.event,
             assumeCancellable: true,
-            optimisticallyPreLayoutWorkspaces: optimisticallyPreLayoutWorkspaces,
+            optimisticallyPreLayoutWorkspaces: refresh.optimisticPreLayout,
         )
     }
 }
@@ -87,6 +141,11 @@ func runLightSession<T>(
     let state = signposter.beginInterval(#function, "event: \(event) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
     defer { signposter.endInterval(#function, state) }
     activeRefreshTask?.cancel() // Give priority to runSession
+    heavyRefreshGate.lightSessionStarted()
+    var trailingRefresh: RefreshSessionEvent? = nil
+    defer {
+        if let refresh = heavyRefreshGate.lightSessionEnded(trailingRefresh: trailingRefresh) { startHeavyRefresh(refresh) }
+    }
     // The focus can't change while a window is dragged. Asking the app would wait for it, and it's slow to answer then
     let isDragging = isDraggingWindowWithMouse
     return try await $refreshSessionEvent.withValue(event) {
@@ -103,15 +162,14 @@ func runLightSession<T>(
 
         let focusAfter = globalFocus.windowOrNil
 
+        let pendingFocus = PendingNativeFocus(focusBefore: focusBefore, focusAfter: focusAfter)
+        if !event.isFocusFollowsMouse { try await layoutWorkspaces(focusing: pendingFocus) }
+        pendingFocus.focusIfPending()
         updateTrayText()
         SecureInputPanel.shared.refresh()
-        if !event.isFocusFollowsMouse { try await layoutWorkspaces() }
-        if focusBefore != focusAfter {
-            focusAfter?.nativeFocus() // syncFocusToMacOs
-        }
         try await updateFocusedWindowBorder()
         // A drag gets one when the mouse button goes up. See: resetManipulatedWithMouseIfPossible
-        if !event.isFocusFollowsMouse && !isDraggingWindowWithMouse { scheduleCancellableCompleteRefreshSession(event) }
+        if !event.isFocusFollowsMouse && !isDraggingWindowWithMouse { trailingRefresh = event }
         return result
     }
 }
@@ -179,8 +237,45 @@ enum OptimalHideCorner {
     case bottomLeftCorner, bottomRightCorner
 }
 
+/// The window that a session focused, for macOS to focus too: once, as soon as it's in place. See: layoutWorkspaces
 @MainActor
-private func layoutWorkspaces() async throws {
+final class PendingNativeFocus {
+    private(set) var window: Window?
+
+    /// Nothing to focus if the session didn't change the focus
+    init(focusBefore: Window?, focusAfter: Window?) {
+        window = focusBefore != focusAfter ? focusAfter : nil
+    }
+
+    func focusIfPending() {
+        window?.nativeFocus() // syncFocusToMacOs
+        window = nil
+    }
+}
+
+/// What layoutWorkspaces does once the windows of the visible workspaces are asked to be in place, in this order
+enum LayoutStep: Equatable {
+    /// Only the focused window, when no windows are hidden: unrelated windows that are slow to move shouldn't delay the focus
+    case waitForFocusedWindow
+    /// After the hides are queued. Otherwise, macOS deactivates the outgoing app first, and the hide of its windows waits
+    /// behind the work that the app does on deactivation
+    case nativeFocus
+    /// The focused window too. Otherwise, a fast app hides its windows before a slow one shows its own, and the desktop
+    /// shows through
+    case waitForShownWindows
+    /// Doesn't wait for the windows to be hidden
+    case hideWindows
+}
+
+func layoutStepsAfterShowingWindows(isFocusing: Bool, isHidingWindows: Bool) -> [LayoutStep] {
+    if isHidingWindows {
+        return [.waitForShownWindows, .hideWindows] + (isFocusing ? [.nativeFocus] : [])
+    }
+    return isFocusing ? [.waitForFocusedWindow, .hideWindows, .nativeFocus] : [.hideWindows]
+}
+
+@MainActor
+private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) async throws {
     defer { publishResizableTiles() }
     if !TrayMenuModel.shared.isEnabled {
         for workspace in Workspace.all {
@@ -220,22 +315,50 @@ private func layoutWorkspaces() async throws {
     for monitor in monitors {
         let workspace = monitor.visibleWorkspace
         let windows = workspace.allLeafWindowsRecursive.map { $0 as! MacWindow } // todo as!
-        windows.forEach { $0.unhideFromCorner() }
-        try await workspace.layoutWorkspace()
+        var knownFloatingRects: [OpaqueWindowId: Rect] = [:]
+        for window in windows {
+            if let rect = window.unhideFromCorner() { knownFloatingRects[window.windowId] = rect }
+        }
+        try await workspace.layoutWorkspace(knownFloatingRects: knownFloatingRects)
         shownWindows += windows
     }
     let isHidingWindows = Workspace.all.contains { workspace in
         !workspace.isVisible && workspace.allLeafWindowsRecursive.contains { !$0.isHiddenInCorner && !($0.parent is MacosHiddenAppsWindowsContainer) }
     }
-    if isHidingWindows { await MacApp.waitForFrames(of: shownWindows, timeout: .milliseconds(200)) }
-    for workspace in Workspace.all where !workspace.isVisible {
-        let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
-        for window in workspace.allLeafWindowsRecursive {
+    let timeout = ContinuousClock.now + .milliseconds(200)
+    let steps = layoutStepsAfterShowingWindows(isFocusing: pendingFocus?.window != nil, isHidingWindows: isHidingWindows)
+    for step in steps {
+        switch step {
+            case .waitForFocusedWindow:
+                if let window = pendingFocus?.window as? MacWindow {
+                    await MacApp.waitForFrames(of: [window], timeout: timeout - ContinuousClock.now)
+                }
+            case .nativeFocus: pendingFocus?.focusIfPending()
+            case .waitForShownWindows: await MacApp.waitForFrames(of: shownWindows, timeout: timeout - ContinuousClock.now)
+            case .hideWindows: try await hideWindowsOfInvisibleWorkspaces(monitorToOptimalHideCorner)
+        }
+    }
+}
+
+@MainActor
+private func hideWindowsOfInvisibleWorkspaces(_ monitorToOptimalHideCorner: [Point: OptimalHideCorner]) async throws {
+    let windows: [(workspace: Workspace, window: MacWindow)] = Workspace.all.filter { !$0.isVisible }.flatMap { workspace in
+        workspace.allLeafWindowsRecursive
             // A hidden app's windows can't be seen anyway. In the corner, macOS would slide them back into view with an
             // animation when the app is shown again, before AeroSpace switches to their workspace
-            if window.parent is MacosHiddenAppsWindowsContainer { continue }
-            try await (window as! MacWindow).hideInCorner(corner) // todo as!
-        }
+            .filter { !($0.parent is MacosHiddenAppsWindowsContainer) }
+            .map { (workspace, $0 as! MacWindow) } // todo as!
+    }
+    // The frames of the windows that are yet to be hidden, from the window server: one request instead of one per window
+    let rects = windowServerRects(windows.compactMap { _, window in
+        window.isHiddenInCorner || window.macApp.hasPendingFrameChange(window.windowId)
+            ? nil
+            : window.macApp.nativeWindowId(of: window.windowId)
+    })
+    for (workspace, window) in windows {
+        let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
+        let prefetchedRect = window.macApp.nativeWindowId(of: window.windowId).flatMap { rects[$0] }
+        try await window.hideInCorner(corner, prefetchedRect: prefetchedRect)
     }
 }
 

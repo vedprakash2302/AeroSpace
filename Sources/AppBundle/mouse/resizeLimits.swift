@@ -177,6 +177,7 @@ func startResizeLimitTap() {
         CFRunLoopRun()
     }
     thread.name = "AeroSpace resize limits"
+    thread.qualityOfService = .userInteractive
     thread.start()
 }
 

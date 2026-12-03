@@ -141,12 +141,20 @@ final class MacWindow: Window {
     }
 
     // todo it's part of the window layout and should be moved to layoutRecursive.swift
+    /// `prefetchedRect`: the window's frame from the window server, asked for along with the frames of other windows
     @MainActor
-    func hideInCorner(_ corner: OptimalHideCorner) async throws {
+    func hideInCorner(_ corner: OptimalHideCorner, prefetchedRect: Rect? = nil) async throws {
         guard let nodeMonitorInfo else { return }
+        var knownRect: Rect? = nil
         // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
         if !isHiddenInCorner {
-            guard let windowRect = try await getQuickRect(.cancellable) else { return }
+            let rect: Rect? = if let prefetchedRect, !macApp.hasPendingFrameChange(windowId) {
+                prefetchedRect
+            } else {
+                try await getQuickRect(.cancellable)
+            }
+            guard let windowRect = rect else { return }
+            knownRect = windowRect
             // Check for isHiddenInCorner for the second time because of the suspension point above
             if !isHiddenInCorner {
                 let topLeftCorner = windowRect.topLeftCorner
@@ -162,7 +170,8 @@ final class MacWindow: Window {
         let p: Point
         switch corner {
             case .bottomLeftCorner:
-                guard let s = try await getQuickRect(.cancellable)?.size else { fallthrough }
+                let size: CGSize? = if let knownRect { knownRect.size } else { try await getQuickRect(.cancellable)?.size }
+                guard let s = size else { fallthrough }
                 // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
                 // todo this ad hoc won't be necessary once I implement optimization suggested by Zalim
                 let onePixelOffset = macApp.appId == .zoom ? .zero : Point(x: 1, y: -1)
@@ -176,12 +185,15 @@ final class MacWindow: Window {
         setAxFrame(p, nil)
     }
 
+    /// Returns the frame that a floating window gets, if it's known. The layout doesn't need to ask the app for it then
     @MainActor
-    func unhideFromCorner() {
-        guard let prevUnhiddenProportionalPositionInsideWorkspaceRect else { return }
-        guard let nodeWorkspace else { return } // hiding only makes sense for workspace windows
-        guard let parent else { return }
+    @discardableResult
+    func unhideFromCorner() -> Rect? {
+        guard let prevUnhiddenProportionalPositionInsideWorkspaceRect else { return nil }
+        guard let nodeWorkspace else { return nil } // hiding only makes sense for workspace windows
+        guard let parent else { return nil }
 
+        var floatingRect: Rect? = nil
         switch getChildParentRelation(child: self, parent: parent) {
             // Just a small optimization to avoid unnecessary AX calls for non floating windows
             // Tiling windows should be unhidden with layoutRecursive anyway
@@ -197,11 +209,16 @@ final class MacWindow: Window {
                 newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
 
                 setAxFrame(Point(x: newX, y: newY), nil)
+                if let lastFloatingSize {
+                    floatingRect = Rect(topLeftX: newX, topLeftY: newY, width: lastFloatingSize.width, height: lastFloatingSize.height)
+                    lastObservedFloatingRect = floatingRect
+                }
             case .macosNativeFullscreenWindow, .macosNativeHiddenAppWindow, .macosNativeMinimizedWindow,
                  .macosPopupWindow, .tiling, .rootTilingContainer, .shimContainerRelation: break
         }
 
         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
+        return floatingRect
     }
 
     override var isHiddenInCorner: Bool {

@@ -1,0 +1,152 @@
+@testable import AppBundle
+import AppKit
+import Common
+import Testing
+
+@MainActor
+@Suite(.serializedGlobally)
+struct RefreshTest {
+    init() { setUpWorkspacesForTests() }
+
+    @Test func mergeOptimisticPreLayout() {
+        assertEquals(OptimisticPreLayout.no.merged(withNewer: .no), .no)
+        assertEquals(OptimisticPreLayout.no.merged(withNewer: .yes), .yes)
+        assertEquals(OptimisticPreLayout.no.merged(withNewer: .ifFocusedWorkspaceHasWindowOf(1)), .ifFocusedWorkspaceHasWindowOf(1))
+        // A refresh that doesn't ask for a pre-layout doesn't take it from the other
+        assertEquals(OptimisticPreLayout.yes.merged(withNewer: .no), .yes)
+        assertEquals(OptimisticPreLayout.ifFocusedWorkspaceHasWindowOf(1).merged(withNewer: .no), .ifFocusedWorkspaceHasWindowOf(1))
+        // The app activated last counts
+        assertEquals(
+            OptimisticPreLayout.ifFocusedWorkspaceHasWindowOf(1).merged(withNewer: .ifFocusedWorkspaceHasWindowOf(2)),
+            .ifFocusedWorkspaceHasWindowOf(2),
+        )
+        assertEquals(OptimisticPreLayout.ifFocusedWorkspaceHasWindowOf(1).merged(withNewer: .yes), .yes)
+        assertEquals(OptimisticPreLayout.yes.merged(withNewer: .ifFocusedWorkspaceHasWindowOf(2)), .yes)
+    }
+
+    @Test func heavyRefreshStartsRightAwayWithoutLightSessions() {
+        var gate = HeavyRefreshGate()
+        assertEquals(describe(gate.schedule(refresh(.hotkeyBinding, .yes))), "hotkeyBinding yes")
+        assertEquals(describe(gate.schedule(refresh(.ax("AXMoved"), .no))), "ax(AXMoved) no")
+    }
+
+    @Test func heavyRefreshWaitsForTheLightSession() {
+        var gate = HeavyRefreshGate()
+        gate.lightSessionStarted()
+        assertNil(gate.schedule(refresh(.globalObserver("activated"), .ifFocusedWorkspaceHasWindowOf(1))))
+        assertNil(gate.schedule(refresh(.ax("AXMoved"), .no)))
+        // One refresh for all of them, with the pre-layout that the activation asked for
+        assertEquals(describe(gate.lightSessionEnded(trailingRefresh: .hotkeyBinding)), "hotkeyBinding ifFocusedWorkspaceHasWindowOf(1)")
+        // Nothing is left over
+        assertEquals(describe(gate.schedule(refresh(.ax("AXMoved"), .no))), "ax(AXMoved) no")
+    }
+
+    @Test func newerActivationCounts() {
+        var gate = HeavyRefreshGate()
+        gate.lightSessionStarted()
+        assertNil(gate.schedule(refresh(.globalObserver("activated"), .ifFocusedWorkspaceHasWindowOf(1))))
+        assertNil(gate.schedule(refresh(.globalObserver("activated"), .ifFocusedWorkspaceHasWindowOf(2))))
+        assertEquals(describe(gate.lightSessionEnded(trailingRefresh: .hotkeyBinding)), "hotkeyBinding ifFocusedWorkspaceHasWindowOf(2)")
+    }
+
+    @Test func deferredRefreshRunsWithoutTrailingRefresh() {
+        // E.g. focus follows the mouse, a window is dragged, or the session was cancelled
+        var gate = HeavyRefreshGate()
+        gate.lightSessionStarted()
+        assertNil(gate.schedule(refresh(.resetManipulatedWithMouse, .yes)))
+        assertNil(gate.schedule(refresh(.ax("AXMoved"), .no)))
+        assertEquals(describe(gate.lightSessionEnded(trailingRefresh: nil)), "ax(AXMoved) yes")
+        assertNil(gate.lightSessionEnded(trailingRefresh: nil))
+    }
+
+    @Test func nothingToRunAfterTheLightSession() {
+        var gate = HeavyRefreshGate()
+        gate.lightSessionStarted()
+        assertNil(gate.lightSessionEnded(trailingRefresh: nil))
+    }
+
+    @Test func overlappingLightSessions() {
+        var gate = HeavyRefreshGate()
+        gate.lightSessionStarted()
+        gate.lightSessionStarted()
+        assertNil(gate.schedule(refresh(.globalObserver("activated"), .ifFocusedWorkspaceHasWindowOf(1))))
+        // The other session is still running
+        assertNil(gate.lightSessionEnded(trailingRefresh: .hotkeyBinding))
+        assertEquals(describe(gate.lightSessionEnded(trailingRefresh: nil)), "hotkeyBinding ifFocusedWorkspaceHasWindowOf(1)")
+    }
+
+    @Test func nativeFocusOnceTheFocusChanged() {
+        let workspace = Workspace.get(byName: name)
+        let window1 = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        let window2 = TestWindow.new(id: 2, parent: workspace.rootTilingContainer)
+
+        let focus = PendingNativeFocus(focusBefore: window1, focusAfter: window2)
+        focus.focusIfPending()
+        assertEquals(TestApp.shared.focusedWindow, window2)
+        TestApp.shared.focusedWindow = nil
+        focus.focusIfPending()
+        assertNil(TestApp.shared.focusedWindow)
+    }
+
+    @Test func noNativeFocusIfTheFocusDidNotChange() {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        PendingNativeFocus(focusBefore: window, focusAfter: window).focusIfPending()
+        PendingNativeFocus(focusBefore: window, focusAfter: nil).focusIfPending()
+        assertNil(TestApp.shared.focusedWindow)
+    }
+
+    @Test func hideTheOldWorkspaceBeforeTheFocusMoves() {
+        // The focused window is one of the shown windows
+        assertEquals(
+            layoutStepsAfterShowingWindows(isFocusing: true, isHidingWindows: true),
+            [.waitForShownWindows, .hideWindows, .nativeFocus],
+        )
+        // Nothing to hide: only the focused window is waited for
+        assertEquals(
+            layoutStepsAfterShowingWindows(isFocusing: true, isHidingWindows: false),
+            [.waitForFocusedWindow, .hideWindows, .nativeFocus],
+        )
+        assertEquals(layoutStepsAfterShowingWindows(isFocusing: false, isHidingWindows: true), [.waitForShownWindows, .hideWindows])
+        assertEquals(layoutStepsAfterShowingWindows(isFocusing: false, isHidingWindows: false), [.hideWindows])
+    }
+
+    @Test func hidesAreQueuedBeforeTheNativeFocus() {
+        for isFocusing in [true, false] {
+            for isHidingWindows in [true, false] {
+                let steps = layoutStepsAfterShowingWindows(isFocusing: isFocusing, isHidingWindows: isHidingWindows)
+                assertEquals(steps.count(where: { $0 == .hideWindows }), 1)
+                assertEquals(steps.contains(.nativeFocus), isFocusing)
+                if let focus = steps.firstIndex(of: .nativeFocus) {
+                    assertTrue(steps.firstIndex(of: .hideWindows)! < focus)
+                    assertEquals(steps.last, .nativeFocus)
+                }
+                // The windows are waited for before the old ones hide, and thus before the focus moves
+                let wait = steps.firstIndex { $0 == .waitForShownWindows || $0 == .waitForFocusedWindow }
+                if let wait { assertTrue(wait < steps.firstIndex(of: .hideWindows)!) }
+            }
+        }
+    }
+
+    @Test func knownFloatingRectsAreNotAskedFor() async throws {
+        let workspace = Workspace.get(byName: name)
+        let rect = Rect(topLeftX: 100, topLeftY: 100, width: 400, height: 300)
+        let known = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: rect)
+        let other = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, rect: rect)
+
+        let shownFromCorner = Rect(topLeftX: 200, topLeftY: 150, width: 400, height: 300)
+        try await workspace.layoutWorkspace(knownFloatingRects: [known.windowId: shownFromCorner])
+        assertEquals(known.lastObservedFloatingRect?.topLeftX, 200)
+        assertEquals(known.lastObservedFloatingRect?.topLeftY, 150)
+        assertEquals(other.lastObservedFloatingRect?.topLeftX, 100)
+        assertEquals(other.lastObservedFloatingRect?.topLeftY, 100)
+    }
+}
+
+private func refresh(_ event: RefreshSessionEvent, _ optimisticPreLayout: OptimisticPreLayout) -> HeavyRefresh {
+    HeavyRefresh(event: event, optimisticPreLayout: optimisticPreLayout)
+}
+
+private func describe(_ refresh: HeavyRefresh?) -> String? {
+    refresh.map { "\($0.event) \($0.optimisticPreLayout)" }
+}

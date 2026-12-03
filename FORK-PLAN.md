@@ -224,6 +224,40 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
       AX read was now `AXEnhancedUserInterface` and still took **144–156 ms**. Moving the focus read later shifted the wait.
     - Intermediate on-screen window positions occurred in **1 / 5 / 0** of the 48 trials in the three blocks. These were
       bounds samples, not content-paint timings; they don't identify who enabled an animation. No focus-path change kept.
+  - **Done, measured live (2026-12-03): generic switching & AX pipeline optimizations.** Eliminated four generic
+    hot-path bottlenecks without any app-specific logic:
+    - Self-move refresh suppression & refresh serialization (`FrameState.checked(windowServerRect:)`, `movedObs` /
+      `resizedObs`, `HeavyRefreshGate`, batched `windowServerRects`): stops AeroSpace's own moves from triggering
+      redundant heavy refreshes, and serializes heavy refreshes while `runLightSession` is running.
+    - Floating-window fast path & event-driven waits (`unhideFromCorner()` returning known rects to
+      `layoutWorkspace(knownFloatingRects:)`, batched `hideInCorner` rect prefetch, `AwaitableSignal` replacing 2 ms
+      polling in `waitForFrames`, `getQuickRect` in `FocusedWindowBorder`, deferred tray/secure-input refresh,
+      `.userInteractive` AX thread QoS, and App Nap activity token).
+    - Debounced `AXEnhancedUserInterface` restore (`EnhancedUiAnimations.swift`): keeps `AXEnhancedUserInterface` off
+      across rapid switches and restores it once after 350 ms idle (flushed on termination with a 200 ms cap).
+    - Ordering fix caught by the first live A/B/A run: calling `nativeFocus()` before queueing outgoing corner hides
+      improved `alt 3→1` `key_to_target` (37–40 → 22 ms) but regressed `alt 3→1` `key_to_all` (53–58 → 112 ms) when
+      Outlook was frontmost because macOS deactivated Outlook before its hide was queued. Queueing `.hideWindows`
+      before `.nativeFocus` (keeping `.waitForFocusedWindow` when nothing is hiding) resolved the regression.
+    - Verified in a matched 144-trial laptop A1/B/A2 run (`20261203-111819-abab`, baseline `C7712621` vs candidate
+      `74776731`, 48 trials/block, 144/144 ended on intended app/window/workspace, 0/48 intermediate slide rects in B vs
+      0/48 in A1 and 2/48 in A2):
+      - Workspace hotkeys `key_to_target` (A1 / B / A2 medians, ms): `alt 2→1` **32.9 / 16.3 / 33.9** (−17.9 ms, 95% CI
+        [−21.8, −14.1]); `alt 3→1` **42.1 / 20.0 / 36.5** (−19.3 ms, CI [−24.5, −14.8]); `alt 3→1 after rapid`
+        **32.4 / 14.9 / 26.0** (−13.8 ms, CI [−19.6, −9.2]).
+      - Workspace hotkeys `key_to_all`: `alt 2→1` **55.1 / 35.2 / 52.8** (−20.4 ms, CI [−30.8, −8.5]); `alt 3→1`
+        **52.0 / 36.4 / 59.2** (−18.2 ms); `alt 3→1 after rapid` **42.2 / 28.8 / 42.6** (−13.4 ms, CI [−23.4, −3.8]).
+      - External Tinycast app switches `key_to_all` (clearing outgoing windows): `S show` (both) **134.3 / 92.0 / 134.7**
+        (−43.5 ms, CI [−57.9, −30.2]); `A show, ws3 last focused Teams` **293.6 / 226.4 / 272.9** (−50.9 ms, CI [−88.3,
+        −33.0]); `A show, ws3 last focused Outlook` **143.7 / 110.0 / 137.1** (−33.1 ms, CI [−41.8, −25.9]); `F show`
+        **120.7 / 84.9 / 232.0** (−41.6 ms, CI [−251.6, −33.5]); `rapid A→S 40ms` **382.6 / 112.0 / 368.5** (n=1/block).
+        External app-switch `key_to_target` was unchanged within noise (still gated by Tinycast activating the app
+        before AeroSpace is notified).
+      - Signpost internals across the three blocks (A1 / B / A2): heavy refreshes/switch **3.82 / 1.73 / 4.36**,
+        overlapping heavy refreshes during `runLightSession` **7/18 / 0/18 / 12/18**, median `runLightSession`
+        **35.8 / 18.4 / 34.2 ms**, total `AXEnhancedUserInterface` write time **1,322 / 196 / 1,865 ms** (stalls ≥ 10 ms:
+        **37 / 1 / 37**). Limits: single laptop display, WindowServer bounds sampling (~4.2 ms interval, not content
+        paint), small n per sub-condition.
 - **Done: windows swapping sides.**
   - Dragging a tile's left or top edge moves the window too. AeroSpace took that as dragging the window onto the tile under
     the cursor and swapped them. Now a drag that started on an edge (the resize-limits event tap knows) is only a resize.

@@ -2,14 +2,16 @@ import AppKit
 import Common
 
 extension Workspace {
+    /// `knownFloatingRects`: the frames of floating windows that are known without asking their apps, e.g. of the ones that
+    /// are shown from the corner
     @MainActor
-    func layoutWorkspace() async throws { // todo revisit API
+    func layoutWorkspace(knownFloatingRects: [OpaqueWindowId: Rect] = [:]) async throws { // todo revisit API
         if isEffectivelyEmpty { return }
         let rect = workspaceMonitorInfo.visibleRectPaddedByOuterGaps
         // If monitors are aligned vertically and the monitor below has smaller width, then macOS may not allow the
         // window on the upper monitor to take full width. rect.height - 1 resolves this problem
         // But I also faced this problem in monitors horizontal configuration. ¯\_(ツ)_/¯
-        try await layoutRecursive(rect.topLeftCorner, width: rect.width, height: rect.height - 1, virtual: rect, LayoutContext(self))
+        try await layoutRecursive(rect.topLeftCorner, width: rect.width, height: rect.height - 1, virtual: rect, LayoutContext(self, knownFloatingRects: knownFloatingRects))
     }
 }
 
@@ -31,7 +33,12 @@ extension TreeNode {
                 let windows = container.children.filterIsInstance(of: Window.self)
                 // todo make it parallel among different workspaces. Get rid of 'try await'
                 let cm = CancellationMode.cancellable
-                let rects = try await windows.mapConcurrentlyOnMain(cm) { try await $0.getQuickRect(cm) } // Probably not idempotent
+                let knownRects = context.knownFloatingRects
+                let rects = try await windows.mapConcurrentlyOnMain(cm) { window -> Rect? in
+                    // A window that was just asked to move would make getQuickRect wait for its app
+                    if let rect = knownRects[window.windowId] { return rect }
+                    return try await window.getQuickRect(cm) // Probably not idempotent
+                }
                 for (window, windowRect) in zip(windows, rects) {
                     window.lastAppliedLayoutPhysicalRect = nil
                     window.lastAppliedLayoutVirtualRect = nil
@@ -68,11 +75,13 @@ extension TreeNode {
 private struct LayoutContext {
     let workspace: Workspace
     let resolvedGaps: ResolvedGaps
+    let knownFloatingRects: [OpaqueWindowId: Rect]
 
     @MainActor
-    init(_ workspace: Workspace) {
+    init(_ workspace: Workspace, knownFloatingRects: [OpaqueWindowId: Rect]) {
         self.workspace = workspace
         self.resolvedGaps = ResolvedGaps(gaps: config.gaps, monitor: workspace.workspaceMonitorInfo)
+        self.knownFloatingRects = knownFloatingRects
     }
 }
 

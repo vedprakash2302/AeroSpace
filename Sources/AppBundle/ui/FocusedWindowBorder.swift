@@ -96,12 +96,17 @@ private final class BorderView: NSView {
             switch window.lastAppliedLayoutPhysicalRect {
                 // Too big for its slot, even with its minimum size. The border goes around the window
                 case let slot? where window.learnedMinimumSize.width > slot.width + 2 || window.learnedMinimumSize.height > slot.height + 2:
-                    try await window.getAxRect(.cancellable) ?? slot
+                    try await window.getQuickRect(.cancellable) ?? slot
                 case let slot?: slot
-                case nil: try await window.getAxRect(.cancellable)
+                case nil: try await window.getQuickRect(.cancellable)
             }
         case .floatingWindowsContainer:
-            try await window.getAxRect(.cancellable)
+            // Where the layout put it. The app would answer only once it's done moving the window, e.g. from the corner
+            if window.macApp.hasPendingFrameChange(window.windowId), let rect = window.lastObservedFloatingRect {
+                rect
+            } else {
+                try await window.getQuickRect(.cancellable)
+            }
         case .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer, .macosMinimizedWindowsContainer,
              .macosPopupWindowsContainer, nil:
             nil
