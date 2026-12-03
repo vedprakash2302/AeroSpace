@@ -83,7 +83,9 @@ enum GlobalObserver {
     }
 
     private static func onSessionDidBecomeActive(_: Notification) {
-        // Delivered on the main queue. Apps could be activated or hidden while the user was switched out
+        // Delivered on the main queue. Apps could be activated or hidden while the user was switched out, and the displays
+        // could change
+        invalidateMonitorInfosCache()
         MainActor.assumeIsolated { seedFocusedBorderAppState() }
     }
 

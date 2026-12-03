@@ -34,9 +34,15 @@ struct HeavyRefresh {
 struct HeavyRefreshGate {
     private var activeLightSessionCount = 0
     private var deferred: HeavyRefresh? = nil
+    /// The heavy refresh that started last, until it gets past its pre-layout. A refresh or a light session that cancels
+    /// it before then takes the pre-layout over. Otherwise, e.g. a window that was dragged would snap into place only
+    /// once the whole refresh is done
+    private var unfulfilled: (id: Int, refresh: HeavyRefresh)? = nil
+    private var lastStartedId = 0
 
     /// Returns the refresh to start now. Nil if it waits for the light sessions
     mutating func schedule(_ refresh: HeavyRefresh) -> HeavyRefresh? {
+        takeOverUnfulfilledPreLayout()
         let merged = deferred.map {
             HeavyRefresh(event: refresh.event, optimisticPreLayout: $0.optimisticPreLayout.merged(withNewer: refresh.optimisticPreLayout))
         } ?? refresh
@@ -45,6 +51,7 @@ struct HeavyRefreshGate {
     }
 
     mutating func lightSessionStarted() {
+        takeOverUnfulfilledPreLayout()
         activeLightSessionCount += 1
     }
 
@@ -56,6 +63,27 @@ struct HeavyRefreshGate {
         if activeLightSessionCount > 0 { return nil }
         defer { deferred = nil }
         return deferred
+    }
+
+    /// The refresh that the gate returned starts. Returns its id. See: preLayoutDone
+    mutating func started(_ refresh: HeavyRefresh) -> Int {
+        lastStartedId += 1
+        unfulfilled = refresh.optimisticPreLayout == .no ? nil : (lastStartedId, refresh)
+        return lastStartedId
+    }
+
+    /// The refresh did its pre-layout, or got past it, or ended. It's no longer handed over to the next one
+    mutating func preLayoutDone(_ id: Int) {
+        if unfulfilled?.id == id { unfulfilled = nil }
+    }
+
+    /// The refresh that runs is cancelled, as the newer one replaces it. The one that runs next does its pre-layout
+    private mutating func takeOverUnfulfilledPreLayout() {
+        guard let unfulfilled else { return }
+        self.unfulfilled = nil
+        deferred = deferred.map {
+            HeavyRefresh(event: $0.event, optimisticPreLayout: unfulfilled.refresh.optimisticPreLayout.merged(withNewer: $0.optimisticPreLayout))
+        } ?? unfulfilled.refresh
     }
 }
 
@@ -74,8 +102,10 @@ func scheduleCancellableCompleteRefreshSession(
 private func startHeavyRefresh(_ refresh: HeavyRefresh) {
     activeRefreshTask?.cancel()
     let prev = activeRefreshTask
+    let id = heavyRefreshGate.started(refresh)
     let waitState = signposter.beginInterval("heavyRefreshWait")
     activeRefreshTask = Task.startUnstructured { @MainActor in
+        defer { heavyRefreshGate.preLayoutDone(id) }
         _ = await prev?.result
         signposter.endInterval("heavyRefreshWait", waitState)
         try checkCancellation(.cancellable)
@@ -83,32 +113,42 @@ private func startHeavyRefresh(_ refresh: HeavyRefresh) {
             refresh.event,
             assumeCancellable: true,
             optimisticallyPreLayoutWorkspaces: refresh.optimisticPreLayout,
+            onPreLayoutDone: { heavyRefreshGate.preLayoutDone(id) },
         )
     }
 }
 
+/// `onPreLayoutDone`: the pre-layout ran, or isn't needed. Not called if the session is cancelled before
 @MainActor
 func runHeavyCompleteRefreshSession(
     _ event: RefreshSessionEvent,
     assumeCancellable: Bool,
     layoutWorkspaces shouldLayoutWorkspaces: Bool = true,
     optimisticallyPreLayoutWorkspaces: OptimisticPreLayout = .no,
+    onPreLayoutDone: @MainActor () -> () = {},
 ) async {
     let state = signposter.beginInterval(#function, "event: \(event) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
     defer { signposter.endInterval(#function, state) }
     if !TrayMenuModel.shared.isEnabled { return }
     let res = await Result {
         try await $refreshSessionEvent.withValue(event) {
+            // Doesn't wait for the focus: the app can take a while to tell it, e.g. while it's still busy after a drag
+            if optimisticallyPreLayoutWorkspaces == .yes {
+                if shouldLayoutWorkspaces { try await layoutWorkspaces() }
+                onPreLayoutDone()
+            }
+
             let nativeFocused = try await getNativeFocusedWindow(.cancellable)
             if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
             updateFocusCache(nativeFocused)
 
-            let shouldPreLayout = switch optimisticallyPreLayoutWorkspaces {
-                case .no: false
-                case .yes: true
-                case .ifFocusedWorkspaceHasWindowOf(let pid): globalFocus.workspace.allLeafWindowsRecursive.contains { $0.app.pid == pid }
+            // Depends on the focus
+            if case .ifFocusedWorkspaceHasWindowOf(let pid) = optimisticallyPreLayoutWorkspaces {
+                if shouldLayoutWorkspaces && globalFocus.workspace.allLeafWindowsRecursive.contains(where: { $0.app.pid == pid }) {
+                    try await layoutWorkspaces()
+                }
+                onPreLayoutDone()
             }
-            if shouldLayoutWorkspaces && shouldPreLayout { try await layoutWorkspaces() }
 
             await refreshModel_nonCancellable()
             try await refresh()
@@ -119,9 +159,11 @@ func runHeavyCompleteRefreshSession(
             try await normalizeLayoutReason()
             try await restoreDeskIfDisplaysChanged()
             if shouldLayoutWorkspaces {
-                let checkState = signposter.beginInterval("checkFramesOfAllWindows")
-                MacApp.checkFramesOfAllWindows()
-                signposter.endInterval("checkFramesOfAllWindows", checkState)
+                do {
+                    let checkState = signposter.beginInterval("checkFramesOfAllWindows")
+                    defer { signposter.endInterval("checkFramesOfAllWindows", checkState) }
+                    try await MacApp.checkFramesOfAllWindows()
+                }
                 try await layoutWorkspaces()
                 recordDeskState()
                 checkMinimumSizesAfterLayout()
@@ -150,13 +192,14 @@ func runLightSession<T>(
     defer {
         if let refresh = heavyRefreshGate.lightSessionEnded(trailingRefresh: trailingRefresh) { startHeavyRefresh(refresh) }
     }
-    // The focus can't change while a window is dragged. Asking the app would wait for it, and it's slow to answer then
-    let isDragging = isDraggingWindowWithMouse
+    // The focus can't change while a window is dragged. Asking the app would wait for it, and it's slow to answer then.
+    // The first tick of a drag by the edge of a tile comes before the window is known to be dragged
+    let isDragging = isDraggingWindowWithMouse || (isLeftMouseButtonDown && windowGrabbedByEdge() != nil)
     return try await $refreshSessionEvent.withValue(event) {
-        if !isDragging {
-            let nativeFocused = try await getNativeFocusedWindow(.cancellable)
-            if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
-            updateFocusCache(nativeFocused)
+        // The outgoing app can be busy for a while. The focus that is known counts then, rather than hold the session up
+        if !isDragging, let nativeFocused = try await getNativeFocusedWindow(timeout: isUnitTest ? nil : .milliseconds(25)) {
+            if let window = nativeFocused.value { try await debugWindowsIfRecording(window, .cancellable) }
+            updateFocusCache(nativeFocused.value)
         }
         let focusBefore = globalFocus.windowOrNil
 
@@ -387,17 +430,21 @@ private func hideWindowsOfInvisibleWorkspaces(_ monitorToOptimalHideCorner: [Poi
     // whose frames aren't known are asked for, all in one request
     var knownRects: [OpaqueWindowId: Rect] = [:]
     var nativeWindowIdsToAskFor: [UInt32] = []
-    for (window, corner) in toHide where !window.isHiddenInCorner && !window.macApp.hasPendingFrameChange(window.windowId) {
-        let known = knownRectBeforeHide(
+    for (window, corner) in toHide where !window.macApp.hasPendingFrameChange(window.windowId) {
+        if window.isHiddenInCorner {
+            // Only the bottom left corner depends on the window's size. See: MacWindow.hideInCorner
+            guard corner == .bottomLeftCorner, window.macApp.settledRect(window.windowId) == nil else { continue }
+        } else if let known = knownRectBeforeHide(
             isFloating: window.isFloating,
             settled: window.macApp.settledRect(window.windowId),
             slot: window.lastAppliedLayoutPhysicalRect,
             minimumWidth: window.learnedMinimumSize.width,
             corner: corner,
-        )
-        if let known {
+        ) {
             knownRects[window.windowId] = known
-        } else if let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId) {
+            continue
+        }
+        if let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId) {
             nativeWindowIdsToAskFor.append(nativeWindowId)
         }
     }

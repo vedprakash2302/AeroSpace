@@ -405,6 +405,69 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
           `(12, 39)`, `#3AEAA0B3` alpha `0.702` rendered on Retina `3408×2130`, transparent center).
       - Limits: single laptop display, ~4.2 ms bounds sampling, small n per external-app condition; live tile-edge drag
         drop-to-snap, Ghostty, and external 4K display remain to be measured when available.
+  - **Phase 5 (tile-edge drag overhaul, off-`@MainActor` cancellable WindowServer queries, refresh-gate & fast paths):**
+    - Offloaded `windowServerRects` IPC off `@MainActor` onto a dedicated `.userInitiated` serial queue
+      (`windowServerRect.swift`: `fetchWindowServerRectsAsync`, plus a cancellable variant reusing `JobContinuation` so
+      cancelled refreshes exit immediately and skip queued WindowServer fetches). Wired through `WindowFrameChangeChecks`
+      (async serial flush loop), `MacApp.windowFramesChangedAsync`, `MacApp.checkFramesOfAllWindows`, and
+      `prefetchFloatingRects`.
+    - Added conservative O(1) `FrameEnvelope`, `SizeMatchStatus`, and `FrameSetOrder` (`.sizeThenPosition` /
+      `.positionThenSize` 2-set same-monitor ordering, falling back to 3-set `.sizePositionSize` across monitors or when
+      clamping could occur) in `MacApp.swift` so continuous drags and resizes skip redundant `get(AXSize)` and third
+      `set(AXSize)` calls without risking minimum-size/cell-grid mis-sizing.
+    - Fixed 3 trace-proven drag/refresh bugs:
+      1. `dropFrameChangedBySomethingElse` (`MacApp.swift`): when an external move/resize (e.g. edge drag) drops
+         `frames[windowId]`, also clear `setFrameJobs[windowId]` when it matches that frame's job (preserving native
+         fullscreen/minimize jobs). Eliminates false `hasPendingFrameChange == true` on every drag tick that previously
+         forced slow `getAxRect` AX IPC instead of 0.1 ms `windowServerRect`.
+      2. Intermediate 2-step commit tolerance in `FrameState.checked` (`MacApp.swift`, `earlierRequestedRects` capped
+         at 2): within the 100 ms WindowServer commit window for non-corner-hide moves/resizes, keep state across
+         half-committed `(prevTopLeft, newSize)` / `(newTopLeft, prevSize)` frames so `FrameEnvelope` stays intact for
+         2-set `S+S` drags and spurious mid-drag heavy refreshes stop firing.
+      3. Preserved unfulfilled `.yes` drag-end pre-layout in `HeavyRefreshGate` (`refresh.swift`) across cancelling
+         refreshes and light sessions, and executed `.yes` pre-layout before `getNativeFocusedWindow`.
+    - Added fast paths: drag tick #1 `windowGrabbedByEdge()` skip for `getNativeFocusedWindow` (`refresh.swift`), 25 ms
+      `getNativeFocusedWindow(timeout:)` guard on light sessions (`getNativeFocusedWindow.swift`), zero-suspension
+      `floatingWindowsContainer.layoutRecursive` when all floating rects are known (`layoutRecursive.swift`), empty
+      fast-path in `mapConcurrentlyOnMain` (`CollectionEx.swift`), zero-subscriber fast-path in `@MainActor
+      broadcastEvent` (`subscriptions.swift`), `.bottomLeftCorner` `settledRect`/`prefetchedRect` reuse
+      (`MacWindow.swift`, `refresh.swift`), `MonitorInfo` 5.0 s TTL invalidated on wake/display changes
+      (`MonitorInfo.swift`, `GlobalObserver.swift`), and `matchesFocusAppQuery` pre-filter (`FocusAppCommand.swift`).
+    - **Rejected sub-changes (`EnhancedUiAnimations.swift` timing bumps):**
+      - Raising `recentDisableWindow` from `100 ms → 500 ms` (tested in Phase 5b `88F017C9`) let Outlook self-re-enable
+        `AXEnhancedUserInterface` between switches (~337 ms later), triggering 6 full 350–500 ms slide animations and
+        +140 spurious heavy refreshes.
+      - Raising `restoreDelay` from `0.35 s → 1.5 s` (tested in Phase 5b `88F017C9` and Phase 5c `91051356` with
+        `recentDisableWindow = 15 ms`) left `AXEnhancedUserInterface = false` ~1.1 s after hiding Outlook/Teams,
+        regressing warm `A show, ws3 last focused Teams` by **+49 ms HL** (95% CI `+42.6..+65.9`, Outlook activation
+        stall `122–160 → 206–212 ms`) and triggering an 18-frame Teams slide animation (`305.8 ms`) in `F show after
+        rapid`.
+      - Reverted `EnhancedUiAnimations.swift` cleanly back to Phase 4 (`restoreDelay = 0.35 s`, `recentDisableWindow =
+        100 ms`) before adopting Phase 5d (`0D10B72B`).
+    - **Measured live vs adopted Phase 4 (`79322E95`):**
+      - **Live tile-edge drag A1/B/A2** (`Aside | Edge`, 18 drags, `20261203-164412-drag-abab` on Phase 5c `91051356`,
+        identical drag path; reproduced prior Phase 5b `20261203-163211-drag-abab` win; zero frame diffs on restore):
+        - Exact 1:1 width tracking: **6/6 drags exact (`dW == -nW`)** vs 2/6 corrupted/overshot drags in A2 (and 5/12
+          in the prior Phase 5b run).
+        - `runLightSession` per drag tick: **6.52 / 9.77 → 4.18 ms** median (**−49%**), p90 **12.55 / 17.89 → 8.49 ms**
+          (**−44%**), total **461.9 / 715.6 → 424.5 ms** (**−28%**).
+        - `get_frame` (`getIndividual` + `getMultiple`): **260 / 209 → 77 calls** (**−67%**), total **1,200.8 / 1,038.2
+          → 261.4 ms** (**−77%**).
+        - `set_frame`: **219 / 232 → 193 calls** (**−14%**), total **1,078.0 / 1,303.0 → 945.6 ms** (**−21%**; 2-set
+          `S+S` burst pattern fired across continuous drag ticks vs 0 in A1/A2; spurious mid-drag heavy refreshes
+          dropped **−76%**, `61/64 → 15` in the prior run).
+      - **114-trial workspace & app-switch A1/B/A2** (`20261203-165955-abab`, Phase 5d `0D10B72B` vs Phase 4 `79322E95`,
+        restoration `ALL OK`, 0 animations in B vs 2 Outlook animations in A2, 0 HR bursts in B vs 2 in A2):
+        - `heavyRefreshWait`: p90 **3.69 / 1.06 → 0.29 ms**, total **179.0 / 205.6 → 49.4 ms** (**−74%**).
+        - `runHeavyCompleteRefreshSession`: **196 / 280 → 194 sessions** (lowest of all 3 blocks), median **9.64 / 9.10
+          → 9.03 ms**.
+        - Wall-clock `key_to_target` (zero regressions; `+49 ms` `A show` regression completely gone): `A show, ws3 last
+          focused Teams` **182.8 / 179.7 → 148.6 ms** (`−11.4 ms` HL; 1 trial `B #20` hit an external 615.8 ms Outlook
+          main-thread AX freeze during Tinycast activation), `alt 3→1` **12.7 / 12.7 → 12.5 ms** (`front_to_target 0 ms`),
+          `alt 2→1` **19.7 / 12.7 → 15.0 ms** (`key_to_all −4.8 ms` HL), `D show` **60.3 / 54.9 → 57.7 ms** (`−0.5 ms`
+          HL), `rapid A→S 40ms` and `rapid A→D 40ms` both `ok=True`.
+      - Limits: single laptop display, ~4.2–4.5 ms bounds sampling, small n per external-app condition; external 4K
+        display and Ghostty remain pending when attached/running.
 - **Done: windows swapping sides.**
   - Dragging a tile's left or top edge moves the window too. AeroSpace took that as dragging the window onto the tile under
     the cursor and swapped them. Now a drag that started on an edge (the resize-limits event tap knows) is only a resize.

@@ -128,14 +128,23 @@ func appBundleMatchesFocusAppQuery(
     [basename, bundleId, displayName, bundleName].contains { $0?.caseInsensitiveCompare(query) == .orderedSame }
 }
 
+/// Whether a running app is the one asked for. See: selectRunningAppForFocusApp
+func matchesFocusAppQuery(_ query: String, bundleId: String?, name: String?) -> Bool {
+    [bundleId, name].contains { $0?.caseInsensitiveCompare(query) == .orderedSame }
+}
+
 @MainActor
 private func findRunningAppForFocusApp(_ query: String) -> NSRunningApplication? {
     let pidsWithWindows = MacWindow.allWindows
         .filter { $0.lifeStatus == .alive && !($0.parent is MacosPopupWindowsContainer) }
         .map(\.app.pid)
         .toSet()
-    // Fast path: check already-registered apps in memory first so hotkeys don't scan all running macOS processes
-    let knownApps = MacApp.allAppsMap.values.filter { !$0.nsApp.isTerminated && $0.pid != myPid }
+    // Fast path: check already-registered apps in memory first so hotkeys don't scan all running macOS processes. Only
+    // the apps that match are asked whether they are still running and for their activation policy: every question is a
+    // call to another process
+    let knownApps = MacApp.allAppsMap.values.filter {
+        matchesFocusAppQuery(query, bundleId: $0.rawAppBundleId, name: $0.name) && !$0.nsApp.isTerminated && $0.pid != myPid
+    }
     let knownCandidates = knownApps.map {
         FocusAppRunningAppCandidate(
             pid: $0.pid,
@@ -151,7 +160,9 @@ private func findRunningAppForFocusApp(_ query: String) -> NSRunningApplication?
     {
         return matched.nsApp
     }
-    let apps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated && $0.processIdentifier != myPid }
+    let apps = NSWorkspace.shared.runningApplications.filter {
+        matchesFocusAppQuery(query, bundleId: $0.bundleIdentifier, name: $0.localizedName) && !$0.isTerminated && $0.processIdentifier != myPid
+    }
     let candidates = apps.map {
         FocusAppRunningAppCandidate(
             pid: $0.processIdentifier,

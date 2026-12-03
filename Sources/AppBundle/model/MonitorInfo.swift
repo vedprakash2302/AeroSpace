@@ -137,15 +137,15 @@ var globalUnsortedMonitorInfos: [MonitorInfo] {
     return monitors
 }
 
-/// The displays changed. Called on the main thread
+/// The displays changed, or the user switched back in. Called on the main thread
 func invalidateMonitorInfosCache() {
     unsafe monitorInfosCache.invalidate()
 }
 
 /// Asking NSScreen is slow, and a refresh session asks for the monitors dozens of times, across many main queue jobs. So
-/// on the main thread, the answer is kept for a moment, or until macOS tells that the displays changed. See:
-/// invalidateMonitorInfosCache. Only accessed on the main thread
-nonisolated(unsafe) private var monitorInfosCache = TimedCache<[MonitorInfo]>(ttl: 0.25)
+/// on the main thread, the answer is kept for a few seconds, or until macOS tells that the displays changed or the user
+/// switched back in. See: invalidateMonitorInfosCache. Only accessed on the main thread
+nonisolated(unsafe) private var monitorInfosCache = TimedCache<[MonitorInfo]>(ttl: 5.0)
 
 /// A value that is fresh for `ttl` seconds of `now`, a monotonic time, e.g. ProcessInfo.systemUptime
 struct TimedCache<Value> {

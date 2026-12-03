@@ -218,7 +218,20 @@ final class MacApp: AbstractApp {
         // Unless a job of another kind, e.g. for native fullscreen, replaced the last frame job
         let prevState = frames[windowId].flatMap { setFrameJobs[windowId] === $0.job ? $0 : nil }
         let prevRect = previousRect ?? prevState?.settled ?? prevState?.previousRect
-        let knownCurrentSize = prevState?.knownSize
+        let monitorVisibleRectForPoint: (Point) -> Rect = { $0.monitorApproximation.visibleRect }
+        // Conservative bounds of where the window can be now, without asking the app. See: FrameState.currentEnvelope
+        let envelope = prevState?.currentEnvelope(monitorVisibleRectForPoint: monitorVisibleRectForPoint)
+        let sizeMatch = size.map { sizeMatchStatus(envelope: envelope, target: $0) } ?? .differs
+        let setOrder: FrameSetOrder = if let topLeft, let size {
+            frameSetOrder(
+                envelope: envelope,
+                targetTopLeft: topLeft,
+                targetSize: size,
+                monitorVisibleRectForPoint: monitorVisibleRectForPoint,
+            )
+        } else {
+            .sizePositionSize
+        }
         cancelFrameJob(windowId)
         guard windowIdMapping.forward[windowId] != nil else { return }
         let verifySizeAfterMove = shouldVerifySizeAfterMove(
@@ -231,7 +244,7 @@ final class MacApp: AbstractApp {
         let job = withWindowAsync(windowId, .cancellable) { [axApp, animations] window, job in
             try animations.threadGuarded.withAnimationsDisabled(axApp.threadGuarded, job) {
                 // A failed job is cancelled, so that the frame is set again next time
-                let isSuccess = try setFrame(window, topLeft, size, job, verifySizeAfterMove: verifySizeAfterMove, knownCurrentSize: knownCurrentSize)
+                let isSuccess = try setFrame(window, topLeft, size, job, verifySizeAfterMove: verifySizeAfterMove, sizeMatch: sizeMatch, setOrder: setOrder)
                 if !isSuccess { job.cancel() }
                 // Reported right from the app's thread, before the animations are switched back on, which takes a while
                 // for some apps (e.g. Teams). The window server is asked where the window ended up only once it's
@@ -241,7 +254,15 @@ final class MacApp: AbstractApp {
             }
         }
         setFrameJobs[windowId] = job
-        frames[windowId] = FrameState(requested: frame, isCornerHide: isCornerHide, job: job, previousRect: prevRect, completion: completion)
+        frames[windowId] = FrameState(
+            requested: frame,
+            isCornerHide: isCornerHide,
+            job: job,
+            previousRect: prevRect,
+            earlierRequestedRects: prevState?.unconfirmedRequestedRects ?? [],
+            envelopeBefore: envelope,
+            completion: completion,
+        )
     }
 
     /// Cancels the job that sets the window's frame or its native state, if any
@@ -270,9 +291,7 @@ final class MacApp: AbstractApp {
 
     /// A job that changes the window's frame is yet to run
     func hasPendingFrameChange(_ windowId: OpaqueWindowId) -> Bool {
-        guard let job = setFrameJobs[windowId], !job.isCancelled else { return false }
-        guard let state = frames[windowId], state.job === job else { return true } // E.g. native fullscreen
-        return !state.isApplied
+        isFrameChangePending(job: setFrameJobs[windowId], frame: frames[windowId])
     }
 
     /// Where the window server had the window after the frame that AeroSpace set last, if nothing moved it since
@@ -283,24 +302,33 @@ final class MacApp: AbstractApp {
     /// The window was moved or resized: by AeroSpace, the user, the app or macOS. Unless it's still where AeroSpace put
     /// it, or is about to be, the next layout sets its frame again
     @MainActor @discardableResult func windowFrameChanged(_ windowId: OpaqueWindowId) -> FrameChangeOutcome {
-        guard let state = currentFrame(windowId) else { return .changed }
+        guard currentFrame(windowId) != nil else { return .changed }
         // The window server isn't asked while the frame is being set: the job's result is what counts then. Checked once:
         // the app's thread can report the frame any moment
-        guard state.isApplied else { return .matchesOwnFrame }
-        let rect = windowIdMapping.forward[windowId].flatMap(windowServerRect)
-        return windowFrameChanged(windowId, rect: rect)
+        guard let check = frameCheck(windowId) else { return .matchesOwnFrame }
+        return windowFrameChanged(windowId, rect: check.nativeWindowId.flatMap(windowServerRect), check)
     }
 
-    /// `rect`: where the window server has the window now
-    @MainActor private func windowFrameChanged(_ windowId: OpaqueWindowId, rect: Rect?) -> FrameChangeOutcome {
+    /// `rect`: where the window server had the window when it was asked, for `check`. The answer can come after the main
+    /// actor did other work: another frame job or a reported move since then is left for its own check
+    @MainActor private func windowFrameChanged(_ windowId: OpaqueWindowId, rect: Rect?, _ check: FrameCheck) -> FrameChangeOutcome {
         guard let state = currentFrame(windowId) else { return .changed }
+        // A newer job sets the frame anyway
+        guard state.job === check.job else { return .matchesOwnFrame }
         if var checked = state.checked(windowServerRect: rect) {
-            checked.isCheckDeferred = false
+            if checked.checkGeneration == check.checkGeneration { checked.isCheckDeferred = false }
             frames[windowId] = checked
             return .matchesOwnFrame
         }
-        frames.removeValue(forKey: windowId)
+        dropFrameChangedBySomethingElse(windowId, frames: &frames, jobs: &setFrameJobs)
         return .changed
+    }
+
+    /// What to ask the window server about. Nil if there's nothing to ask: only a window whose frame AeroSpace set, and
+    /// that the app reported done, takes asking. Read once: the app's thread can report the frame any moment
+    @MainActor private func frameCheck(_ windowId: OpaqueWindowId) -> FrameCheck? {
+        guard let state = currentFrame(windowId), state.isApplied else { return nil }
+        return FrameCheck(job: state.job, checkGeneration: state.checkGeneration, nativeWindowId: windowIdMapping.forward[windowId])
     }
 
     /// Only a reported move or resize of a window whose frame AeroSpace set, and that the app reported done, takes asking
@@ -314,36 +342,34 @@ final class MacApp: AbstractApp {
     @MainActor func deferFrameCheck(_ windowId: OpaqueWindowId) {
         guard currentFrame(windowId) != nil else { return }
         frames[windowId]?.isCheckDeferred = true
+        frames[windowId]?.checkGeneration &+= 1
     }
 
-    /// Same as windowFrameChanged for every window, at the cost of one request to the window server
-    @MainActor static func windowFramesChanged(_ windows: [(app: MacApp, windowId: OpaqueWindowId)]) -> [FrameChangeOutcome] {
-        // Read once: the app's thread can report the frame any moment
-        let needsCheck = windows.map { $0.app.needsWindowServerRectCheck($0.windowId) }
-        let rects = windowServerRects(zip(windows, needsCheck).compactMap { window, needsCheck in
-            needsCheck ? window.app.windowIdMapping.forward[window.windowId] : nil
-        })
-        return zip(windows, needsCheck).map { window, needsCheck in
+    /// Same as windowFrameChanged for every window, at the cost of one request to the window server, which the main actor
+    /// doesn't wait for
+    @MainActor static func windowFramesChangedAsync(_ windows: [(app: MacApp, windowId: OpaqueWindowId)]) async -> [FrameChangeOutcome] {
+        let checks = windows.map { $0.app.frameCheck($0.windowId) }
+        let rects = await fetchWindowServerRectsAsync(checks.compactMap { $0?.nativeWindowId })
+        return zip(windows, checks).map { window, check in
             let (app, windowId) = window
             guard app.currentFrame(windowId) != nil else { return .changed }
             // The job is yet to set the frame: it sets it anyway
-            guard needsCheck else { return .matchesOwnFrame }
-            return app.windowFrameChanged(windowId, rect: app.windowIdMapping.forward[windowId].flatMap { rects[$0] })
+            guard let check else { return .matchesOwnFrame }
+            return app.windowFrameChanged(windowId, rect: check.nativeWindowId.flatMap { rects[$0] }, check)
         }
     }
 
     /// In case a notification about a moved window was missed. See: windowFrameChanged
-    @MainActor static func checkFramesOfAllWindows() {
+    @MainActor static func checkFramesOfAllWindows() async throws {
         // A job that is yet to report sets the frame anyway
-        let settled: [(app: MacApp, windowId: OpaqueWindowId, nativeWindowId: UInt32?)] = allAppsMap.values.flatMap { app in
-            app.frames.keys
-                .filter { app.currentFrame($0)?.isApplied == true }
-                .map { (app, $0, app.windowIdMapping.forward[$0]) }
+        let checks: [(app: MacApp, windowId: OpaqueWindowId, check: FrameCheck)] = allAppsMap.values.flatMap { app in
+            app.frames.keys.compactMap { windowId in app.frameCheck(windowId).map { (app, windowId, $0) } }
         }
         // One request for all the windows
-        let rects = windowServerRects(settled.compactMap(\.nativeWindowId))
-        for (app, windowId, nativeWindowId) in settled {
-            _ = app.windowFrameChanged(windowId, rect: nativeWindowId.flatMap { rects[$0] })
+        let rects = try await fetchWindowServerRectsAsync(checks.compactMap(\.check.nativeWindowId), .cancellable)
+        try checkCancellation(.cancellable)
+        for (app, windowId, check) in checks {
+            _ = app.windowFrameChanged(windowId, rect: check.nativeWindowId.flatMap { rects[$0] }, check)
         }
     }
 
@@ -795,19 +821,25 @@ extension AXUIElement: AxFrameElement {}
 /// Returns false if the app refused one of the changes
 ///
 /// `verifySizeAfterMove`: whether a move can change the size. See: shouldVerifySizeAfterMove
-/// `knownCurrentSize`: the size that the window has, if it's known without asking the app. See: FrameState.knownSize
+/// `sizeMatch`: whether the window has the size already, if it's known without asking the app. See: sizeMatchStatus
+/// `setOrder`: see frameSetOrder
 func setFrame(
     _ window: some AxFrameElement,
     _ topLeft: Point?,
     _ size: CGSize?,
     _ job: RunLoopJob,
     verifySizeAfterMove: Bool = true,
-    knownCurrentSize: CGSize? = nil,
+    sizeMatch: SizeMatchStatus = .unknown,
+    setOrder: FrameSetOrder = .sizePositionSize,
 ) throws -> Bool {
     // A window keeps its size when it's moved to another workspace, and some apps take a while to set a size even if it
     // doesn't change (e.g. Teams takes 10 ms). Asking for the size is quick, and not asking is quicker
     let sizeAlreadyMatches: Bool = if let size {
-        if let knownCurrentSize { knownCurrentSize.isNear(size) } else { window.getIndividual(Ax.sizeAttr)?.isNear(size) == true }
+        switch sizeMatch {
+            case .matches: true
+            case .differs: false
+            case .unknown: window.getIndividual(Ax.sizeAttr)?.isNear(size) == true
+        }
     } else {
         false
     }
@@ -821,15 +853,158 @@ func setFrame(
         if window.getIndividual(Ax.sizeAttr)?.isNear(size) != true { isSuccess = window.set(Ax.sizeAttr, size) && isSuccess }
         return isSuccess
     }
-    // Set size and then the position. The order is important https://github.com/nikitabobko/AeroSpace/issues/143
-    //                                                        https://github.com/nikitabobko/AeroSpace/issues/335
-    var isSuccess = true
-    if let size { isSuccess = window.set(Ax.sizeAttr, size) && isSuccess }
-    try job.checkCancellation()
-    if let topLeft { isSuccess = window.set(Ax.topLeftCornerAttr, topLeft) && isSuccess } else { return isSuccess }
-    try job.checkCancellation()
-    if let size { isSuccess = window.set(Ax.sizeAttr, size) && isSuccess }
+    guard let topLeft, let size else {
+        if let size { return window.set(Ax.sizeAttr, size) }
+        try job.checkCancellation()
+        return topLeft.map { window.set(Ax.topLeftCornerAttr, $0) } ?? true
+    }
+    func setSize() -> Bool { window.set(Ax.sizeAttr, size) }
+    func setPosition() -> Bool { window.set(Ax.topLeftCornerAttr, topLeft) }
+    var isSuccess: Bool
+    switch setOrder {
+        case .sizeThenPosition:
+            isSuccess = setSize()
+            try job.checkCancellation()
+            isSuccess = setPosition() && isSuccess
+        case .positionThenSize:
+            isSuccess = setPosition()
+            try job.checkCancellation()
+            isSuccess = setSize() && isSuccess
+        case .sizePositionSize:
+            // Set size and then the position. The order is important https://github.com/nikitabobko/AeroSpace/issues/143
+            //                                                        https://github.com/nikitabobko/AeroSpace/issues/335
+            isSuccess = setSize()
+            try job.checkCancellation()
+            isSuccess = setPosition() && isSuccess
+            try job.checkCancellation()
+            isSuccess = setSize() && isSuccess
+    }
     return isSuccess
+}
+
+/// Conservative O(1) bounds of where a window can currently be: its last WindowServer-confirmed settled frame, widened
+/// by any unconfirmed frame requests since. Never drops confirmed bounds before WindowServer confirms a new settled
+/// frame, so apps that clamp their size (minimum size or character-cell grid snap) can't fool 2-set ordering or skip a
+/// needed resize.
+struct FrameEnvelope: Equatable {
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+    let minHeight: CGFloat
+    let maxHeight: CGFloat
+    /// Non-nil only when WindowServer confirmed this exact current size (no unconfirmed requests since)
+    let settledSize: CGSize?
+    /// Non-nil only when every frame in this envelope lies on the same monitor (its center's monitor visibleRect)
+    let monitorVisibleRect: Rect?
+
+    init(settled rect: Rect, monitorVisibleRect: Rect) {
+        self.minWidth = rect.width
+        self.maxWidth = rect.width
+        self.minHeight = rect.height
+        self.maxHeight = rect.height
+        self.settledSize = rect.size
+        self.monitorVisibleRect = monitorVisibleRect
+    }
+
+    private init(
+        minWidth: CGFloat,
+        maxWidth: CGFloat,
+        minHeight: CGFloat,
+        maxHeight: CGFloat,
+        settledSize: CGSize?,
+        monitorVisibleRect: Rect?,
+    ) {
+        self.minWidth = minWidth
+        self.maxWidth = maxWidth
+        self.minHeight = minHeight
+        self.maxHeight = maxHeight
+        self.settledSize = settledSize
+        self.monitorVisibleRect = monitorVisibleRect
+    }
+
+    func widened(by rect: Rect, monitorVisibleRect: Rect) -> FrameEnvelope {
+        let sameMonitor: Rect? = if let existing = self.monitorVisibleRect,
+                                    existing.topLeftCorner == monitorVisibleRect.topLeftCorner,
+                                    existing.size == monitorVisibleRect.size
+        {
+            existing
+        } else {
+            nil
+        }
+        return FrameEnvelope(
+            minWidth: min(minWidth, rect.width),
+            maxWidth: max(maxWidth, rect.width),
+            minHeight: min(minHeight, rect.height),
+            maxHeight: max(maxHeight, rect.height),
+            settledSize: nil,
+            monitorVisibleRect: sameMonitor,
+        )
+    }
+
+    static func == (lhs: FrameEnvelope, rhs: FrameEnvelope) -> Bool {
+        lhs.minWidth == rhs.minWidth &&
+            lhs.maxWidth == rhs.maxWidth &&
+            lhs.minHeight == rhs.minHeight &&
+            lhs.maxHeight == rhs.maxHeight &&
+            lhs.settledSize == rhs.settledSize &&
+            lhs.monitorVisibleRect?.topLeftCorner == rhs.monitorVisibleRect?.topLeftCorner &&
+            lhs.monitorVisibleRect?.size == rhs.monitorVisibleRect?.size
+    }
+}
+
+/// Whether a window has the size, if it's known without asking the app. See: FrameState.currentEnvelope
+enum SizeMatchStatus: Equatable {
+    case matches
+    case differs
+    /// The app is asked
+    case unknown
+}
+
+/// `envelope`: conservative bounds of the window's current frame. Nil if unknown.
+/// Returns `.matches` only from a WindowServer-confirmed settled size (never skips `set(AXSize)` on an unconfirmed
+/// frame), and `.differs` whenever `target` is outside the envelope (skipping redundant `get(AXSize)` reads during
+/// continuous drags and resizes).
+func sizeMatchStatus(envelope: FrameEnvelope?, target: CGSize) -> SizeMatchStatus {
+    guard let envelope else { return .unknown }
+    if let settledSize = envelope.settledSize {
+        return settledSize.isNear(target) ? .matches : .differs
+    }
+    let widthOutside = target.width <= envelope.minWidth - 1 || target.width >= envelope.maxWidth + 1
+    let heightOutside = target.height <= envelope.minHeight - 1 || target.height >= envelope.maxHeight + 1
+    return (widthOutside || heightOutside) ? .differs : .unknown
+}
+
+/// The order in which setFrame sets the size and the position of a window, when it sets both. macOS keeps a window from
+/// going past the edge of the screen: a window that is too big to be moved, or resized where it is, ends up with another
+/// frame. Size, position and size again is right wherever the window is, at the cost of a resize more, which takes a while
+/// for some apps. See: https://github.com/nikitabobko/AeroSpace/issues/143, https://github.com/nikitabobko/AeroSpace/issues/335
+enum FrameSetOrder: Equatable {
+    case sizePositionSize
+    /// The window gets smaller where it is first, so nothing sticks out
+    case sizeThenPosition
+    /// The window fits where it goes, at the largest size it could currently have
+    case positionThenSize
+}
+
+/// `envelope`: conservative bounds of where the window can be now. Nil if unknown. `monitorVisibleRectForPoint`: the
+/// visible rect of the monitor that a point is on. Only for a window that stays on its monitor: the size that a move to
+/// another monitor ends up with is up to macOS
+func frameSetOrder(
+    envelope: FrameEnvelope?,
+    targetTopLeft: Point,
+    targetSize: CGSize,
+    monitorVisibleRectForPoint: (Point) -> Rect,
+) -> FrameSetOrder {
+    guard let envelope, let currentMonitorRect = envelope.monitorVisibleRect else { return .sizePositionSize }
+    let targetMonitorRect = monitorVisibleRectForPoint(targetTopLeft)
+    guard currentMonitorRect.topLeftCorner == targetMonitorRect.topLeftCorner,
+          currentMonitorRect.size == targetMonitorRect.size
+    else { return .sizePositionSize }
+    if targetSize.width <= envelope.minWidth + 0.5 && targetSize.height <= envelope.minHeight + 0.5 {
+        return .sizeThenPosition
+    }
+    let fitsAtTarget = targetTopLeft.x >= targetMonitorRect.minX - 1 && targetTopLeft.x + envelope.maxWidth <= targetMonitorRect.maxX + 1 &&
+        targetTopLeft.y >= targetMonitorRect.minY - 1 && targetTopLeft.y + envelope.maxHeight <= targetMonitorRect.maxY + 1
+    return fitsAtTarget ? .positionThenSize : .sizePositionSize
 }
 
 /// A move doesn't change the size of a window, unless it ends up on another monitor, where it might not fit. Asking the
@@ -859,28 +1034,63 @@ struct FrameState {
     let completion: FrameCompletion
     /// Where the window was before the job, if it's known. Nil once the window settled
     var previousRect: Rect?
+    /// The frames that the jobs right before asked for, as long as the window server is yet to confirm where the window
+    /// is: right after the app set the frame, it can still have the window at one of them. The latest first, two at most.
+    /// See: unconfirmedRequestedRects
+    let earlierRequestedRects: [Rect]
+    /// Conservative bounds of where the window could be before the job. See: currentEnvelope
+    let envelopeBefore: FrameEnvelope?
     /// Where the window server had the window once it got where it was asked to be. Nil until then
     var settled: Rect? = nil
     /// A move or resize of the window was reported, and the window server is yet to be asked about it. See:
     /// WindowFrameChangeChecks
     var isCheckDeferred = false
+    /// Counts the reported moves and resizes, so that the answer of the window server about an earlier one doesn't count
+    /// for a later one. See: MacApp.deferFrameCheck
+    var checkGeneration: UInt64 = 0
 
-    init(requested: RequestedFrame, isCornerHide: Bool = false, job: RunLoopJob, previousRect: Rect? = nil, completion: FrameCompletion = FrameCompletion()) {
+    init(
+        requested: RequestedFrame,
+        isCornerHide: Bool = false,
+        job: RunLoopJob,
+        previousRect: Rect? = nil,
+        earlierRequestedRects: [Rect] = [],
+        envelopeBefore: FrameEnvelope? = nil,
+        completion: FrameCompletion = FrameCompletion(),
+    ) {
         self.requested = requested
         self.isCornerHide = isCornerHide
         self.job = job
         self.previousRect = previousRect
+        self.earlierRequestedRects = earlierRequestedRects
+        self.envelopeBefore = envelopeBefore
         self.completion = completion
     }
 
-    /// The size that the window has, as long as nothing else resized it. Only once the window server confirmed where the
-    /// job put the window: a job that is yet to settle could have changed the size, or only a part of it. Whenever
-    /// something else moves or resizes the window, the state is dropped. See: MacApp.windowFrameChanged
-    ///
-    /// E.g. a window hidden in the corner settles there with the size that it had, so that the size isn't asked for when
-    /// the window is shown again in the same slot
-    var knownSize: CGSize? {
-        isCheckDeferred ? nil : settled?.size
+    /// The frame asked for, if both the position and the size are
+    var requestedRect: Rect? {
+        guard let topLeft = requested.topLeft, let size = requested.size else { return nil }
+        return Rect(topLeftX: topLeft.x, topLeftY: topLeft.y, width: size.width, height: size.height)
+    }
+
+    /// The frames that the window server can still have the window at, for the job that replaces this one. None once
+    /// the window settled. See: earlierRequestedRects
+    var unconfirmedRequestedRects: [Rect] {
+        if settled != nil { return [] }
+        return Array(([requestedRect].compactMap { $0 } + earlierRequestedRects).prefix(2))
+    }
+
+    /// Conservative bounds of where the window can be now, as long as nothing else moved or resized it. Nil if unknown.
+    /// Once WindowServer confirms `settled`, narrows back to that exact frame. Until then, keeps `envelopeBefore`
+    /// widened by `requested` — even after `isApplied` — because apps can clamp size (minimum size or cell grid) before
+    /// WindowServer confirms where they actually landed.
+    func currentEnvelope(monitorVisibleRectForPoint: (Point) -> Rect) -> FrameEnvelope? {
+        if isCheckDeferred || job.isCancelled { return nil }
+        if let settled {
+            return FrameEnvelope(settled: settled, monitorVisibleRect: monitorVisibleRectForPoint(settled.center))
+        }
+        guard let envelopeBefore, let requestedRect else { return nil }
+        return envelopeBefore.widened(by: requestedRect, monitorVisibleRect: monitorVisibleRectForPoint(requestedRect.center))
     }
 
     /// The app set the frame. The window server has the window there a moment later
@@ -911,16 +1121,28 @@ struct FrameState {
         if matchesRequested(rect) {
             return settledAt(rect)
         }
-        // Right after the app set the frame, the window server can still have the window where it was. Checked before
-        // clamped outcomes so a shrink doesn't settle at the pre-shrink size before the window server updates
+        // Right after the app set the frame, the window server can still have the window where it was, or partly moved.
+        // Checked before clamped outcomes so a shrink doesn't settle at the pre-shrink size before the window server updates
         let stayedPut = previousRect.map { RequestedFrame(topLeft: $0.topLeftCorner, size: $0.size).matches(rect) } ?? false
-        if stayedPut, now - appliedAt < .milliseconds(100) {
+        if now - appliedAt < .milliseconds(100), stayedPut || (!isCornerHide && isOnTheWay(rect)) {
             return self
         }
         if matchesClampedOutcome(rect, stayedPut: stayedPut) {
             return settledAt(rect)
         }
         return nil
+    }
+
+    /// The window server is yet to commit all of the frame: it still has the window where an earlier job put it, or
+    /// with only the size or only the position that this job set. setFrame sets them one after another
+    private func isOnTheWay(_ rect: Rect) -> Bool {
+        let origins = [previousRect].compactMap { $0 } + earlierRequestedRects
+        return origins.contains { origin in
+            if RequestedFrame(topLeft: origin.topLeftCorner, size: origin.size).matches(rect) { return true }
+            guard let topLeft = requested.topLeft, let size = requested.size else { return false }
+            return RequestedFrame(topLeft: origin.topLeftCorner, size: size).matches(rect) ||
+                RequestedFrame(topLeft: topLeft, size: origin.size).matches(rect)
+        }
     }
 
     private func settledAt(_ rect: Rect) -> FrameState {
@@ -1064,6 +1286,33 @@ enum FrameChangeOutcome {
     /// The window is where AeroSpace put it, or is about to be put by a job that is yet to report
     case matchesOwnFrame
     case changed
+}
+
+/// A job that changes the window's frame is yet to run. `job`: the last frame or native state job for the window, if any.
+/// `frame`: the frame that a frame job asked for, if any. See: MacApp.hasPendingFrameChange
+func isFrameChangePending(job: RunLoopJob?, frame: FrameState?) -> Bool {
+    guard let job, !job.isCancelled else { return false }
+    guard let frame, frame.job === job else { return true } // E.g. native fullscreen
+    return !frame.isApplied
+}
+
+/// Something other than the frame job moved or resized the window, e.g. the user drags its edge. The job is done with
+/// the window by then: kept, it would count as a pending change, and every tick of the drag would ask the app where the
+/// window is. A job of another kind, e.g. for native fullscreen, stays. See: isFrameChangePending
+func dropFrameChangedBySomethingElse(
+    _ windowId: OpaqueWindowId,
+    frames: inout [OpaqueWindowId: FrameState],
+    jobs: inout [OpaqueWindowId: RunLoopJob],
+) {
+    guard let frame = frames.removeValue(forKey: windowId) else { return }
+    if jobs[windowId] === frame.job { jobs.removeValue(forKey: windowId) }
+}
+
+/// A window to ask the window server about, as its frame was when it was asked. See: MacApp.windowFrameChanged
+private struct FrameCheck {
+    let job: RunLoopJob
+    let checkGeneration: UInt64
+    let nativeWindowId: UInt32?
 }
 
 struct RequestedFrame: Equatable {

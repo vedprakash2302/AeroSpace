@@ -170,7 +170,14 @@ final class MacWindow: Window {
         let p: Point
         switch corner {
             case .bottomLeftCorner:
-                let size: CGSize? = if let knownRect { knownRect.size } else { try await getQuickRect(.cancellable)?.size }
+                // A window that is hidden already isn't asked about again, e.g. on every refresh
+                let size: CGSize? = if let size = knownRect?.size ?? macApp.settledRect(windowId)?.size {
+                    size
+                } else if let prefetchedRect, !macApp.hasPendingFrameChange(windowId) {
+                    prefetchedRect.size
+                } else {
+                    try await getQuickRect(.cancellable)?.size
+                }
                 guard let s = size else { fallthrough }
                 // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
                 // todo this ad hoc won't be necessary once I implement optimization suggested by Zalim

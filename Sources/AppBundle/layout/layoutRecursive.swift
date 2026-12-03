@@ -31,13 +31,21 @@ extension TreeNode {
                 try await workspace.floatingWindowsContainer.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
             case .floatingWindowsContainer(let container):
                 let windows = container.children.filterIsInstance(of: Window.self)
+                if windows.isEmpty { return }
                 // todo make it parallel among different workspaces. Get rid of 'try await'
                 let cm = CancellationMode.cancellable
-                let knownRects = context.knownFloatingRects.merging(prefetchFloatingRects(windows, known: context.knownFloatingRects)) { known, _ in known }
-                let rects = try await windows.mapConcurrentlyOnMain(cm) { window -> Rect? in
-                    // A window that was just asked to move would make getQuickRect wait for its app
-                    if let rect = knownRects[window.windowId] { return rect }
-                    return try await window.getQuickRect(cm) // Probably not idempotent
+                let prefetchedRects = try await prefetchFloatingRects(windows, known: context.knownFloatingRects, cm)
+                let knownRects = context.knownFloatingRects.merging(prefetchedRects) { known, _ in known }
+                // Without a suspension when every frame is known: the windows that were just asked to move are waited for
+                // right after the layout
+                let rects: [Rect?] = if windows.allSatisfy({ knownRects[$0.windowId] != nil }) {
+                    windows.map { knownRects[$0.windowId] }
+                } else {
+                    try await windows.mapConcurrentlyOnMain(cm) { window -> Rect? in
+                        // A window that was just asked to move would make getQuickRect wait for its app
+                        if let rect = knownRects[window.windowId] { return rect }
+                        return try await window.getQuickRect(cm) // Probably not idempotent
+                    }
                 }
                 for (window, windowRect) in zip(windows, rects) {
                     window.lastAppliedLayoutPhysicalRect = nil
@@ -211,10 +219,10 @@ extension TilingContainer {
     }
 }
 
-/// The frames that getQuickRect would get from the window server for the floating windows, all in one request. The
-/// windows that it would ask their apps about are left out
+/// The frames that getQuickRect would get from the window server for the floating windows, all in one request, which the
+/// main actor doesn't wait for. The windows that it would ask their apps about are left out
 @MainActor
-private func prefetchFloatingRects(_ windows: [Window], known: [OpaqueWindowId: Rect]) -> [OpaqueWindowId: Rect] {
+private func prefetchFloatingRects(_ windows: [Window], known: [OpaqueWindowId: Rect], _ cm: CancellationMode) async throws -> [OpaqueWindowId: Rect] {
     let toAsk: [(windowId: OpaqueWindowId, nativeWindowId: UInt32)] = windows.compactMap { window in
         guard known[window.windowId] == nil, let window = window as? MacWindow,
               !window.macApp.hasPendingFrameChange(window.windowId),
@@ -222,7 +230,9 @@ private func prefetchFloatingRects(_ windows: [Window], known: [OpaqueWindowId: 
         else { return nil }
         return (window.windowId, nativeWindowId)
     }
-    let rects = windowServerRects(toAsk.map(\.nativeWindowId))
+    if toAsk.isEmpty { return [:] }
+    let rects = try await fetchWindowServerRectsAsync(toAsk.map(\.nativeWindowId), cm)
+    try checkCancellation(cm)
     var result: [OpaqueWindowId: Rect] = [:]
     for (windowId, nativeWindowId) in toAsk {
         if let rect = rects[nativeWindowId] { result[windowId] = rect }

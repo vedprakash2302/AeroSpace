@@ -31,8 +31,12 @@ struct WindowFrameChangeChecksTest {
         // The flush on the next turn of the main actor
         assertEquals(checks.takeForFlush(), [])
         checks.enqueue(2, "AXMoved")
-        assertEquals(checks.release(), ["AXMoved", "AXMoved"])
+        // The release doesn't take them: the flush does, once the session is done with the turn of the main actor
+        checks.release()
         assertFalse(checks.isHeld)
+        assertTrue(checks.hasPending)
+        assertEquals(checks.takeForFlush(), ["AXMoved", "AXMoved"])
+        assertFalse(checks.hasPending)
         assertEquals(checks.takeForFlush(), [])
     }
 
@@ -41,16 +45,31 @@ struct WindowFrameChangeChecksTest {
         checks.hold()
         checks.hold()
         checks.enqueue(1, "AXMoved")
+        checks.release()
         // The other session is still on its way to the focus
-        assertEquals(checks.release(), [])
         assertTrue(checks.isHeld)
-        assertEquals(checks.release(), ["AXMoved"])
+        assertEquals(checks.takeForFlush(), [])
+        checks.release()
+        assertEquals(checks.takeForFlush(), ["AXMoved"])
     }
 
     @Test func nothingToCheckAfterTheSession() {
         var checks = DeferredFrameChecks<Int, String>()
+        assertFalse(checks.hasPending)
         checks.hold()
-        assertEquals(checks.release(), [])
+        checks.release()
+        assertFalse(checks.hasPending)
+        assertEquals(checks.takeForFlush(), [])
+    }
+
+    @Test func reportedDuringAFlush() {
+        var checks = DeferredFrameChecks<Int, String>()
+        checks.enqueue(1, "AXMoved")
+        assertEquals(checks.takeForFlush(), ["AXMoved"])
+        // While the window server is asked about the first window, e.g. the hide that follows the show
+        checks.enqueue(1, "AXResized")
+        checks.enqueue(2, "AXMoved")
+        assertEquals(checks.takeForFlush(), ["AXResized", "AXMoved"])
     }
 
     @Test func refreshOnceForTheWindowsThatSomethingElseMoved() {

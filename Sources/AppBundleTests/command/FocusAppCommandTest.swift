@@ -61,6 +61,23 @@ struct FocusAppCommandTest {
         assertNil(select("Example", [app(1, bundleId: "com.example.Example", name: "Example App")]))
     }
 
+    @Test func testRunningAppMatches() {
+        assertTrue(matchesFocusAppQuery("com.example.App", bundleId: "com.example.App", name: "Example"))
+        assertTrue(matchesFocusAppQuery("com.example.app", bundleId: "com.example.App", name: nil))
+        assertTrue(matchesFocusAppQuery("EXAMPLE", bundleId: nil, name: "Example"))
+        assertFalse(matchesFocusAppQuery("Example", bundleId: "com.example.Example", name: "Example App"))
+        assertFalse(matchesFocusAppQuery("Example", bundleId: nil, name: nil))
+        // The apps that are left out are the ones that selectRunningAppForFocusApp doesn't pick anyway
+        let candidates = [
+            app(1, bundleId: "com.other.Thing", name: "com.example.app"),
+            app(2, bundleId: "com.example.Other", name: "Other"),
+            app(3, bundleId: "COM.EXAMPLE.APP", name: "Other"),
+        ]
+        let matching = candidates.filter { matchesFocusAppQuery("com.example.App", bundleId: $0.bundleId, name: $0.name) }
+        assertEquals(matching.map(\.pid), [1, 3])
+        assertEquals(select("com.example.App", matching), select("com.example.App", candidates))
+    }
+
     @Test func testAppBundleMatches() {
         assertTrue(appBundleMatchesFocusAppQuery("example", basename: "Example", bundleId: nil, displayName: nil, bundleName: nil))
         assertTrue(appBundleMatchesFocusAppQuery("com.example.app", basename: "X", bundleId: "com.example.App", displayName: nil, bundleName: nil))

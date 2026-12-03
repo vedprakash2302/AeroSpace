@@ -75,10 +75,72 @@ struct RefreshTest {
     }
 
     @Test func anotherRefreshWouldReplaceThePreLayoutOfTheDragEnd() {
-        // Why the mouse up doesn't schedule one: without a light session, the newer refresh replaces the older one
+        // Why the mouse up doesn't schedule one: without a light session, the newer refresh replaces the older one, which
+        // hands over only its pre-layout. See: cancelledRefreshHandsItsPreLayoutOver
         var gate = HeavyRefreshGate()
         assertEquals(describe(gate.schedule(refresh(.resetManipulatedWithMouse, .yes))), "resetManipulatedWithMouse yes")
         assertEquals(describe(gate.schedule(refresh(.globalObserverLeftMouseUp, .no))), "globalObserverLeftMouseUp no")
+    }
+
+    @Test func cancelledRefreshHandsItsPreLayoutOver() {
+        // A notification about the dragged window cancels the refresh of the drag end before it laid the windows out
+        var gate = HeavyRefreshGate()
+        let dragEnd = gate.schedule(refresh(.resetManipulatedWithMouse, .yes))!
+        _ = gate.started(dragEnd)
+        let replacement = gate.schedule(refresh(.ax("AXMoved"), .no))!
+        assertEquals(describe(replacement), "ax(AXMoved) yes")
+        // And the replacement hands it over in turn
+        _ = gate.started(replacement)
+        assertEquals(describe(gate.schedule(refresh(.ax("AXResized"), .no))), "ax(AXResized) yes")
+    }
+
+    @Test func preLayoutThatRanIsNotHandedOver() {
+        var gate = HeavyRefreshGate()
+        let dragEnd = gate.schedule(refresh(.resetManipulatedWithMouse, .yes))!
+        gate.preLayoutDone(gate.started(dragEnd))
+        assertEquals(describe(gate.schedule(refresh(.ax("AXMoved"), .no))), "ax(AXMoved) no")
+    }
+
+    @Test func refreshWithoutPreLayoutHandsNothingOver() {
+        var gate = HeavyRefreshGate()
+        _ = gate.started(gate.schedule(refresh(.ax("AXMoved"), .no))!)
+        assertEquals(describe(gate.schedule(refresh(.ax("AXResized"), .no))), "ax(AXResized) no")
+    }
+
+    @Test func endOfTheReplacedRefreshDoesNotDropThePreLayoutOfTheNewOne() {
+        var gate = HeavyRefreshGate()
+        let replacedId = gate.started(gate.schedule(refresh(.resetManipulatedWithMouse, .yes))!)
+        let replacement = gate.schedule(refresh(.ax("AXMoved"), .no))!
+        _ = gate.started(replacement)
+        // The replaced one ends once it notices that it's cancelled
+        gate.preLayoutDone(replacedId)
+        assertEquals(describe(gate.schedule(refresh(.ax("AXResized"), .no))), "ax(AXResized) yes")
+    }
+
+    @Test func newerPreLayoutCountsWhenHandedOver() {
+        var gate = HeavyRefreshGate()
+        _ = gate.started(gate.schedule(refresh(.globalObserver("activated"), .ifFocusedWorkspaceHasWindowOf(1)))!)
+        assertEquals(
+            describe(gate.schedule(refresh(.globalObserver("activated"), .ifFocusedWorkspaceHasWindowOf(2)))),
+            "globalObserver(activated) ifFocusedWorkspaceHasWindowOf(2)",
+        )
+        _ = gate.started(gate.schedule(refresh(.resetManipulatedWithMouse, .yes))!)
+        assertEquals(
+            describe(gate.schedule(refresh(.globalObserver("activated"), .ifFocusedWorkspaceHasWindowOf(2)))),
+            "globalObserver(activated) yes",
+        )
+    }
+
+    @Test func lightSessionTakesThePreLayoutOverFromTheRefreshThatItCancels() {
+        var gate = HeavyRefreshGate()
+        _ = gate.started(gate.schedule(refresh(.resetManipulatedWithMouse, .yes))!)
+        gate.lightSessionStarted()
+        assertEquals(describe(gate.lightSessionEnded(trailingRefresh: .hotkeyBinding)), "hotkeyBinding yes")
+        // Without a trailing refresh, the refresh runs as it was
+        var gate2 = HeavyRefreshGate()
+        _ = gate2.started(gate2.schedule(refresh(.resetManipulatedWithMouse, .yes))!)
+        gate2.lightSessionStarted()
+        assertEquals(describe(gate2.lightSessionEnded(trailingRefresh: nil)), "resetManipulatedWithMouse yes")
     }
 
     @Test func mouseUpWithoutDrag() async throws {

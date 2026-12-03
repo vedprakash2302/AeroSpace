@@ -4,36 +4,49 @@ import OrderedCollections
 
 /// Every window that AeroSpace moves tells about it, and asking the window server whether it's where AeroSpace put it
 /// takes a while. A light session would wait for it on its way to the focus otherwise, e.g. for every window that it shows
-/// or hides. So the windows that aren't dragged are asked about later, all in one request: once the session focused the
-/// window, or on the next turn of the main actor. See: MacApp.windowFrameChanged
+/// or hides. So the windows that aren't dragged are asked about later, all in one request, on a later turn of the main
+/// actor: once the session focused the window and finished, or once they are reported. The main actor doesn't wait for
+/// the answer. See: MacApp.windowFrameChanged
 @MainActor
 enum WindowFrameChangeChecks {
     private static var queue = DeferredFrameChecks<OpaqueWindowId, PendingFrameCheck>()
-    private static var isFlushScheduled = false
+    /// One flush at a time. It takes the windows that are reported meanwhile too
+    private static var isFlushing = false
 
     static func enqueue(_ window: MacWindow, notif: String) {
         window.macApp.deferFrameCheck(window.windowId)
         queue.enqueue(window.windowId, PendingFrameCheck(window: window, notif: notif))
-        if queue.isHeld || isFlushScheduled { return }
-        isFlushScheduled = true
-        Task.startUnstructured { @MainActor in
-            isFlushScheduled = false
-            check(queue.takeForFlush())
-        }
+        scheduleFlushIfNeeded()
     }
 
-    /// The windows are asked about once `body` ends
+    /// The windows are asked about once `body` ends, after the work that the session does on the same turn of the main
+    /// actor
     static func held<T>(_ body: @MainActor () async throws -> T) async throws -> T {
         queue.hold()
-        defer { check(queue.release()) }
+        defer {
+            queue.release()
+            scheduleFlushIfNeeded()
+        }
         return try await body()
     }
 
-    private static func check(_ pending: [PendingFrameCheck]) {
-        if pending.isEmpty { return }
+    private static func scheduleFlushIfNeeded() {
+        if queue.isHeld || !queue.hasPending || isFlushing { return }
+        isFlushing = true
+        Task.startUnstructured { @MainActor in
+            defer { isFlushing = false }
+            while true {
+                let pending = queue.takeForFlush()
+                if pending.isEmpty { break }
+                await check(pending)
+            }
+        }
+    }
+
+    private static func check(_ pending: [PendingFrameCheck]) async {
         let state = signposter.beginInterval("windowFrameChangedBatch", "windows: \(pending.count)")
-        defer { signposter.endInterval("windowFrameChangedBatch", state) }
-        let outcomes = MacApp.windowFramesChanged(pending.map { ($0.window.macApp, $0.window.windowId) })
+        let outcomes = await MacApp.windowFramesChangedAsync(pending.map { ($0.window.macApp, $0.window.windowId) })
+        signposter.endInterval("windowFrameChangedBatch", state)
         if let notif = refreshNotif(notifs: pending.map(\.notif), outcomes: outcomes) {
             scheduleCancellableCompleteRefreshSession(.ax(notif))
         }
@@ -59,6 +72,8 @@ struct DeferredFrameChecks<Key: Hashable, Value> {
     /// A session is on its way to the focus. The windows are asked about once it gets there
     var isHeld: Bool { holdCount > 0 }
 
+    var hasPending: Bool { !pending.isEmpty }
+
     mutating func enqueue(_ key: Key, _ value: Value) {
         pending[key] = value
     }
@@ -67,10 +82,9 @@ struct DeferredFrameChecks<Key: Hashable, Value> {
         holdCount += 1
     }
 
-    /// Returns the windows to ask about now: none while another session holds them
-    mutating func release() -> [Value] {
+    /// The windows are taken by the next flush, unless another session still holds them
+    mutating func release() {
         holdCount -= 1
-        return takeForFlush()
     }
 
     /// Returns the windows to ask about now: none while they are held

@@ -45,7 +45,7 @@ extension Thread {
 }
 
 /// Resumed once: by the job, or right away when the task is cancelled
-private final class JobContinuation<T>: Sendable {
+final class JobContinuation<T>: Sendable {
     private enum State: Sendable {
         case waiting
         case suspended(CheckedContinuation<T, any Error>)
