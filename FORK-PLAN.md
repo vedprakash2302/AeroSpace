@@ -212,6 +212,18 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
     `AXEnhancedUserInterface` back on in Cody/Teams/Outlook while AeroSpace moves their windows (2 slides in ~24
     moves). Once a slide has started, AX can't stop it, and checking the setting again right before the move didn't
     help (3 slides in 2 runs).
+  - **Tested and rejected (2026-12-03): moving an activated app's window before its AX focus reply.** The prototype
+    queued a position-only move when the app had one known parked window and its tile was unambiguous. Focus still came
+    from the app. On the laptop, the same 48 app/workspace shortcuts ran on release `f9046b46`, the optimized prototype,
+    and the original release again. All 144 ended on the intended native window and workspace. The early move ran on
+    25 of 26 single app activations; on rapid pairs, 3 of 8 early moves had to be undone.
+    - Median key-down to target app frontmost **and** at its final WindowServer bounds (original / prototype / original,
+      four trials per case per block): Outlook with Teams last focused **261 / 205 / 218 ms**; Outlook with Outlook last
+      focused **90 / 97 / 96 ms**; Aside with Edge last focused **70 / 76 / 62 ms**. The baseline drift was substantial;
+      the prototype didn't give a reliable overall gain. On the three early moves in the first Outlook case, the first
+      AX read was now `AXEnhancedUserInterface` and still took **144–156 ms**. Moving the focus read later shifted the wait.
+    - Intermediate on-screen window positions occurred in **1 / 5 / 0** of the 48 trials in the three blocks. These were
+      bounds samples, not content-paint timings; they don't identify who enabled an animation. No focus-path change kept.
 - **Done: windows swapping sides.**
   - Dragging a tile's left or top edge moves the window too. AeroSpace took that as dragging the window onto the tile under
     the cursor and swapped them. Now a drag that started on an edge (the resize-limits event tap knows) is only a resize.
