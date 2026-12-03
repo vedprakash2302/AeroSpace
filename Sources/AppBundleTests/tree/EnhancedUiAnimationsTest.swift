@@ -19,8 +19,10 @@ struct EnhancedUiAnimationsTest {
     }
 
     @Test func movesInARowSwitchItOffOnce() throws {
-        let (app, timers, animations) = setUp(isEnhancedUi: true)
+        let clock = FakeClock()
+        let (app, timers, animations) = setUp(isEnhancedUi: true, clock: clock)
         try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) { app.log.append("move") }
+        clock.advance(EnhancedUiAnimations.recentDisableWindow)
         try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) { app.log.append("move") }
         assertEquals(app.log, ["read", "off", "move", "read", "move"])
         // The delay starts again
@@ -33,8 +35,10 @@ struct EnhancedUiAnimationsTest {
     }
 
     @Test func switchedOnBySomethingElseMeanwhile() throws {
-        let (app, timers, animations) = setUp(isEnhancedUi: true)
+        let clock = FakeClock()
+        let (app, timers, animations) = setUp(isEnhancedUi: true, clock: clock)
         try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) { app.log.append("move") }
+        clock.advance(.milliseconds(150))
         app.isEnhancedUi = true
         try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) { app.log.append("move") }
         assertEquals(app.log, ["read", "off", "move", "read", "off", "move"])
@@ -46,8 +50,10 @@ struct EnhancedUiAnimationsTest {
     }
 
     @Test func restoredOnce() throws {
-        let (app, timers, animations) = setUp(isEnhancedUi: true)
+        let clock = FakeClock()
+        let (app, timers, animations) = setUp(isEnhancedUi: true, clock: clock)
         try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        clock.advance(.milliseconds(150))
         try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
         // A timer that fires even though it was cancelled, e.g. in the same run loop pass
         timers.all[0].action()
@@ -119,6 +125,68 @@ struct EnhancedUiAnimationsTest {
         assertEquals(app.log, ["read", "off", "on"])
     }
 
+    @Test func movesWithinABurstDontAskAgain() throws {
+        let clock = FakeClock()
+        let (app, timers, animations) = setUp(isEnhancedUi: true, clock: clock)
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) { app.log.append("move") }
+        clock.advance(.milliseconds(40))
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) { app.log.append("move") }
+        clock.advance(.milliseconds(40))
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) { app.log.append("move") }
+        assertEquals(app.log, ["read", "off", "move", "move", "move"])
+        // The delay still starts again
+        assertEquals(timers.all.count, 3)
+        assertEquals(timers.active.count, 1)
+        timers.fireActive()
+        assertEquals(app.log, ["read", "off", "move", "move", "move", "on"])
+    }
+
+    @Test func askedAgainOnceTheBurstIsOver() throws {
+        let clock = FakeClock()
+        let (app, _, animations) = setUp(isEnhancedUi: true, clock: clock)
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        clock.advance(.milliseconds(60))
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        // Counted from the last time the app was asked, so that something else switching it on is noticed
+        clock.advance(.milliseconds(40))
+        app.isEnhancedUi = true
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        assertEquals(app.log, ["read", "off", "read", "off"])
+        clock.advance(.milliseconds(99))
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        assertEquals(app.log, ["read", "off", "read", "off"])
+    }
+
+    @Test func askedAgainAfterTheRestore() throws {
+        let clock = FakeClock()
+        let (app, timers, animations) = setUp(isEnhancedUi: true, clock: clock)
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        animations.restoreNow(app)
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        assertEquals(app.log, ["read", "off", "on", "read", "off"])
+        // The timer too
+        timers.fireActive()
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        assertEquals(app.log, ["read", "off", "on", "read", "off", "on", "read", "off"])
+    }
+
+    @Test func nothingToSkipIfItWasOff() throws {
+        let clock = FakeClock()
+        let (app, _, animations) = setUp(isEnhancedUi: false, clock: clock)
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        assertEquals(app.log, ["read", "read"])
+    }
+
+    @Test func terminationAlwaysAsks() throws {
+        let clock = FakeClock()
+        let (app, timers, animations) = setUp(isEnhancedUi: true, clock: clock)
+        try animations.withAnimationsDisabled(app, RunLoopJob(.cancellable)) {}
+        animations.withAnimationsDisabledForTermination(app) { app.log.append("move") }
+        assertEquals(app.log, ["read", "off", "read", "move", "on"])
+        assertTrue(timers.active.isEmpty)
+    }
+
     @Test func failedMoveStillRestores() {
         let (app, timers, animations) = setUp(isEnhancedUi: true)
         #expect(throws: CancellationError.self) {
@@ -128,10 +196,18 @@ struct EnhancedUiAnimationsTest {
     }
 }
 
-private func setUp(isEnhancedUi: Bool?) -> (FakeAxApp, FakeTimers, EnhancedUiAnimations) {
+private func setUp(isEnhancedUi: Bool?, clock: FakeClock = FakeClock()) -> (FakeAxApp, FakeTimers, EnhancedUiAnimations) {
     let app = FakeAxApp(isEnhancedUi: isEnhancedUi)
     let timers = FakeTimers()
-    return (app, timers, EnhancedUiAnimations(scheduleTimer: timers.schedule))
+    return (app, timers, EnhancedUiAnimations(scheduleTimer: timers.schedule, now: { clock.now }))
+}
+
+private final class FakeClock {
+    private(set) var now = ContinuousClock.now
+
+    func advance(_ duration: Duration) {
+        now += duration
+    }
 }
 
 private final class FakeAxApp: AxFrameElement {

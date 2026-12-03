@@ -12,13 +12,7 @@ func movedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _ refcon: UnsafeM
     Task.startUnstructured { @MainActor in
         guard let token: RunSessionGuard = .isServerEnabled else { return }
         let window: Window? = if let nativeWindowId, let pid { Window.get(byNativeId: nativeWindowId, pid: pid) } else { nil }
-        let frameOutcome = (window as? MacWindow).map { $0.macApp.windowFrameChanged($0.windowId) } ?? .changed
-        guard let window, try await isManipulatedWithMouse(window) else {
-            // Every window that AeroSpace moves tells about it. A refresh for that would only cancel the one that is
-            // running, e.g. halfway through a workspace switch
-            if frameOutcome == .changed { scheduleCancellableCompleteRefreshSession(.ax(notif)) }
-            return
-        }
+        guard let window = try await onWindowFrameChanged(window, notif: notif) else { return }
         moveWithMouseTask?.cancel()
         moveWithMouseTask = Task.startUnstructured {
             try checkCancellation(.cancellable)

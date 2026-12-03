@@ -65,6 +65,27 @@ struct RefreshTest {
         assertNil(gate.lightSessionEnded(trailingRefresh: nil))
     }
 
+    @Test func mouseUpKeepsTheRefreshOfTheDragEnd() {
+        // The refresh that the end of the drag scheduled lays the windows out right away
+        assertEquals(leftMouseUpAction(isDesktopClickOnAnotherMonitor: false, endedDrag: true), .keepDragEndRefresh)
+        // E.g. a click on the close button of an unfocused window
+        assertEquals(leftMouseUpAction(isDesktopClickOnAnotherMonitor: false, endedDrag: false), .refresh)
+        assertEquals(leftMouseUpAction(isDesktopClickOnAnotherMonitor: true, endedDrag: false), .focusClickedMonitor)
+        assertEquals(leftMouseUpAction(isDesktopClickOnAnotherMonitor: true, endedDrag: true), .focusClickedMonitor)
+    }
+
+    @Test func anotherRefreshWouldReplaceThePreLayoutOfTheDragEnd() {
+        // Why the mouse up doesn't schedule one: without a light session, the newer refresh replaces the older one
+        var gate = HeavyRefreshGate()
+        assertEquals(describe(gate.schedule(refresh(.resetManipulatedWithMouse, .yes))), "resetManipulatedWithMouse yes")
+        assertEquals(describe(gate.schedule(refresh(.globalObserverLeftMouseUp, .no))), "globalObserverLeftMouseUp no")
+    }
+
+    @Test func mouseUpWithoutDrag() async throws {
+        currentlyManipulatedWithMouseWindowId = nil
+        assertFalse(try await resetManipulatedWithMouseIfPossible())
+    }
+
     @Test func overlappingLightSessions() {
         var gate = HeavyRefreshGate()
         gate.lightSessionStarted()

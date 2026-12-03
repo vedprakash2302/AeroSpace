@@ -33,7 +33,7 @@ extension TreeNode {
                 let windows = container.children.filterIsInstance(of: Window.self)
                 // todo make it parallel among different workspaces. Get rid of 'try await'
                 let cm = CancellationMode.cancellable
-                let knownRects = context.knownFloatingRects
+                let knownRects = context.knownFloatingRects.merging(prefetchFloatingRects(windows, known: context.knownFloatingRects)) { known, _ in known }
                 let rects = try await windows.mapConcurrentlyOnMain(cm) { window -> Rect? in
                     // A window that was just asked to move would make getQuickRect wait for its app
                     if let rect = knownRects[window.windowId] { return rect }
@@ -209,4 +209,23 @@ extension TilingContainer {
             }
         }
     }
+}
+
+/// The frames that getQuickRect would get from the window server for the floating windows, all in one request. The
+/// windows that it would ask their apps about are left out
+@MainActor
+private func prefetchFloatingRects(_ windows: [Window], known: [OpaqueWindowId: Rect]) -> [OpaqueWindowId: Rect] {
+    let toAsk: [(windowId: OpaqueWindowId, nativeWindowId: UInt32)] = windows.compactMap { window in
+        guard known[window.windowId] == nil, let window = window as? MacWindow,
+              !window.macApp.hasPendingFrameChange(window.windowId),
+              let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId)
+        else { return nil }
+        return (window.windowId, nativeWindowId)
+    }
+    let rects = windowServerRects(toAsk.map(\.nativeWindowId))
+    var result: [OpaqueWindowId: Rect] = [:]
+    for (windowId, nativeWindowId) in toAsk {
+        if let rect = rects[nativeWindowId] { result[windowId] = rect }
+    }
+    return result
 }

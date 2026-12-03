@@ -238,6 +238,36 @@ struct FrameStateTest {
         assertTrue(first.isApplied)
         assertFalse(second.isApplied)
     }
+
+    @Test func sizeIsKnownOnceTheWindowSettled() {
+        let state = applied(requested: (Point(x: 28, y: 46), CGSize(width: 1000, height: 800)), previousRect: rect(3007, 1691, 700, 800))
+        // The job could have changed the size, or a part of it
+        assertNil(state.knownSize)
+        assertEquals(state.checked(windowServerRect: rect(28, 46, 1000, 800))?.knownSize, CGSize(width: 1000, height: 800))
+        // The size that the app kept the window at
+        assertEquals(state.checked(windowServerRect: rect(28, 46, 1100, 800))?.knownSize, CGSize(width: 1100, height: 800))
+        // Not yet applied
+        let pending = FrameState(requested: RequestedFrame(topLeft: Point(x: 28, y: 46), size: nil), job: RunLoopJob(.cancellable), previousRect: rect(0, 0, 700, 800))
+        assertNil(pending.knownSize)
+    }
+
+    @Test func cornerHiddenWindowKeepsItsSizeForTheUnhide() {
+        // The corner hide doesn't change the size: the window settles there with the size that it had
+        let state = applied(requested: (Point(x: 3007, y: 1691), nil), isCornerHide: true, previousRect: rect(28, 46, 1000, 800))
+        assertNil(state.knownSize)
+        assertEquals(state.checked(windowServerRect: rect(3007, 1660, 1000, 800))?.knownSize, CGSize(width: 1000, height: 800))
+        // Resized in the corner: not settled, and the state is dropped
+        assertNil(state.checked(windowServerRect: rect(3007, 1660, 1200, 800)))
+    }
+
+    @Test func sizeIsNotReliedOnWhileACheckIsDeferred() {
+        var settled = applied(requested: (Point(x: 28, y: 46), CGSize(width: 1000, height: 800)))
+            .checked(windowServerRect: rect(28, 46, 1000, 800))
+        assertEquals(settled?.knownSize, CGSize(width: 1000, height: 800))
+        // A reported move or resize is yet to be checked
+        settled?.isCheckDeferred = true
+        assertNil(settled?.knownSize)
+    }
 }
 
 private func applied(

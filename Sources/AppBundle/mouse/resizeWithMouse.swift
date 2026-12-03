@@ -12,13 +12,7 @@ func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _ refcon: Unsaf
     Task.startUnstructured { @MainActor in
         guard let token: RunSessionGuard = .isServerEnabled else { return }
         let window: Window? = if let nativeWindowId, let pid { Window.get(byNativeId: nativeWindowId, pid: pid) } else { nil }
-        let frameOutcome = (window as? MacWindow).map { $0.macApp.windowFrameChanged($0.windowId) } ?? .changed
-        guard let window, try await isManipulatedWithMouse(window) else {
-            // Every window that AeroSpace moves tells about it. A refresh for that would only cancel the one that is
-            // running, e.g. halfway through a workspace switch
-            if frameOutcome == .changed { scheduleCancellableCompleteRefreshSession(.ax(notif)) }
-            return
-        }
+        guard let window = try await onWindowFrameChanged(window, notif: notif) else { return }
         resizeWithMouseTask?.cancel()
         resizeWithMouseTask = Task.startUnstructured {
             try checkCancellation(.cancellable)
@@ -29,16 +23,18 @@ func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _ refcon: Unsaf
     }
 }
 
+/// Returns true if a drag ended, and a refresh that lays the windows out right away was scheduled for it
 @MainActor
-func resetManipulatedWithMouseIfPossible() async throws {
+@discardableResult
+func resetManipulatedWithMouseIfPossible() async throws -> Bool {
     stopLimitingResizeWithMouse()
-    if currentlyManipulatedWithMouseWindowId != nil {
-        currentlyManipulatedWithMouseWindowId = nil
-        for workspace in Workspace.all {
-            workspace.resetResizeWeightBeforeResizeRecursive()
-        }
-        scheduleCancellableCompleteRefreshSession(.resetManipulatedWithMouse, optimisticallyPreLayoutWorkspaces: .yes)
+    guard currentlyManipulatedWithMouseWindowId != nil else { return false }
+    currentlyManipulatedWithMouseWindowId = nil
+    for workspace in Workspace.all {
+        workspace.resetResizeWeightBeforeResizeRecursive()
     }
+    scheduleCancellableCompleteRefreshSession(.resetManipulatedWithMouse, optimisticallyPreLayoutWorkspaces: .yes)
+    return true
 }
 
 private let adaptiveWeightBeforeResizeWithMouseKey = TreeNodeUserDataKey<CGFloat>(key: "adaptiveWeightBeforeResizeWithMouseKey")

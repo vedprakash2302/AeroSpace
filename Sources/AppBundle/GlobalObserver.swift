@@ -3,13 +3,17 @@ import Common
 
 enum GlobalObserver {
     private static func onNotif(_ notification: Notification) {
+        let nsApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        let name = notification.name
+        // Delivered on the main queue. Before the lock screen is filtered out: it's in front then
+        MainActor.assumeIsolated { trackApp(name, nsApp) }
         // Third line of defence against lock screen window. See: closedWindowsCache
         // Second and third lines of defence are technically needed only to avoid potential flickering
-        if (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == lockScreenAppBundleId {
+        if nsApp?.bundleIdentifier == lockScreenAppBundleId {
             return
         }
-        let notifName = notification.name.rawValue
-        let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+        let notifName = name.rawValue
+        let pid = nsApp?.processIdentifier
         Task.startUnstructured { @MainActor in
             if !TrayMenuModel.shared.isEnabled { return }
             let isActivation = notifName == NSWorkspace.didActivateApplicationNotification.rawValue
@@ -26,9 +30,28 @@ enum GlobalObserver {
         }
     }
 
+    /// Keeps focusedBorderAppState up to date, right as macOS tells
+    @MainActor
+    private static func trackApp(_ name: Notification.Name, _ nsApp: NSRunningApplication?) {
+        guard let pid = nsApp?.processIdentifier else { return }
+        switch name {
+            case NSWorkspace.didActivateApplicationNotification:
+                focusedBorderAppState.appActivated(pid)
+                // No refresh follows for the lock screen. It covers the windows anyway
+                if nsApp?.bundleIdentifier == lockScreenAppBundleId { FocusedWindowBorder.shared.hide() }
+            case NSWorkspace.didHideApplicationNotification: focusedBorderAppState.appHidden(pid)
+            case NSWorkspace.didUnhideApplicationNotification: focusedBorderAppState.appUnhidden(pid)
+            case NSWorkspace.didTerminateApplicationNotification: focusedBorderAppState.appTerminated(pid)
+            default: break
+        }
+    }
+
     private static func onHideApp(_ notification: Notification) {
         let notifName = notification.name.rawValue
-        let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+        let nsApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        let name = notification.name
+        MainActor.assumeIsolated { trackApp(name, nsApp) }
+        let pid = nsApp?.processIdentifier
         Task.startUnstructured { @MainActor in
             guard let token: RunSessionGuard = .isServerEnabled else { return }
             try await runLightSession(.globalObserver(notifName), token) {
@@ -52,6 +75,11 @@ enum GlobalObserver {
         }
     }
 
+    private static func onSessionDidBecomeActive(_: Notification) {
+        // Delivered on the main queue. Apps could be activated or hidden while the user was switched out
+        MainActor.assumeIsolated { seedFocusedBorderAppState() }
+    }
+
     private static func onScreenParametersChanged(_: Notification) {
         // Delivered on the main queue
         invalidateMonitorInfosCache()
@@ -63,6 +91,7 @@ enum GlobalObserver {
 
     @MainActor
     static func initObserver() {
+        seedFocusedBorderAppState()
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: onNotif)
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main, using: onNotif)
@@ -70,6 +99,7 @@ enum GlobalObserver {
         nc.addObserver(forName: NSWorkspace.didUnhideApplicationNotification, object: nil, queue: .main, using: onNotif)
         nc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: onNotif)
         nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main, using: onNotif)
+        nc.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main, using: onSessionDidBecomeActive)
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -81,25 +111,41 @@ enum GlobalObserver {
 
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { _ in
             guard let token: RunSessionGuard = .isServerEnabled else { return }
-            // todo reduce number of refreshSession in the callback
-            //  resetManipulatedWithMouseIfPossible might call its own refreshSession
-            //  The end of the callback calls refreshSession
             Task.startUnstructured { @MainActor in
-                try await resetManipulatedWithMouseIfPossible()
+                let endedDrag = try await resetManipulatedWithMouseIfPossible()
                 let mouseLocation = mouseLocation
                 let clickedMonitor = mouseLocation.monitorApproximation
-                switch true {
-                    // Detect clicks on desktop of different monitors
-                    case clickedMonitor.visibleRect.contains(mouseLocation) && clickedMonitor.visibleWorkspace != globalFocus.workspace:
+                let isDesktopClickOnAnotherMonitor =
+                    clickedMonitor.visibleRect.contains(mouseLocation) && clickedMonitor.visibleWorkspace != globalFocus.workspace
+                switch leftMouseUpAction(isDesktopClickOnAnotherMonitor: isDesktopClickOnAnotherMonitor, endedDrag: endedDrag) {
+                    case .focusClickedMonitor:
                         _ = try await runLightSession(.globalObserverLeftMouseUp, token) {
                             clickedMonitor.visibleWorkspace.focusWorkspace()
                         }
-                    // Detect close button clicks for unfocused windows. Yes, kAXUIElementDestroyedNotification is that unreliable
-                    //  And trigger new window detection that could be delayed due to mouseDown event
-                    default:
+                    case .refresh:
                         scheduleCancellableCompleteRefreshSession(.globalObserverLeftMouseUp)
+                    case .keepDragEndRefresh:
+                        break
                 }
             }
         }
     }
+}
+
+enum LeftMouseUpAction: Equatable {
+    /// Detect clicks on desktop of different monitors
+    case focusClickedMonitor
+    /// Detect close button clicks for unfocused windows. Yes, kAXUIElementDestroyedNotification is that unreliable
+    /// And trigger new window detection that could be delayed due to mouseDown event
+    case refresh
+    /// The end of the drag scheduled a refresh, which lays the windows out right away. Another refresh would cancel it
+    /// before it starts, and the dropped window would snap into place only after the refresh asked every app for its
+    /// windows
+    case keepDragEndRefresh
+}
+
+/// `endedDrag`: see resetManipulatedWithMouseIfPossible
+func leftMouseUpAction(isDesktopClickOnAnotherMonitor: Bool, endedDrag: Bool) -> LeftMouseUpAction {
+    if isDesktopClickOnAnotherMonitor { return .focusClickedMonitor }
+    return endedDrag ? .keepDragEndRefresh : .refresh
 }

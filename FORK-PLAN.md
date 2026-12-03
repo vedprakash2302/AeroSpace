@@ -358,6 +358,44 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
       (`AXFocusedWindow` IPC blocks 15–41 ms on Aside/Outlook before layout starts), and (2) caching
       `frontmostApplication` / `isHidden` from `NSWorkspace` notifications to remove the remaining ~0.44 ms
       LaunchServices IPC in `updateFocusedWindowBorder`.
+  - **Phase 4 (drag pre-layout fix, border app-state cache, `setFrame`/AX/batching optimizations):**
+    - Preserved `.yes` optimistic pre-layout on drag mouse-up (`GlobalObserver.swift`, `resizeWithMouse.swift`,
+      `leftMouseUpAction`): `.leftMouseUp` no longer immediately cancels the drag-end `.yes` refresh with a `.no`
+      refresh (saving 10–80 ms drop-to-snap delay).
+    - Added `FocusedBorderAppState` (`FocusedBorderAppState.swift`) updated synchronously from `NSWorkspace`
+      activate/hide/unhide/terminate/`sessionDidBecomeActive` notifications (with 500 ms optimistic activation expiry
+      and 10 s rescan re-seed) for `FocusedWindowBorder` only — removing LaunchServices IPC from the border hot path
+      while keeping live `NSWorkspace` queries for focus resolution (`getNativeFocusedWindow`, `refresh`).
+    - Skipped redundant `setFrame` `AXSize` reads when WindowServer-confirmed `FrameState.settled` size is known
+      (`MacApp.swift`, invalidated by `isCheckDeferred` while a move/resize check is batched).
+    - Coalesced and deferred non-drag `windowFrameChanged` WindowServer checks (`WindowFrameChangeChecks` /
+      `DeferredFrameChecks`) across `runLightSession`'s layout + `nativeFocus` critical section into a single
+      `windowServerRects` IPC call.
+    - Skipped repeated `AXEnhancedUserInterface` reads within 100 ms bursts (`EnhancedUiAnimations.swift`), batched
+      floating-window `windowServerRects` in `layoutRecursive.swift`, skipped `publishResizableTiles()` while
+      dragging (`refresh.swift`), processed `runningApplications` KVO `[.old, .new]` deltas (`RunningAppsChangeLog`),
+      and added fine-grained signposts (`borderStatusCheck`, `borderApply`, `windowFrameChangedBatch`,
+      `checkFramesOfAllWindows`, `publishResizableTiles`, `heavyRefreshWait`).
+    - Ruled out external-activation `AXFocusedWindow` bypass via Phase 3a Block B traces: even when Outlook replied to
+      `AXFocusedWindow` in 0.3–1.1 ms and AeroSpace sent the move at ~30 ms, Outlook's busy main thread still landed
+      at 89–224 ms; `focus-app` (Phase 2, 3.0–4.6× faster) remains the real fix for app hotkeys.
+    - **Measured live (Phase 4, `8E8E49C8` vs adopted Phase 3a `E09ECCDD`, full 144-trial A1/B/A2
+      `20261203-151757-abab`, restoration `ALL OK`, 0 `intermediate_rects`, 0 `hide_notes`, `rapid A→S 40ms ok=True`):**
+      - `updateFocusedWindowBorder`: **0.53 / 0.52 → 0.01 ms** median (**53× faster**), p90 **4.98 / 5.14 → 0.78 ms**
+        (**6.4× faster**), total **208.5 / 218.8 → 38.1 ms** (**−82%**; `borderStatusCheck` **0.01 ms** median/p90).
+      - `runHeavyCompleteRefreshSession`: **18.55 / 16.40 → 11.14 ms** median (**−36%**), p90 **83.59 / 79.76 → 72.93 ms**,
+        total **7,385 / 7,601 → 5,723 ms** (**−24%**, −1.77 s saved per 58 s block).
+      - `runLightSession`: **3.79 / 3.53 → 3.09 ms** median (**−16%**), p90 **17.70 / 16.77 → 14.53 ms**, total
+        **1,115 / 1,076 → 836 ms** (**−24%**).
+      - `waitForShownWindows`: **4.10 / 4.94 → 3.94 ms** median, p90 **9.83 / 7.85 → 6.36 ms** (**−28%**), total
+        **297.7 / 281.5 → 214.4 ms** (**−26%**).
+      - AX IPC volume dropped across all categories: `getIndividual` `2,135 / 2,285 → 1,979` (**−10.5%**),
+        `getMultiple` `1,234 / 1,213 → 1,126` (**−8%**), `set` `616 / 654 → 549` (**−13.5%**).
+      - Wall-clock `key_to_target`: zero regressions across all groups (`alt 3→1` `17.5 / 13.0 → 17.3 ms`, `key_to_all`
+        `34.7 / 34.1 → 33.6 ms`; `alt 2→1` `16.0 / 10.5 → 15.2 ms`; `A show` both `−5.4 ms` HL, `A show Teams`
+        `−30.7 ms` HL; `S show` / `D show` / `F show` all within A1–A2 drift and 95% CIs).
+      - Limits: single laptop display, ~4.2 ms bounds sampling, small n per external-app condition; live tile-edge drag
+        drop-to-snap, external 4K display, and `focus-app` 2nd-press/rapid live sanity check remain to be run.
 - **Done: windows swapping sides.**
   - Dragging a tile's left or top edge moves the window too. AeroSpace took that as dragging the window onto the tile under
     the cursor and swapped them. Now a drag that started on an edge (the resize-limits event tap knows) is only a resize.

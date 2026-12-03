@@ -120,6 +120,56 @@ struct SetFrameTest {
         assertEquals(window.log, ["read size"])
     }
 
+    @Test func knownSizeThatMatchesIsNotAskedFor() throws {
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        let size = CGSize(width: 1460, height: 1617)
+        assertTrue(try setFrame(window, Point(x: 28, y: 46), size, RunLoopJob(.cancellable), verifySizeAfterMove: false, knownCurrentSize: size))
+        assertEquals(window.log, ["position 28,46"])
+        // Give or take a point
+        let other = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(other, Point(x: 28, y: 46), CGSize(width: 1460.6, height: 1616.5), RunLoopJob(.cancellable), verifySizeAfterMove: false, knownCurrentSize: size))
+        assertEquals(other.log, ["position 28,46"])
+        // A move to another monitor still checks the size after it
+        let moved = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        moved.sizeAfterMove = CGSize(width: 1200, height: 1000)
+        assertTrue(try setFrame(moved, Point(x: 28, y: 46), size, RunLoopJob(.cancellable), knownCurrentSize: size))
+        assertEquals(moved.log, ["position 28,46", "read size", "size 1460x1617"])
+    }
+
+    @Test func knownSizeThatDiffersIsNotAskedFor() throws {
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(
+            window,
+            Point(x: 28, y: 46),
+            CGSize(width: 1000, height: 1617),
+            RunLoopJob(.cancellable),
+            knownCurrentSize: CGSize(width: 1460, height: 1617),
+        ))
+        assertEquals(window.log, ["size 1000x1617", "position 28,46", "size 1000x1617"])
+        assertEquals(window.size, CGSize(width: 1000, height: 1617))
+
+        let sizeOnly = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(sizeOnly, nil, CGSize(width: 1000, height: 1617), RunLoopJob(.cancellable), knownCurrentSize: CGSize(width: 1460, height: 1617)))
+        assertEquals(sizeOnly.log, ["size 1000x1617"])
+    }
+
+    @Test func unknownSizeIsAskedFor() throws {
+        let same = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(same, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), RunLoopJob(.cancellable), verifySizeAfterMove: false, knownCurrentSize: nil))
+        assertEquals(same.log, ["read size", "position 28,46"])
+
+        let other = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(other, Point(x: 28, y: 46), CGSize(width: 1000, height: 1617), RunLoopJob(.cancellable), knownCurrentSize: nil))
+        assertEquals(other.log, ["read size", "size 1000x1617", "position 28,46", "size 1000x1617"])
+    }
+
+    @Test func knownSizeDoesNotMatterForAMove() throws {
+        // E.g. it's hidden in the corner
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(window, Point(x: 3007, y: 1691), nil, RunLoopJob(.cancellable), knownCurrentSize: CGSize(width: 1460, height: 1617)))
+        assertEquals(window.log, ["position 3007,1691"])
+    }
+
     @Test func cancelledWhileMoving() {
         let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
         let job = RunLoopJob(.cancellable)

@@ -74,8 +74,10 @@ func scheduleCancellableCompleteRefreshSession(
 private func startHeavyRefresh(_ refresh: HeavyRefresh) {
     activeRefreshTask?.cancel()
     let prev = activeRefreshTask
+    let waitState = signposter.beginInterval("heavyRefreshWait")
     activeRefreshTask = Task.startUnstructured { @MainActor in
         _ = await prev?.result
+        signposter.endInterval("heavyRefreshWait", waitState)
         try checkCancellation(.cancellable)
         await runHeavyCompleteRefreshSession(
             refresh.event,
@@ -117,7 +119,9 @@ func runHeavyCompleteRefreshSession(
             try await normalizeLayoutReason()
             try await restoreDeskIfDisplaysChanged()
             if shouldLayoutWorkspaces {
+                let checkState = signposter.beginInterval("checkFramesOfAllWindows")
                 MacApp.checkFramesOfAllWindows()
+                signposter.endInterval("checkFramesOfAllWindows", checkState)
                 try await layoutWorkspaces()
                 recordDeskState()
                 checkMinimumSizesAfterLayout()
@@ -163,8 +167,11 @@ func runLightSession<T>(
         let focusAfter = globalFocus.windowOrNil
 
         let pendingFocus = PendingNativeFocus(focusBefore: focusBefore, focusAfter: focusAfter)
-        if !event.isFocusFollowsMouse { try await layoutWorkspaces(focusing: pendingFocus) }
-        pendingFocus.focusIfPending()
+        // The windows that the layout moves tell about it meanwhile. See: WindowFrameChangeChecks
+        try await WindowFrameChangeChecks.held {
+            if !event.isFocusFollowsMouse { try await layoutWorkspaces(focusing: pendingFocus) }
+            pendingFocus.focusIfPending()
+        }
         let trayState = signposter.beginInterval("updateTrayText")
         updateTrayText()
         signposter.endInterval("updateTrayText", trayState)
@@ -284,7 +291,14 @@ func layoutStepsAfterShowingWindows(isFocusing: Bool, isHidingWindows: Bool) -> 
 
 @MainActor
 private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) async throws {
-    defer { publishResizableTiles() }
+    defer {
+        // The tiles are read once the mouse goes down. The end of the drag lays the windows out again
+        if !isDraggingWindowWithMouse {
+            let publishState = signposter.beginInterval("publishResizableTiles")
+            publishResizableTiles()
+            signposter.endInterval("publishResizableTiles", publishState)
+        }
+    }
     if !TrayMenuModel.shared.isEnabled {
         for workspace in Workspace.all {
             workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!

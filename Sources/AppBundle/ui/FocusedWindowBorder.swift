@@ -122,19 +122,15 @@ private final class BorderView: NSView {
 @MainActor func updateFocusedWindowBorder() async throws {
     let cfg = config.focusedBorder
     let border = FocusedWindowBorder.shared
-    guard cfg.isEnabled, TrayMenuModel.shared.isEnabled,
-          NSEvent.pressedMouseButtons & 1 == 0, // Hide while windows are dragged
-          let window = globalFocus.windowOrNil as? MacWindow,
-          window.nodeWorkspace?.isVisible == true,
-          // Only the window that's in use: not when another app, e.g. one AeroSpace doesn't manage, is in front, and not
-          // for a hidden app
-          !window.macApp.nsApp.isHidden,
-          NSWorkspace.shared.frontmostApplication?.processIdentifier == window.macApp.pid,
-          let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId)
-    else {
+    let statusState = signposter.beginInterval("borderStatusCheck")
+    let target = focusedBorderTarget(cfg)
+    signposter.endInterval("borderStatusCheck", statusState)
+    guard let (window, nativeWindowId) = target else {
         border.hide()
         return
     }
+    let applyState = signposter.beginInterval("borderApply")
+    defer { signposter.endInterval("borderApply", applyState) }
     let rect: Rect? = switch window.windowParentCases {
         case .tilingContainer:
             switch window.lastAppliedLayoutPhysicalRect {
@@ -161,4 +157,18 @@ private final class BorderView: NSView {
     }
     let color = window.isFloating ? cfg.floatingColor ?? cfg.color : cfg.color
     border.show(around: rect, aboveNativeWindowId: nativeWindowId, color: color, cfg)
+}
+
+/// The window to draw the border around. Nil if there's none
+@MainActor private func focusedBorderTarget(_ cfg: FocusedBorderConfig) -> (MacWindow, UInt32)? {
+    guard cfg.isEnabled, TrayMenuModel.shared.isEnabled,
+          NSEvent.pressedMouseButtons & 1 == 0, // Hide while windows are dragged
+          let window = globalFocus.windowOrNil as? MacWindow,
+          window.nodeWorkspace?.isVisible == true,
+          // Only the window that's in use: not when another app, e.g. one AeroSpace doesn't manage, is in front, and not
+          // for a hidden app
+          focusedBorderAppState.isInUse(window.macApp.pid, at: .now),
+          let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId)
+    else { return nil }
+    return (window, nativeWindowId)
 }

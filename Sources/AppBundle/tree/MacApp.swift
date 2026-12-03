@@ -44,11 +44,10 @@ final class MacApp: AbstractApp {
     //      and make deinitialization automatic in deinit
     @MainActor static var allAppsMap: [pid_t: MacApp] = [:]
     /// Listing the running apps is cheap, but the first look at each of them takes a call to another process: 10-15 ms
-    /// for all of them, on every refresh. So they're listed again only once an app launched or quit, or a while after the
-    /// last time, e.g. for an app that became a regular one. An activated app is registered right away anyway. See:
-    /// getNativeFocusedWindow
-    @MainActor private static var runningAppsGeneration = 0
-    @MainActor private static var listedRunningAppsGeneration: Int? = nil
+    /// for all of them, on every refresh. So only the apps that launched since are looked at, and all of them only a while
+    /// after the last time, e.g. for an app that became a regular one. An activated app is registered right away anyway.
+    /// See: getNativeFocusedWindow
+    @MainActor private static var runningAppsChanges = RunningAppsChangeLog<NSRunningApplication>()
     @MainActor private static var runningAppsListedAt: TimeInterval = -.infinity
     @MainActor private static var runningAppsObservation: NSKeyValueObservation? = nil
     @MainActor private static var knownNonRegularPids = NonRegularPids()
@@ -180,6 +179,7 @@ final class MacApp: AbstractApp {
     @MainActor func nativeFocus(_ windowId: OpaqueWindowId) {
         if serverArgs.isReadOnly { return }
         MacApp.focusJob?.cancel()
+        recordActivationByAeroSpace(pid)
         // Performance optimization. If possible avoid doing AX requests
         // (important for apps which are slow at responding even such basic AX requests. E.g. Godot)
         // Beware of the macOS bug: https://github.com/nikitabobko/AeroSpace/issues/101
@@ -202,6 +202,7 @@ final class MacApp: AbstractApp {
     /// Activates the app right away. A native focus that is yet to run would override it otherwise
     @MainActor static func activateNow(_ nsApp: NSRunningApplication) {
         focusJob?.cancel()
+        recordActivationByAeroSpace(nsApp.processIdentifier)
         nsApp.activateIgnoringOtherApps()
     }
 
@@ -217,6 +218,7 @@ final class MacApp: AbstractApp {
         // Unless a job of another kind, e.g. for native fullscreen, replaced the last frame job
         let prevState = frames[windowId].flatMap { setFrameJobs[windowId] === $0.job ? $0 : nil }
         let prevRect = previousRect ?? prevState?.settled ?? prevState?.previousRect
+        let knownCurrentSize = prevState?.knownSize
         cancelFrameJob(windowId)
         guard windowIdMapping.forward[windowId] != nil else { return }
         let verifySizeAfterMove = shouldVerifySizeAfterMove(
@@ -229,7 +231,8 @@ final class MacApp: AbstractApp {
         let job = withWindowAsync(windowId, .cancellable) { [axApp, animations] window, job in
             try animations.threadGuarded.withAnimationsDisabled(axApp.threadGuarded, job) {
                 // A failed job is cancelled, so that the frame is set again next time
-                if !(try setFrame(window, topLeft, size, job, verifySizeAfterMove: verifySizeAfterMove)) { job.cancel() }
+                let isSuccess = try setFrame(window, topLeft, size, job, verifySizeAfterMove: verifySizeAfterMove, knownCurrentSize: knownCurrentSize)
+                if !isSuccess { job.cancel() }
                 // Reported right from the app's thread, before the animations are switched back on, which takes a while
                 // for some apps (e.g. Teams). The window server is asked where the window ended up only once it's
                 // needed: it commits the move a moment later. See: FrameState.checked
@@ -291,12 +294,42 @@ final class MacApp: AbstractApp {
     /// `rect`: where the window server has the window now
     @MainActor private func windowFrameChanged(_ windowId: OpaqueWindowId, rect: Rect?) -> FrameChangeOutcome {
         guard let state = currentFrame(windowId) else { return .changed }
-        if let checked = state.checked(windowServerRect: rect) {
+        if var checked = state.checked(windowServerRect: rect) {
+            checked.isCheckDeferred = false
             frames[windowId] = checked
             return .matchesOwnFrame
         }
         frames.removeValue(forKey: windowId)
         return .changed
+    }
+
+    /// Only a reported move or resize of a window whose frame AeroSpace set, and that the app reported done, takes asking
+    /// the window server. See: windowFrameChanged
+    @MainActor func needsWindowServerRectCheck(_ windowId: OpaqueWindowId) -> Bool {
+        currentFrame(windowId)?.isApplied == true
+    }
+
+    /// A move or resize of the window was reported, and the window server is asked about it later, along with other
+    /// windows. Until then, the size that it had isn't relied on. See: WindowFrameChangeChecks
+    @MainActor func deferFrameCheck(_ windowId: OpaqueWindowId) {
+        guard currentFrame(windowId) != nil else { return }
+        frames[windowId]?.isCheckDeferred = true
+    }
+
+    /// Same as windowFrameChanged for every window, at the cost of one request to the window server
+    @MainActor static func windowFramesChanged(_ windows: [(app: MacApp, windowId: OpaqueWindowId)]) -> [FrameChangeOutcome] {
+        // Read once: the app's thread can report the frame any moment
+        let needsCheck = windows.map { $0.app.needsWindowServerRectCheck($0.windowId) }
+        let rects = windowServerRects(zip(windows, needsCheck).compactMap { window, needsCheck in
+            needsCheck ? window.app.windowIdMapping.forward[window.windowId] : nil
+        })
+        return zip(windows, needsCheck).map { window, needsCheck in
+            let (app, windowId) = window
+            guard app.currentFrame(windowId) != nil else { return .changed }
+            // The job is yet to set the frame: it sets it anyway
+            guard needsCheck else { return .matchesOwnFrame }
+            return app.windowFrameChanged(windowId, rect: app.windowIdMapping.forward[windowId].flatMap { rects[$0] })
+        }
     }
 
     /// In case a notification about a moved window was missed. See: windowFrameChanged
@@ -475,33 +508,43 @@ final class MacApp: AbstractApp {
                 refreshTheApp(app)
             }
             // Register new apps
-            if runningAppsObservation == nil {
-                runningAppsObservation = NSWorkspace.shared.observe(\.runningApplications) { _, _ in
-                    Task.startUnstructured { @MainActor in MacApp.runningAppsGeneration += 1 }
+            observeRunningApps()
+            let now = ProcessInfo.processInfo.systemUptime
+            let generation = runningAppsChanges.generation
+            let isFullRescan = now - runningAppsListedAt > 10
+            @MainActor func registerIfRegular(_ nsApp: NSRunningApplication) async throws {
+                try checkCancellation(.cancellable)
+                guard nsApp.activationPolicy == .regular else {
+                    knownNonRegularPids.insert(nsApp.processIdentifier)
+                    return
+                }
+                if let app = try await MacApp.getOrRegister(nsApp) {
+                    refreshTheApp(app)
                 }
             }
-            let now = ProcessInfo.processInfo.systemUptime
-            let generation = runningAppsGeneration
-            let isFullRescan = now - runningAppsListedAt > 10
-            if listedRunningAppsGeneration != generation || isFullRescan {
-                let runningApps = NSWorkspace.shared.runningApplications
-                let pidsToCheck = knownNonRegularPids.pidsToCheck(
-                    running: runningApps.map(\.processIdentifier),
-                    registered: Set(allAppsMap.keys),
-                    isFullRescan: isFullRescan,
-                )
-                for nsApp in runningApps where pidsToCheck.contains(nsApp.processIdentifier) {
-                    try checkCancellation(.cancellable)
-                    guard nsApp.activationPolicy == .regular else {
-                        knownNonRegularPids.insert(nsApp.processIdentifier)
-                        continue
+            switch runningAppsChanges.pendingWork(isFullRescan: isFullRescan) {
+                case .upToDate:
+                    break
+                case .listAll:
+                    let runningApps = NSWorkspace.shared.runningApplications
+                    let pidsToCheck = knownNonRegularPids.pidsToCheck(
+                        running: runningApps.map(\.processIdentifier),
+                        registered: Set(allAppsMap.keys),
+                        isFullRescan: isFullRescan,
+                    )
+                    for nsApp in runningApps where pidsToCheck.contains(nsApp.processIdentifier) {
+                        try await registerIfRegular(nsApp)
                     }
-                    if let app = try await MacApp.getOrRegister(nsApp) {
-                        refreshTheApp(app)
+                    runningAppsChanges.markDone(upTo: generation)
+                    runningAppsListedAt = now
+                    // In case a notification was missed
+                    if isFullRescan { seedFocusedBorderAppState() }
+                case .apply(let launched, let quit):
+                    knownNonRegularPids.remove(quit)
+                    for nsApp in launched where !nsApp.isTerminated && allAppsMap[nsApp.processIdentifier] == nil {
+                        try await registerIfRegular(nsApp)
                     }
-                }
-                listedRunningAppsGeneration = generation
-                runningAppsListedAt = now
+                    runningAppsChanges.markDone(upTo: generation)
             }
             // The apps that were registered meanwhile
             // "About this Mac" window, TouchID, and a lot of other utility windows
@@ -515,6 +558,23 @@ final class MacApp: AbstractApp {
                 result[macAppRef.value] = windowIds
             }
             return result
+        }
+    }
+
+    /// macOS tells about the apps that launched or quit right on the main thread. See: runningAppsChanges
+    @MainActor private static func observeRunningApps() {
+        if runningAppsObservation != nil { return }
+        runningAppsObservation = NSWorkspace.shared.observe(\.runningApplications, options: [.old, .new]) { _, change in
+            let runningAppsChange: RunningAppsChange<NSRunningApplication> = switch change.kind {
+                case .insertion: .launched(change.newValue ?? [])
+                case .removal: .quit((change.oldValue ?? []).map(\.processIdentifier))
+                default: .unknown
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { runningAppsChanges.record(runningAppsChange) }
+            } else {
+                Task.startUnstructured { @MainActor in runningAppsChanges.record(runningAppsChange) }
+            }
         }
     }
 
@@ -735,10 +795,23 @@ extension AXUIElement: AxFrameElement {}
 /// Returns false if the app refused one of the changes
 ///
 /// `verifySizeAfterMove`: whether a move can change the size. See: shouldVerifySizeAfterMove
-func setFrame(_ window: some AxFrameElement, _ topLeft: Point?, _ size: CGSize?, _ job: RunLoopJob, verifySizeAfterMove: Bool = true) throws -> Bool {
+/// `knownCurrentSize`: the size that the window has, if it's known without asking the app. See: FrameState.knownSize
+func setFrame(
+    _ window: some AxFrameElement,
+    _ topLeft: Point?,
+    _ size: CGSize?,
+    _ job: RunLoopJob,
+    verifySizeAfterMove: Bool = true,
+    knownCurrentSize: CGSize? = nil,
+) throws -> Bool {
     // A window keeps its size when it's moved to another workspace, and some apps take a while to set a size even if it
-    // doesn't change (e.g. Teams takes 10 ms). Asking for the size is quick
-    if let size, window.getIndividual(Ax.sizeAttr)?.isNear(size) == true {
+    // doesn't change (e.g. Teams takes 10 ms). Asking for the size is quick, and not asking is quicker
+    let sizeAlreadyMatches: Bool = if let size {
+        if let knownCurrentSize { knownCurrentSize.isNear(size) } else { window.getIndividual(Ax.sizeAttr)?.isNear(size) == true }
+    } else {
+        false
+    }
+    if let size, sizeAlreadyMatches {
         guard let topLeft else { return true }
         try job.checkCancellation()
         var isSuccess = window.set(Ax.topLeftCornerAttr, topLeft)
@@ -788,6 +861,9 @@ struct FrameState {
     var previousRect: Rect?
     /// Where the window server had the window once it got where it was asked to be. Nil until then
     var settled: Rect? = nil
+    /// A move or resize of the window was reported, and the window server is yet to be asked about it. See:
+    /// WindowFrameChangeChecks
+    var isCheckDeferred = false
 
     init(requested: RequestedFrame, isCornerHide: Bool = false, job: RunLoopJob, previousRect: Rect? = nil, completion: FrameCompletion = FrameCompletion()) {
         self.requested = requested
@@ -795,6 +871,16 @@ struct FrameState {
         self.job = job
         self.previousRect = previousRect
         self.completion = completion
+    }
+
+    /// The size that the window has, as long as nothing else resized it. Only once the window server confirmed where the
+    /// job put the window: a job that is yet to settle could have changed the size, or only a part of it. Whenever
+    /// something else moves or resizes the window, the state is dropped. See: MacApp.windowFrameChanged
+    ///
+    /// E.g. a window hidden in the corner settles there with the size that it had, so that the size isn't asked for when
+    /// the window is shown again in the same slot
+    var knownSize: CGSize? {
+        isCheckDeferred ? nil : settled?.size
     }
 
     /// The app set the frame. The window server has the window there a moment later
@@ -906,6 +992,70 @@ struct NonRegularPids {
 
     mutating func insert(_ pid: pid_t) {
         pids.insert(pid)
+    }
+
+    /// The apps quit. Their pids can be given to other apps
+    mutating func remove(_ quit: [pid_t]) {
+        pids.subtract(quit)
+    }
+}
+
+/// A change of the running apps, as macOS tells. See: RunningAppsChangeLog
+enum RunningAppsChange<App> {
+    case launched([App])
+    case quit([pid_t])
+    /// E.g. the whole list was replaced. The apps are listed again
+    case unknown
+}
+
+extension RunningAppsChange: Sendable where App: Sendable {}
+
+/// What a refresh has to do to register the apps that launched since the last time
+enum RunningAppsWork<App> {
+    case upToDate
+    /// Every running app is listed, e.g. the first time, or for the full rescan
+    case listAll
+    /// Only the apps that launched or quit
+    case apply(launched: [App], quit: [pid_t])
+}
+
+/// The changes of the running apps since they were registered last. Listing all of them, ~100, for any background helper
+/// that launches or quits takes a while. See: MacApp.refreshAllAndGetAliveWindowIds
+struct RunningAppsChangeLog<App> {
+    /// Too many changes before a refresh: all the apps are listed instead
+    static var maxChanges: Int { 64 }
+
+    private(set) var generation = 0
+    private var changes: [(generation: Int, change: RunningAppsChange<App>)] = []
+    /// Nil until the apps are listed
+    private var doneGeneration: Int? = nil
+
+    mutating func record(_ change: RunningAppsChange<App>) {
+        generation += 1
+        changes.append((generation, change))
+        if changes.count > Self.maxChanges { changes = [(generation, .unknown)] }
+    }
+
+    /// `isFullRescan`: every app is listed anyway
+    func pendingWork(isFullRescan: Bool) -> RunningAppsWork<App> {
+        guard let doneGeneration, !isFullRescan else { return .listAll }
+        var launched: [App] = []
+        var quit: [pid_t] = []
+        for (generation, change) in changes where generation > doneGeneration {
+            switch change {
+                case .launched(let apps): launched += apps
+                case .quit(let pids): quit += pids
+                case .unknown: return .listAll
+            }
+        }
+        return launched.isEmpty && quit.isEmpty ? .upToDate : .apply(launched: launched, quit: quit)
+    }
+
+    /// The work for the changes up to `generation` is done. A refresh that was cancelled midway doesn't call it, and the
+    /// next one does the work again
+    mutating func markDone(upTo generation: Int) {
+        doneGeneration = max(doneGeneration ?? generation, generation)
+        changes.removeAll { $0.generation <= generation }
     }
 }
 
