@@ -1,16 +1,20 @@
 import Common
 import Foundation
 
-let configDotfileName = ".aerospace.toml"
-func findCustomConfigUrl() -> ConfigFile {
+let configDotfileName = ".aeroman.toml"
+var defaultUserConfigUrl: URL {
     let xdgConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].map { URL(filePath: $0) }
         ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/")
+    return xdgConfigHome.appending(path: "aeroman/aeroman.toml")
+}
+
+func findCustomConfigUrl() -> ConfigFile {
     let candidates: [URL] = switch serverArgs.configLocation {
         case let configLocation?: [URL(filePath: configLocation)]
         case nil:
             [
                 FileManager.default.homeDirectoryForCurrentUser.appending(path: configDotfileName),
-                xdgConfigHome.appending(path: "aerospace").appending(path: "aerospace.toml"),
+                defaultUserConfigUrl,
             ]
     }
     let existingCandidates: [URL] = candidates.filter { (candidate: URL) in FileManager.default.fileExists(atPath: candidate.path) }

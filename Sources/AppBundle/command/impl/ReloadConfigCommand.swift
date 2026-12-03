@@ -56,7 +56,8 @@ struct ReloadConfigResult {
         config = parseResult.config
         configUrl = result.configUrl
         await activateMode_nonCancellable(activeMode)
-        syncStartAtLogin()
+        // Bootstrapping the bundled defaults mustn't unregister the user's login item on each launch.
+        if forceConfigUrl == nil { syncStartAtLogin() }
         syncFocusFollowsMouse(config)
         syncConfigFileWatcher()
         syncScratchpadsAfterConfigReload()

@@ -9,6 +9,7 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
         let identification      = "\(aeroSpaceAppName) v\(aeroSpaceAppVersion) \(gitHash)"
 
         if viewModel.axPermissionStatus == .granted {
+            UpdateMenuItem()
             if let token: RunSessionGuard = .isServerEnabled, viewModel.lastReloadConfigContainedWarnings {
                 Button {
                     Task.startUnstructured {
@@ -51,7 +52,7 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                     }
                 }
             }
-            Button(viewModel.isEnabled ? "Pause AeroSpace" : "Resume AeroSpace") {
+            Button(viewModel.isEnabled ? "Pause Aeroman" : "Resume Aeroman") {
                 Task.startUnstructured {
                     try await runLightSession(.menuBarButton, .forceRun) {
                         _ = await EnableCommand(args: EnableCmdArgs(rawArgs: [], targetState: .toggle))
@@ -66,6 +67,7 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 openConfigButton()
                 Divider()
                 Text(shortIdentification)
+                checkForUpdatesButton()
                 Button("Copy Version Info") { identification.copyToClipboard() }
                     .keyboardShortcut("C", modifiers: .command)
                 Divider()
@@ -78,7 +80,7 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 }
             }
         } else {
-            Button("AeroSpace requires accessibility permission to move windows") {
+            Button("Aeroman requires accessibility permission to move windows") {
                 viewModel.axPermissionStatus = .waitingWithPrompt
             }
             Divider()

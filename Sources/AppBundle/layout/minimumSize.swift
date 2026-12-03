@@ -87,7 +87,7 @@ private struct RememberedSize: Codable, Equatable {
 }
 
 private var minimumSizesFileUrl: URL {
-    FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/state/aerospace/minimum-sizes.json")
+    appStateDir.appending(path: "minimum-sizes.json")
 }
 
 @MainActor private var _rememberedMinimumSizes: [String: RememberedSize]? = nil

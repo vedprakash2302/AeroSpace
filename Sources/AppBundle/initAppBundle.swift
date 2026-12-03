@@ -24,6 +24,7 @@ import Foundation
             interceptTermination(SIGINT)
             interceptTermination(SIGKILL)
         }
+        quitGracefullyOnSigterm()
 
         await bootstrapConfig_nonCancellable()
         _ = await reloadConfig_nonCancellable()
@@ -47,6 +48,7 @@ import Foundation
             smartLayoutAtStartup()
             _ = await config.afterStartupCommand.run(.defaultEnv, .emptyStdin)
         }
+        Updater.shared.startAutomaticChecks()
     }
 }
 
@@ -82,13 +84,13 @@ struct ServerArgs: Sendable {
 }
 
 private let serverHelp = """
-    USAGE: \(CommandLine.arguments.first ?? "AeroSpace.app/Contents/MacOS/AeroSpace") [<options>]
+    USAGE: \(CommandLine.arguments.first ?? "Aeroman.app/Contents/MacOS/Aeroman") [<options>]
 
     OPTIONS:
       -h, --help              Print help
-      -v, --version           Print AeroSpace.app version
-      --config-path <path>    Config path. It will take priority over ~/.aerospace.toml
-                              and ${XDG_CONFIG_HOME}/aerospace/aerospace.toml
+      -v, --version           Print Aeroman.app version
+      --config-path <path>    Config path. It will take priority over ~/.aeroman.toml
+                              and ${XDG_CONFIG_HOME}/aeroman/aeroman.toml
       --read-only             Disable window management.
                               Useful if you want to use only debug-windows or other query commands.
     """

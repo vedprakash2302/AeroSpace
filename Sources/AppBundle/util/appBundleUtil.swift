@@ -23,6 +23,23 @@ func initTerminationHandler() {
     unsafe _terminationHandler = AppServerTerminationHandler()
 }
 
+/// `kill` and the updater quit the app this way. The windows are put back first, like on Quit
+@MainActor func quitGracefullyOnSigterm() {
+    signal(SIGTERM, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    source.setEventHandler {
+        MainActor.assumeIsolated {
+            terminationHandler?.beforeTermination()
+            exit(0)
+        }
+    }
+    source.resume()
+    sigtermSource = source
+}
+
+// periphery:ignore - The source delivers the signal as long as it's kept
+@MainActor private var sigtermSource: (any DispatchSourceSignal)? = nil
+
 private struct AppServerTerminationHandler: TerminationHandler {
     @MainActor
     func beforeTermination() {

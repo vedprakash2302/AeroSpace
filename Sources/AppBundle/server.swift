@@ -23,7 +23,7 @@ func toggleReleaseServerIfDebug(_ state: EnableCmdArgs.State) async {
     _ = await sendToReleaseServer(["enable", state.rawValue])
 }
 
-/// nil if AeroSpace.app isn't running
+/// nil if the installed Aeroman isn't running
 private func sendToReleaseServer(_ args: [String]) async -> ServerAnswer? {
     let socketFile = "/tmp/\(stableAeroSpaceAppId)-\(unixUserName).sock"
     let connection = NWConnection(to: NWEndpoint.unix(path: socketFile), using: .tcp)
@@ -35,14 +35,14 @@ private func sendToReleaseServer(_ args: [String]) async -> ServerAnswer? {
     return try? JSONDecoder().decode(ServerAnswer.self, from: data)
 }
 
-/// Two window managers would keep moving the same windows. While this debug build is enabled, the installed AeroSpace
+/// Two window managers would keep moving the same windows. While this debug build is enabled, the installed Aeroman
 /// is kept disabled, also when it's enabled again from its own menu bar icon
 @MainActor func keepReleaseServerDisabledWhileEnabled() {
     if serverArgs.isReadOnly || !isDebug { return }
     Task.startUnstructured { @MainActor in
         while true {
             try await Task.sleep(for: .seconds(2))
-            // Asks first: AeroSpace.app lays out its windows after an 'enable' command, even when it's already disabled.
+            // Ask first: the app lays out its windows after an 'enable' command, even when it's already disabled.
             // A disabled server refuses other commands
             if TrayMenuModel.shared.isEnabled, await sendToReleaseServer(["list-workspaces", "--focused"])?.exitCode == 0 {
                 await toggleReleaseServerIfDebug(.off)
@@ -92,7 +92,7 @@ private func newConnection(_ connection: NWConnection) async { // todo add exit 
             await answerToClient(
                 exitCode: EXIT_CODE_TWO,
                 stderr: "\(aeroSpaceAppName) server is disabled and doesn't accept commands. " +
-                    "You can use 'aerospace enable on' to enable the server",
+                    "Use the menu bar to resume \(aeroSpaceAppName)",
             )
             continue
         }

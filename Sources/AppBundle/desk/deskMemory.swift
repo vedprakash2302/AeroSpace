@@ -13,7 +13,7 @@ private let deskMemorySaveDelay: Duration = .seconds(2)
 @MainActor private var saveDeskMemoryJob: Task<(), any Error>? = nil
 
 private var deskMemoryFileUrl: URL {
-    FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/state/aerospace/desk-memory.json")
+    appStateDir.appending(path: "desk-memory.json")
 }
 
 @MainActor private var deskMemory: [String: DeskState] {

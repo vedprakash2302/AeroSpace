@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds the app, wraps it into .debug/AeroSpace-Fork.app and (re)launches it in place of the installed AeroSpace.
+# Builds the app, wraps it into .debug/Aeroman-Debug.app and (re)launches it in place of the installed Aeroman. For development.
+# The app for every day is installed by script/install-aeroman.sh
 # It's an optimized build unless --debug is passed. The debug build is several times slower. Both are compiled with DEBUG:
-# it gives the fork its own server socket and keeps the installed AeroSpace disabled while the fork runs.
-# The installed AeroSpace disables itself while the fork runs, and enables itself back when the fork quits.
+# it gives the debug build its own server socket, and keeps the installed Aeroman disabled while it runs. The installed
+# Aeroman is enabled again when the debug build quits.
 #
-# Accessibility permission is granted to "AeroSpace Fork". It survives rebuilds if the app is signed with the
-# "AeroSpace Fork Local Signing" certificate from ~/Library/Keychains/aerospace-fork-signing.keychain-db.
-# Otherwise, the app is signed ad-hoc and the permission has to be granted again after every rebuild.
+# Accessibility permission is granted to "Aeroman-Debug". It survives rebuilds because the app is signed with the
+# "Aeroman Local Signing" certificate. See: script/aeroman-signing.sh
 #
 # Usage: ./script/run-fork-app.sh [--no-build] [--debug] [--config-path <path>]
 set -euo pipefail
@@ -38,45 +38,38 @@ elif test $build == 1; then
     ) > /dev/null
 fi
 
-app=.debug/AeroSpace-Fork.app
+app=.debug/Aeroman-Debug.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp .debug/AeroSpaceApp "$app/Contents/MacOS/AeroSpace-Fork"
+cp .debug/AeroSpaceApp "$app/Contents/MacOS/Aeroman-Debug"
 cp docs/config-examples/default-config.toml "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>bobko.aerospace.debug</string>
-  <key>CFBundleName</key><string>AeroSpace-Fork</string>
-  <key>CFBundleDisplayName</key><string>AeroSpace Fork</string>
-  <key>CFBundleExecutable</key><string>AeroSpace-Fork</string>
+  <key>CFBundleIdentifier</key><string>com.ved.aeroman.debug</string>
+  <key>CFBundleName</key><string>Aeroman-Debug</string>
+  <key>CFBundleDisplayName</key><string>Aeroman Debug</string>
+  <key>CFBundleExecutable</key><string>Aeroman-Debug</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.0.0-fork</string>
+  <key>CFBundleShortVersionString</key><string>0.0.0-debug</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSUIElement</key><true/>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 EOF
 
-keychain="$HOME/Library/Keychains/aerospace-fork-signing.keychain-db"
-identity=""
-if test -f "$keychain"; then
-    identity=$(security find-identity -p codesigning "$keychain" | awk '/AeroSpace Fork Local Signing/ { print $2; exit }')
-fi
-if test -n "$identity"; then
-    codesign --force --keychain "$keychain" --sign "$identity" --identifier bobko.aerospace.debug "$app" 2> /dev/null
-else
-    echo "Signing ad-hoc. Accessibility has to be granted again" > /dev/stderr
-    codesign --force --sign - --identifier bobko.aerospace.debug "$app" 2> /dev/null
+source ./script/aeroman-signing.sh
+identity=$(aeroman_signing_identity)
+test -n "$identity" || { echo 'Missing Aeroman signing identity' >&2; exit 1; }
+codesign --force --keychain "$aeroman_keychain" --sign "$identity" --identifier com.ved.aeroman.debug "$app"
+
+# SIGINT lets the running debug build quit gracefully and enable the installed Aeroman back
+if pkill -INT -f "$app/Contents/MacOS/Aeroman-Debug"; then
+    while pgrep -f "$app/Contents/MacOS/Aeroman-Debug" > /dev/null; do sleep 0.2; done
 fi
 
-# SIGINT lets the running fork quit gracefully and enable the installed AeroSpace back
-if pkill -INT -f "$app/Contents/MacOS/AeroSpace-Fork"; then
-    while pgrep -f "$app/Contents/MacOS/AeroSpace-Fork" > /dev/null; do sleep 0.2; done
-fi
-
-log_dir="${TMPDIR:-/tmp}/aerospace-fork"
+log_dir="${TMPDIR:-/tmp}/aeroman-debug"
 mkdir -p "$log_dir"
 args=()
 if test -n "$config_path"; then args=(--config-path "$config_path"); fi

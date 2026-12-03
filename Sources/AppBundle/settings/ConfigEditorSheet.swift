@@ -12,7 +12,7 @@ struct ConfigEditorSheet: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Config File").font(.title2).bold()
-                    Text("Everything AeroSpace can do, as text. Changes are applied once they're valid, and ⌘Z in Settings undoes them. " +
+                    Text("Everything Aeroman can do, as text. Changes are applied once they're valid, and ⌘Z in Settings undoes them. " +
                         "Comments aren't kept.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }

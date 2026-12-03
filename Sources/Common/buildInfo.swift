@@ -4,9 +4,12 @@ import MachO
 private let buildInfo: [String] = {
     var size: UInt = 0
     guard let data = unsafe getsectiondata(#dsohandle.assumingMemoryBound(to: mach_header_64.self), "__TEXT", "__aero_build", &size) else { return [] }
-    return unsafe String(decoding: UnsafeBufferPointer(start: data, count: Int(size)), as: UTF8.self).split(separator: "\n").map(String.init)
+    return unsafe String(decoding: UnsafeBufferPointer(start: data, count: Int(size)), as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
 }()
 
 public let aeroSpaceAppVersion = buildInfo.getOrNil(atIndex: 0) ?? "0.0.0-SNAPSHOT"
 public let gitHash = buildInfo.getOrNil(atIndex: 1) ?? "SNAPSHOT"
 public let gitShortHash = buildInfo.getOrNil(atIndex: 2) ?? "SNAPSHOT"
+/// The GitHub repo and the branch that the app was built from, and updates itself from. Only an installed app has them
+public let updateRepoUrl = buildInfo.getOrNil(atIndex: 3).flatMap { $0.isEmpty ? nil : $0 }
+public let updateBranch = buildInfo.getOrNil(atIndex: 4).flatMap { $0.isEmpty ? nil : $0 }

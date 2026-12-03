@@ -7,9 +7,10 @@ struct GeneralPane: View {
 
     var body: some View {
         let defaults = Config()
-        SettingsPane(title: "General", subtitle: "How AeroSpace starts, and how it arranges windows.") {
+        SettingsPane(title: "General", subtitle: "How Aeroman starts, how it arranges windows, and its updates.") {
+            UpdatesSection()
             Section {
-                Toggle("Start AeroSpace when you log in", isOn: model.boolBinding("start-at-login", default: defaults.startAtLogin))
+                Toggle("Start Aeroman when you log in", isOn: model.boolBinding("start-at-login", default: defaults.startAtLogin))
                 Toggle(isOn: model.boolBinding("auto-reload-config", default: defaults.autoReloadConfig)) {
                     RowLabel(title: "Apply edits to the config file right away", detail: "When you change the file in a text editor")
                 }
@@ -107,11 +108,11 @@ struct GeneralPane: View {
                             Text(String(model.doc.int("config-version") ?? 1)).foregroundStyle(.secondary)
                             if model.doc.isConfigVersionOutdated {
                                 Button("Update to \(ConfigVersion.max.rawValue)") { model.doc.updateConfigVersion() }
-                                    .help("Keeps how AeroSpace behaves. Workspaces that your shortcuts switch to stay around when empty")
+                                    .help("Keeps how Aeroman behaves. Workspaces that your shortcuts switch to stay around when empty")
                             }
                         }
                     }
-                    LabeledContent("Commands after AeroSpace starts") {
+                    LabeledContent("Commands after Aeroman starts") {
                         CommandListEditor(commands: commandsBinding("after-startup-command"), emptyText: "None")
                     }
                     LabeledContent("When focus changes") {

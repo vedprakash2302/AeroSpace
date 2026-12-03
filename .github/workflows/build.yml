@@ -66,8 +66,7 @@ jobs:
         run: |
           # "-" means "Sign to run locally". There is no aerospace-codesign-certificate on GH Actions
           ./build-release.sh --codesign-identity -
-          brew trust nikitabobko/tap
-          ./install-from-sources.sh --dont-rebuild
+          ./install-from-sources.sh --dont-rebuild --no-launch
       - run: cat ./.release/build-cli.log
         if: ${{ always() }}
       - run: cat ./.release/build-app.log

@@ -27,6 +27,7 @@ settings:
 
 targets:
   AeroSpace:
+    productName: Aeroman
     type: application
     platform: macOS
     sources:
@@ -39,11 +40,11 @@ targets:
     settings:
       configs:
         Debug:
-          PRODUCT_NAME: AeroSpace-Debug
-          PRODUCT_BUNDLE_IDENTIFIER: bobko.aerospace.debug
+          PRODUCT_NAME: Aeroman-Debug
+          PRODUCT_BUNDLE_IDENTIFIER: com.ved.aeroman.debug
         Release:
-          PRODUCT_NAME: AeroSpace
-          PRODUCT_BUNDLE_IDENTIFIER: bobko.aerospace
+          PRODUCT_NAME: Aeroman
+          PRODUCT_BUNDLE_IDENTIFIER: com.ved.aeroman
           SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
           GCC_TREAT_WARNINGS_AS_ERRORS: YES
           OTHER_LDFLAGS: $(inherited) $(AEROSPACE_BUILD_INFO_LDFLAGS)

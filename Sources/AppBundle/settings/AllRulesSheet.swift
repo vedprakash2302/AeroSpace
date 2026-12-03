@@ -169,8 +169,8 @@ private struct RuleEditor: View {
                     TextField("On workspace", text: rule.workspace, prompt: Text("Any workspace"))
                     Picker("When", selection: rule.duringAeroSpaceStartup) {
                         Text("Always").tag(Bool?.none)
-                        Text("Only when AeroSpace starts").tag(Bool?.some(true))
-                        Text("Only after AeroSpace has started").tag(Bool?.some(false))
+                        Text("Only when Aeroman starts").tag(Bool?.some(true))
+                        Text("Only after Aeroman has started").tag(Bool?.some(false))
                     }
                     Text("App name and title are regular expressions, and case doesn't matter. Empty fields match anything.")
                         .font(.caption).foregroundStyle(.secondary)

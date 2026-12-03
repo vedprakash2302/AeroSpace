@@ -184,7 +184,7 @@ struct KeyRecorder: View {
                     stop()
                     handleRecorded(notation)
                 } else {
-                    problem = "AeroSpace can't bind this key"
+                    problem = "Aeroman can't bind this key"
                 }
             }
             return nil

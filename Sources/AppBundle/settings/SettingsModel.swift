@@ -119,9 +119,7 @@ final class SettingsModel: ObservableObject {
 
     /// The file that Settings edits. A symlinked config is edited in place, so the link stays intact
     var fileUrl: URL {
-        configUrl == defaultConfigUrl
-            ? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/aerospace/aerospace.toml")
-            : configUrl
+        configUrl == defaultConfigUrl ? defaultUserConfigUrl : configUrl
     }
 
     // MARK: - Loading
@@ -355,8 +353,8 @@ final class SettingsModel: ObservableObject {
         } else {
             saveState = switch result?.isOk {
                 case true?: .saved
-                case false?: .failed("AeroSpace reported problems with the config")
-                case nil: .failed("Saved, but AeroSpace didn't reload it. Use Reload Config in the menu bar")
+                case false?: .failed("Aeroman reported problems with the config")
+                case nil: .failed("Saved, but Aeroman didn't reload it. Use Reload Config in the menu bar")
             }
         }
     }
@@ -364,7 +362,7 @@ final class SettingsModel: ObservableObject {
     // MARK: - Backups
 
     private var backupDir: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/state/aerospace/config-backups")
+        appStateDir.appending(path: "config-backups")
     }
 
     private func backUp(_ text: String) throws {
@@ -535,7 +533,7 @@ final class SettingsModel: ObservableObject {
     /// Runs an AeroSpace command. Returns an error message
     @discardableResult
     func run(_ command: String, windowId: OpaqueWindowId? = nil) async -> String? {
-        guard let token: RunSessionGuard = .isServerEnabled else { return "AeroSpace is disabled" }
+        guard let token: RunSessionGuard = .isServerEnabled else { return "Aeroman is disabled" }
         guard let shell = parseCommand(command, allowExecAndForget: true, allowEval: false).cmdOrNil else {
             return "Can't parse '\(command)'"
         }

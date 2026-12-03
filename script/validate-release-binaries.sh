@@ -4,20 +4,20 @@ source ./script/setup.sh
 source ./versions.sh
 
 expected_layout=$(cat <<EOF
-.release/AeroSpace.app
-.release/AeroSpace.app/Contents
-.release/AeroSpace.app/Contents/_CodeSignature
-.release/AeroSpace.app/Contents/_CodeSignature/CodeResources
-.release/AeroSpace.app/Contents/MacOS
-.release/AeroSpace.app/Contents/MacOS/AeroSpace
-.release/AeroSpace.app/Contents/Resources
-.release/AeroSpace.app/Contents/Resources/default-config.toml
-.release/AeroSpace.app/Contents/Resources/AppIcon.icns
-.release/AeroSpace.app/Contents/Resources/Assets.car
-.release/AeroSpace.app/Contents/Frameworks
-.release/AeroSpace.app/Contents/Frameworks/libswiftCompatibilitySpan.dylib
-.release/AeroSpace.app/Contents/Info.plist
-.release/AeroSpace.app/Contents/PkgInfo
+.release/Aeroman.app
+.release/Aeroman.app/Contents
+.release/Aeroman.app/Contents/_CodeSignature
+.release/Aeroman.app/Contents/_CodeSignature/CodeResources
+.release/Aeroman.app/Contents/MacOS
+.release/Aeroman.app/Contents/MacOS/Aeroman
+.release/Aeroman.app/Contents/Resources
+.release/Aeroman.app/Contents/Resources/default-config.toml
+.release/Aeroman.app/Contents/Resources/AppIcon.icns
+.release/Aeroman.app/Contents/Resources/Assets.car
+.release/Aeroman.app/Contents/Frameworks
+.release/Aeroman.app/Contents/Frameworks/libswiftCompatibilitySpan.dylib
+.release/Aeroman.app/Contents/Info.plist
+.release/Aeroman.app/Contents/PkgInfo
 EOF
 )
 
@@ -30,7 +30,7 @@ check-equals() {
     fi
 }
 
-check-equals ".release/AeroSpace.app layout" "$expected_layout" "$(find .release/AeroSpace.app)"
+check-equals ".release/Aeroman.app layout" "$expected_layout" "$(find .release/Aeroman.app)"
 
 check-universal-binary() {
     if ! file "$1" | grep --fixed-string -q "Mach-O universal binary with 2 architectures: [x86_64:Mach-O 64-bit executable x86_64] [arm64"; then
@@ -85,7 +85,8 @@ expected_app_rpaths=$(cat <<EOF
 @executable_path/../Frameworks
 EOF
 )
-check-rpaths .release/AeroSpace.app/Contents/MacOS/AeroSpace "$expected_app_rpaths"
+app_bin=.release/Aeroman.app/Contents/MacOS/Aeroman
+check-rpaths "$app_bin" "$expected_app_rpaths"
 
 expected_cli_rpaths=$(cat <<EOF
 /usr/lib/swift
@@ -110,7 +111,7 @@ expected_app_dylibs=$(cat <<EOF
 	@rpath/libswiftCompatibilitySpan.dylib
 EOF
 )
-check-dylibs .release/AeroSpace.app/Contents/MacOS/AeroSpace "$expected_app_dylibs"
+check-dylibs "$app_bin" "$expected_app_dylibs"
 
 expected_cli_dylibs=$(cat <<EOF
 	/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
@@ -122,14 +123,14 @@ EOF
 )
 check-dylibs .release/aerospace "$expected_cli_dylibs"
 
-check-universal-binary .release/AeroSpace.app/Contents/MacOS/AeroSpace
+check-universal-binary "$app_bin"
 check-universal-binary .release/aerospace
 
-check-deployment-target .release/AeroSpace.app/Contents/MacOS/AeroSpace
+check-deployment-target "$app_bin"
 check-deployment-target .release/aerospace
 
-codesign -v .release/AeroSpace.app
+codesign -v .release/Aeroman.app
 codesign -v .release/aerospace
 
-check-contains-hash .release/AeroSpace.app/Contents/MacOS/AeroSpace
+check-contains-hash "$app_bin"
 check-contains-hash .release/aerospace

@@ -261,7 +261,7 @@ struct WindowRuleDraft: Equatable {
         if !appNameRegexSubstring.isEmpty { parts.append("app name matches '\(appNameRegexSubstring)'") }
         if !windowTitleRegexSubstring.isEmpty { parts.append("title matches '\(windowTitleRegexSubstring)'") }
         if !workspace.isEmpty { parts.append("on workspace \(workspace)") }
-        if let duringAeroSpaceStartup { parts.append(duringAeroSpaceStartup ? "at AeroSpace startup" : "not at startup") }
+        if let duringAeroSpaceStartup { parts.append(duringAeroSpaceStartup ? "at Aeroman startup" : "not at startup") }
         return parts.isEmpty ? "Every window" : parts.joined(separator: ", ").capitalizedFirstLetter
     }
 }

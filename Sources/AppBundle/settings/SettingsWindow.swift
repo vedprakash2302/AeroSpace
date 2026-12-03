@@ -36,7 +36,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false,
         )
-        window.title = "AeroSpace Settings"
+        window.title = "Aeroman Settings"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -230,7 +230,7 @@ private struct ProblemsView: View {
                 Button("Open Config Editor") { model.isShowingConfigEditor = true }
                 if model.doc.isConfigVersionOutdated {
                     Button("Update Config Version") { model.doc.updateConfigVersion() }
-                        .help("Keeps how AeroSpace behaves. Workspaces that your shortcuts switch to stay around when empty")
+                        .help("Keeps how Aeroman behaves. Workspaces that your shortcuts switch to stay around when empty")
                 }
                 Spacer()
                 Button("Undo Last Change") { model.undo() }.disabled(!model.canUndo)

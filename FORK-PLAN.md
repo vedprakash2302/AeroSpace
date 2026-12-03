@@ -481,15 +481,14 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
 
 ## Live test checklist
 
-How to run the fork (the installed AeroSpace switches itself off while the fork runs, and back on when it quits):
+For daily use, install **Aeroman** with `./script/install-aeroman.sh`. Updates are in Settings → General. For a development build, Aeroman-Debug uses a separate socket and disables the installed **Aeroman** while enabled:
 
 ```sh
-./script/run-fork-app.sh --config-path ~/.config/aerospace/aerospace-fork.toml
-.debug/aerospace <command>   # the fork's CLI. The brew 'aerospace' talks to the installed one
+./script/run-fork-app.sh --config-path ~/.config/aeroman/aeroman.toml
+.debug/aerospace <command>   # development CLI; use `aeroman` for the installed app
 ```
 
-The app is signed with the "AeroSpace Fork Local Signing" certificate from
-`~/Library/Keychains/aerospace-fork-signing.keychain-db`, so Accessibility stays granted across rebuilds.
+The app is signed with the same local Aeroman identity on each update so macOS can retain its Accessibility grant.
 
 Results of the 2026-12-01 run, laptop screen only:
 

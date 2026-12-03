@@ -1,4 +1,12 @@
-# AeroSpace Beta [![Build](https://github.com/nikitabobko/AeroSpace/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/nikitabobko/AeroSpace/actions/workflows/build.yml)
+# Aeroman
+
+Aeroman is a macOS window manager based on AeroSpace. It adds per-app jump shortcuts, pop-up windows and workspace layouts remembered per display setup.
+
+**Install this fork:** with Xcode and Swift 6.4.2 selected, run `./script/install-aeroman.sh` from this branch. It installs `/Applications/Aeroman.app` and a CLI at `~/.local/bin/aeroman`. Quit any other running window manager before starting Aeroman. On first launch, grant **Aeroman** access in **System Settings → Privacy & Security → Accessibility**. If the previous manager started at login, remove it from **General → Login Items & Extensions**.
+
+**Update:** choose **Settings → General → Updates → Check for Updates**. When this branch has new commits, **Update Now** builds the selected revision with Xcode, signs it locally, then restarts the app. Automatic checks never install anything themselves. Your config and remembered workspaces are kept outside the app; the first install copies the previous fork's config if you don't already have an Aeroman config.
+
+## Upstream AeroSpace
 
 <img src="./resources/Assets.xcassets/AppIcon.appiconset/icon.png" width="40%" align="right">
 
@@ -24,7 +32,7 @@ Docs:
 - Doesn't require disabling SIP (System Integrity Protection)
 - [Proper multi-monitor support](https://nikitabobko.github.io/AeroSpace/guide#multiple-monitors) (i3-like paradigm)
 
-## Installation
+## Installing upstream AeroSpace
 
 Install via [Homebrew](https://brew.sh/) to get autoupdates (Preferred)
 

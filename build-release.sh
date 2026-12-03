@@ -26,7 +26,8 @@ export SWIFTPM_MACOS_MIN_DEPLOYMENT_TARGET=$MACOS_MIN_DEPLOYMENT_TARGET
 ./script/check-uncommitted-files.sh
 
 build_info_file="$PWD/.build-info.txt"
-printf '%s\n%s\n%s\n' "$build_version" "$(git rev-parse HEAD)" "$(git rev-parse --short HEAD)" > "$build_info_file"
+printf '%s\n%s\n%s\n%s\n%s\n' "$build_version" "$(git rev-parse HEAD)" "$(git rev-parse --short HEAD)" \
+    "$(git remote get-url origin 2>/dev/null || true)" "$(git symbolic-ref --short -q HEAD || true)" > "$build_info_file"
 
 rm -rf .release && mkdir .release
 
@@ -72,7 +73,7 @@ cp -r ./legal ".release/AeroSpace-v$build_version/legal"
 cp -r .shell-completion ".release/AeroSpace-v$build_version/shell-completion"
 cd .release
     mkdir -p "AeroSpace-v$build_version/bin" && cp -r aerospace "AeroSpace-v$build_version/bin"
-    cp -r AeroSpace.app "AeroSpace-v$build_version"
+    cp -r Aeroman.app "AeroSpace-v$build_version"
     zip -r "AeroSpace-v$build_version.zip" "AeroSpace-v$build_version"
 cd -
 
