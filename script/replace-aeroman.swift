@@ -18,33 +18,38 @@ func unlockedSession() -> Bool {
 func launchApp(_ url: URL) async throws {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = false
+    configuration.createsNewApplicationInstance = true
     if let config = ProcessInfo.processInfo.environment["AEROMAN_RELAUNCH_CONFIG"] {
         configuration.arguments = ["--config-path", config]
     }
     if ProcessInfo.processInfo.environment["AEROMAN_RELAUNCH_READ_ONLY"] == "1" {
         configuration.arguments.append("--read-only")
     }
-    _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+    let _: NSRunningApplication = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
 }
 
 let staged = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
 let app = URL(fileURLWithPath: CommandLine.arguments[2]).standardizedFileURL
 let launch = CommandLine.arguments[3] == "1"
 let existing = FileManager.default.fileExists(atPath: app.path)
-let instances = NSRunningApplication.runningApplications(withBundleIdentifier: "com.ved.aeroman")
+guard let bundleID = Bundle(url: staged)?.bundleIdentifier else { fail("The staged app has no bundle identifier.") }
+let instances = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
 let running = instances.filter { $0.bundleURL?.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path }
 if launch && (!unlockedSession() || instances.count != running.count) {
     fail("Unlock this session and quit any other copy of Aeroman before updating.")
 }
 if !launch && !running.isEmpty { fail("Can't replace a running Aeroman with --no-launch.") }
-for instance in running {
-    guard kill(instance.processIdentifier, SIGTERM) == 0 || errno == ESRCH else { fail("Couldn't quit the installed Aeroman.") }
+// Launch Services can keep isTerminated false in a command-line helper even after the executable has exited.
+let pids = running.map(\.processIdentifier).filter { $0 > 0 }
+for pid in pids {
+    guard kill(pid, SIGTERM) == 0 || errno == ESRCH else { fail("Couldn't quit the installed Aeroman.") }
 }
+func previousProcessIsAlive() -> Bool { pids.contains { kill($0, 0) == 0 || errno != ESRCH } }
 let deadline = Date().addingTimeInterval(10)
-while running.contains(where: { !$0.isTerminated }), Date() < deadline {
+while previousProcessIsAlive(), Date() < deadline {
     try await Task.sleep(for: .milliseconds(100))
 }
-guard running.allSatisfy(\.isTerminated) else { fail("Aeroman didn't finish quitting. The installed app is unchanged.") }
+guard !previousProcessIsAlive() else { fail("Aeroman didn't finish quitting. The installed app is unchanged.") }
 
 // An exchange keeps the old bundle at `staged` until Launch Services accepts the new one.
 func swapBundles() throws {
