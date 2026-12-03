@@ -64,17 +64,19 @@ enum GlobalObserver {
             try await runLightSession(.globalObserver(notifName), token) {
                 if let pid { try await syncWindowsOfApp(pid: pid, isHidden: true) }
                 if config.automaticallyUnhideMacosHiddenApps {
+                    let hiddenNormalApps = MacApp.allAppsMap.values.filter { $0.nsApp.isHidden && !$0.isScratchpadApp }
                     if let w = prevFocus?.windowOrNil,
                        w.macAppUnsafe.nsApp.isHidden,
+                       !w.macAppUnsafe.isScratchpadApp,
                        // "Hide others" (cmd-alt-h) -> don't force focus
                        // "Hide app" (cmd-h) -> force focus
-                       MacApp.allAppsMap.values.count(where: { $0.nsApp.isHidden }) == 1
+                       hiddenNormalApps.count == 1
                     {
                         // Force focus
                         _ = w.focusWindow()
                         w.nativeFocus()
                     }
-                    for app in MacApp.allAppsMap.values {
+                    for app in hiddenNormalApps {
                         app.nsApp.unhide()
                     }
                 }

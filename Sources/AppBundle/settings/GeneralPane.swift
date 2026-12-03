@@ -14,18 +14,27 @@ struct GeneralPane: View {
                     RowLabel(title: "Apply edits to the config file right away", detail: "When you change the file in a text editor")
                 }
             }
-            Section("Arranging windows") {
-                Picker("New workspaces", selection: stringBinding("default-root-container-layout", default: "tiles")) {
-                    Text("Side by side").tag("tiles")
-                    Text("Stacked as an accordion").tag("accordion")
+            Section("Windows") {
+                Picker("Default workspace layout", selection: stringBinding("default-root-container-layout", default: "tiles")) {
+                    Text("Tiles (side by side)").tag("tiles")
+                    Text("Accordion (stacked)").tag("accordion")
                 }
-                Picker("Direction", selection: stringBinding("default-root-container-orientation", default: "auto")) {
+                Picker("Split direction", selection: stringBinding("default-root-container-orientation", default: "auto")) {
                     Text("Automatic").tag("auto")
                     Text("Left to right").tag("horizontal")
                     Text("Top to bottom").tag("vertical")
                 }
+                Toggle(isOn: model.binding({ $0.isCallsFollowEnabled }, { $0.setCallsFollowEnabled($1) })) {
+                    RowLabel(
+                        title: "Pin meeting & call windows across workspaces",
+                        detail: "Keeps active Teams and Zoom call windows floating on whichever workspace you switch to",
+                    )
+                }
                 Toggle(isOn: model.boolBinding("automatically-unhide-macos-hidden-apps", default: defaults.automaticallyUnhideMacosHiddenApps)) {
-                    RowLabel(title: "Undo ⌘H right away", detail: "Apps you hide with ⌘H are shown again")
+                    RowLabel(
+                        title: "Keep normal apps visible after ⌘H",
+                        detail: "Immediately unhides normal apps if hidden with ⌘H. Pop-up overlays still hide normally.",
+                    )
                 }
             }
             Section("Mouse and keyboard") {
@@ -72,7 +81,10 @@ struct GeneralPane: View {
                 Text("Config file")
             } footer: {
                 Text("Settings saves your changes in this file as you make them. Comments in it aren't kept.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 DisclosureGroup("Advanced") {

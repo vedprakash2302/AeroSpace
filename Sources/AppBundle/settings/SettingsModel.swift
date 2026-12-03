@@ -3,37 +3,27 @@ import Common
 import HotKey
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case apps, workspaces, shortcuts, look, general
+    case apps, shortcuts, workspaces, look, general
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
             case .apps: "Apps"
-            case .workspaces: "Workspaces"
             case .shortcuts: "Shortcuts"
-            case .look: "Look"
+            case .workspaces: "Displays"
+            case .look: "Appearance"
             case .general: "General"
         }
     }
 
     var systemImage: String {
         switch self {
-            case .apps: "square.grid.2x2.fill"
-            case .workspaces: "rectangle.on.rectangle"
-            case .shortcuts: "keyboard.fill"
-            case .look: "paintpalette.fill"
-            case .general: "gearshape.fill"
-        }
-    }
-
-    var tint: NSColor {
-        switch self {
-            case .apps: .systemBlue
-            case .workspaces: .systemPurple
-            case .shortcuts: .systemGray
-            case .look: .systemPink
-            case .general: .darkGray
+            case .apps: "square.grid.2x2"
+            case .shortcuts: "command"
+            case .workspaces: "display.2"
+            case .look: "paintbrush"
+            case .general: "gearshape"
         }
     }
 }
@@ -81,6 +71,7 @@ final class SettingsModel: ObservableObject {
     }
     @Published private(set) var savedDoc = ConfigDocument()
     @Published var section: SettingsSection = .apps
+    @Published var highlightedAppId: String? = nil
     @Published var isShowingConfigEditor = false
     @Published private(set) var errors: [String] = []
     @Published private(set) var warnings: [String] = []

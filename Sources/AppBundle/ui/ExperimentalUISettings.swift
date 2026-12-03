@@ -46,7 +46,7 @@ func getExperimentalUISettingsMenu(viewModel: TrayMenuModel) -> some View {
             MenuBarStyleButton(style: style, color: color).environmentObject(viewModel)
         }
     } label: {
-        Text("Experimental UI Settings (No stability guarantees)")
+        Text("Menu Bar Style")
     }
 }
 

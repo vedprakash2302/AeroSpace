@@ -25,6 +25,9 @@ struct ShortcutCatalogTest {
         assertEquals(shortcutMeaning(["focus-app com.example.App"]), expected)
         assertEquals(shortcutMeaning(["focus-app --cycle com.example.App"]), expected)
         assertEquals(shortcutMeaning(["focus-app --no-launch com.example.App", "mode main"]), expected)
+        let quoted = ShortcutMeaning(group: .apps, family: "focus-app Microsoft Edge", familyTitle: "Focus Microsoft Edge",
+                                     title: "Focus Microsoft Edge", order: 0)
+        assertEquals(shortcutMeaning(["focus-app 'Microsoft Edge'"]), quoted)
     }
 
     @Test func testFamiliesAreGrouped() {

@@ -24,9 +24,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    func showApp(_ appId: String) {
+        SettingsModel.shared.highlightedAppId = appId
+        show(section: .apps)
+    }
+
     private func makeWindow(_ model: SettingsModel) -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 980, height: 680),
+            contentRect: NSRect(x: 0, y: 0, width: 880, height: 620),
             styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false,
@@ -35,14 +40,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 860, height: 560)
+        window.minSize = NSSize(width: 760, height: 520)
         let hostingView = NSHostingView(rootView: SettingsRootView(model: model))
         // Otherwise, the window grows to fit long lists instead of scrolling them
         hostingView.sizingOptions = [.minSize]
         window.contentView = hostingView
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("AeroSpaceSettingsWindow2")
+        window.setFrameAutosaveName("AeroSpaceSettingsWindow3")
         return window
     }
 
@@ -86,10 +91,24 @@ struct SettingsRootView: View {
     var body: some View {
         NavigationSplitView {
             List(SettingsSection.allCases, selection: sectionBinding) { section in
-                SidebarLabel(section: section).tag(section)
+                HStack(spacing: 8) {
+                    Image(systemName: section.systemImage)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(model.section == section ? Color.accentColor : .secondary)
+                        .frame(width: 22, alignment: .center)
+                    Text(section.title).font(.body)
+                }
+                .padding(.vertical, 3)
+                .tag(section)
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 260)
-            .safeAreaInset(edge: .bottom) { SaveStatusView(model: model) }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 190, max: 220)
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Divider().opacity(0.6)
+                    SaveStatusView(model: model)
+                }
+            }
         } detail: {
             VStack(spacing: 0) {
                 if let problem = model.loadProblem {
@@ -112,46 +131,15 @@ struct SettingsRootView: View {
     @ViewBuilder private var detail: some View {
         switch model.section {
             case .apps: AppsPane(model: model)
-            case .workspaces: WorkspacesPane(model: model)
             case .shortcuts: ShortcutsPane(model: model)
+            case .workspaces: WorkspacesPane(model: model)
             case .look: LookPane(model: model)
             case .general: GeneralPane(model: model)
         }
     }
 }
 
-private struct SidebarLabel: View {
-    let section: SettingsSection
-
-    var body: some View {
-        Label {
-            Text(section.title)
-        } icon: {
-            IconBadge(systemImage: section.systemImage, color: Color(nsColor: section.tint))
-        }
-    }
-}
-
-/// A white symbol on a colored rounded square, like in System Settings
-struct IconBadge: View {
-    let systemImage: String
-    let color: Color
-    var size: CGFloat = 22
-
-    var body: some View {
-        Image(systemName: systemImage)
-            .font(.system(size: size * 0.5, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(
-                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-                    .fill(LinearGradient(colors: [color.opacity(0.85), color], startPoint: .top, endPoint: .bottom)),
-            )
-            .shadow(color: .black.opacity(0.12), radius: 0.5, y: 0.5)
-    }
-}
-
-/// Whether the changes are saved, and undo/redo
+/// Whether the changes are saved, plus undo/redo
 private struct SaveStatusView: View {
     @ObservedObject var model: SettingsModel
     @State private var showProblems = false
@@ -161,9 +149,13 @@ private struct SaveStatusView: View {
             Button {
                 showProblems.toggle()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: symbol).foregroundStyle(color)
-                    Text(text).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(color)
+                        .frame(width: 7, height: 7)
+                    Text(text)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 .font(.callout)
                 .contentShape(Rectangle())
@@ -191,17 +183,9 @@ private struct SaveStatusView: View {
         return false
     }
 
-    private var symbol: String {
-        switch model.saveState {
-            case .saved: "checkmark.circle.fill"
-            case .pending: "ellipsis.circle.fill"
-            case .invalid, .failed: "xmark.octagon.fill"
-        }
-    }
-
     private var color: Color {
         switch model.saveState {
-            case .saved: .green
+            case .saved: model.warnings.isEmpty ? .green : .orange
             case .pending: .secondary
             case .invalid, .failed: .red
         }
@@ -209,9 +193,9 @@ private struct SaveStatusView: View {
 
     private var text: String {
         switch model.saveState {
-            case .saved: model.warnings.isEmpty ? "Saved" : "Saved · \(model.warnings.count) note\(model.warnings.count == 1 ? "" : "s")"
+            case .saved: model.warnings.isEmpty ? "Saved" : "Saved · \(model.warnings.count)"
             case .pending: "Saving…"
-            case .invalid: "Not saved: fix \(model.allErrors.count == 1 ? "a problem" : "\(model.allErrors.count) problems")"
+            case .invalid: "\(model.allErrors.count) problem\(model.allErrors.count == 1 ? "" : "s")"
             case .failed: "Couldn't save"
         }
     }
@@ -219,10 +203,10 @@ private struct SaveStatusView: View {
     private var helpText: String {
         switch model.saveState {
             case .saved: model.warnings.isEmpty
-            ? "Changes are saved and applied as you make them"
-            : "Changes are saved and applied as you make them. Click to see notes about the config"
-            case .pending: "Saving…"
-            case .invalid: "The config has problems, so the latest changes aren't saved. Click for details"
+            ? "Changes are saved and applied automatically"
+            : "Saved with \(model.warnings.count) config note\(model.warnings.count == 1 ? "" : "s"). Click for details"
+            case .pending: "Saving changes…"
+            case .invalid: "Config has errors so latest changes aren't saved yet. Click for details"
             case .failed(let reason): reason
         }
     }
@@ -259,37 +243,68 @@ private struct ProblemsView: View {
 
 // MARK: - Shared building blocks
 
-/// A pane: a large title and a grouped form, like in System Settings
-struct SettingsPane<Content: View>: View {
+/// Anchored top header bar shared across all Settings panes
+struct PaneHeaderBar<Trailing: View>: View {
     let title: String
     let subtitle: String
-    @ViewBuilder let content: () -> Content
+    @ViewBuilder let trailing: () -> Trailing
+
+    init(title: String, subtitle: String, @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
+        self.title = title
+        self.subtitle = subtitle
+        self.trailing = trailing
+    }
 
     var body: some View {
-        Form {
-            Section {
-                EmptyView()
-            } header: {
-                PaneHeader(title: title, subtitle: subtitle)
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                trailing()
             }
-            content()
+            .padding(.horizontal, 22)
+            .padding(.top, 20)
+            .padding(.bottom, 14)
+            Divider().opacity(0.6)
         }
-        .formStyle(.grouped)
     }
 }
 
-struct PaneHeader: View {
+/// A pane with a fixed calm header bar and a grouped macOS Form beneath it
+struct SettingsPane<Trailing: View, Content: View>: View {
     let title: String
     let subtitle: String
+    @ViewBuilder let trailing: () -> Trailing
+    @ViewBuilder let content: () -> Content
+
+    init(
+        title: String,
+        subtitle: String,
+        @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() },
+        @ViewBuilder content: @escaping () -> Content,
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.trailing = trailing
+        self.content = content
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 26, weight: .bold)).foregroundStyle(.primary)
-            Text(subtitle).font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+            PaneHeaderBar(title: title, subtitle: subtitle, trailing: trailing)
+            Form {
+                content()
+            }
+            .formStyle(.grouped)
         }
-        .textCase(nil)
-        .padding(.top, 18)
-        .padding(.bottom, 2)
     }
 }
 
@@ -333,17 +348,17 @@ struct Chip: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(.body, design: .rounded).weight(.medium))
+                .font(.system(.callout, design: .rounded).weight(.semibold))
                 .monospacedDigit()
-                .frame(minWidth: isWide ? nil : 18)
+                .frame(minWidth: isWide ? nil : 20)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .padding(.vertical, 4)
                 .foregroundStyle(isSelected ? Color.white : .primary)
-                .background(Capsule().fill(isSelected ? Color.accentColor : Color.primary.opacity(0.07)))
+                .background(Capsule().fill(isSelected ? Color.accentColor : Color.primary.opacity(0.08)))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isSelected)
+        .animation(.spring(response: 0.22, dampingFraction: 0.85), value: isSelected)
     }
 }
 
@@ -355,6 +370,23 @@ extension SettingsModel {
 
     func boolBinding(_ key: String, default defaultValue: Bool) -> Binding<Bool> {
         binding({ $0.bool(key) ?? defaultValue }, { $0.set([key], .bool($1)) })
+    }
+
+    /// Friendly human description of what a key binding currently does (used in shortcut conflict popovers)
+    func describeBinding(_ binding: KeyBindingDraft) -> String {
+        if let query = focusAppQuery(of: binding.commands) {
+            let resolved = doc.resolveApp(query: query, knownApps: knownApps)
+            return "Jump to \(resolved.name)"
+        }
+        if let meaning = shortcutMeaning(binding.commands) {
+            if meaning.family.hasPrefix("scratchpad ") {
+                let padName = String(meaning.family.dropFirst("scratchpad ".count))
+                let appId = doc.scratchpads.first { $0.name == padName }?.scratchpad.appId ?? padName
+                return "Pop-up \(app(appId).name)"
+            }
+            return meaning.title
+        }
+        return binding.commands.joined(separator: ", ")
     }
 
     /// Existing workspaces and the ones mentioned in the config
@@ -387,9 +419,10 @@ extension SettingsModel {
 }
 
 let commonCommands: [(title: String, command: String)] = [
+    ("Jump to an app", "focus-app "),
     ("Float the window", "layout floating"),
     ("Tile the window", "layout tiling"),
-    ("Make the window sticky", "sticky on"),
+    ("Pin the window to all workspaces", "sticky on"),
     ("Move the window to workspace…", "move-node-to-workspace 1"),
     ("Switch to workspace…", "workspace 1"),
     ("Focus left", "focus left"),

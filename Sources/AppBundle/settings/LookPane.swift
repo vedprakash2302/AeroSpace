@@ -4,11 +4,12 @@ import SwiftUI
 
 struct LookPane: View {
     @ObservedObject var model: SettingsModel
+    @ObservedObject private var tray = TrayMenuModel.shared
     @State private var target: GapTarget = .everyDisplay
     @State private var previewsFloating = false
 
     var body: some View {
-        SettingsPane(title: "Look", subtitle: "Spacing around windows and the border of the focused window. You see changes on your windows right away.") {
+        SettingsPane(title: "Appearance", subtitle: "Focused window border, spacing around windows, and menu bar style. Changes preview live.") {
             Section {
                 VStack(spacing: 10) {
                     ScreenPreview(model: model, target: target, focusesFloatingWindow: previewsFloating)
@@ -51,7 +52,10 @@ struct LookPane: View {
                 Text("Border")
             } footer: {
                 Text("Only around the window you're using. Not while another app is in front, for hidden apps, while you drag a window, or in macOS fullscreen.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 if model.doc.hasBuiltInGaps {
@@ -86,6 +90,13 @@ struct LookPane: View {
                 }
             } header: {
                 Text("Spacing")
+            }
+            Section("Menu bar") {
+                Picker("Indicator style", selection: $tray.experimentalUISettings.displayStyle) {
+                    ForEach(MenuBarStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
             }
         }
         .onAppear {
@@ -234,7 +245,7 @@ private struct ScreenPreview: View {
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(LinearGradient(
-                        colors: [Color(red: 0.2, green: 0.45, blue: 0.95), Color(red: 0.62, green: 0.32, blue: 0.85), Color(red: 1, green: 0.55, blue: 0.4)],
+                        colors: [Color(red: 0.14, green: 0.17, blue: 0.23), Color(red: 0.22, green: 0.26, blue: 0.34)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing,
                     ))

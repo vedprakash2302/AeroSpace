@@ -68,6 +68,36 @@ func workspaceOfMoveCommand(_ command: String) -> String? {
     return command.dropFirst(moveToWorkspacePrefix.count).split(separator: " ").first { !$0.hasPrefix("--") }.map(String.init)
 }
 
+/// Extracts `<app>` from `["focus-app", ...]` (allowing flags like `--no-launch`, `--cycle`, and trailing `mode main`)
+func focusAppQuery(of commands: [String]) -> String? {
+    var commands = commands
+    if commands.count > 1 && commands.last == "mode \(mainModeId)" { commands.removeLast() }
+    guard commands.count == 1 else { return nil }
+    let trimmed = commands[0].trimmingCharacters(in: .whitespaces)
+    guard trimmed.hasPrefix("focus-app ") else { return nil }
+    let rest = String(trimmed.dropFirst("focus-app ".count)).trimmingCharacters(in: .whitespaces)
+    var tokens = rest
+    while tokens.hasPrefix("--") {
+        guard let space = tokens.firstIndex(where: \.isWhitespace) else { return nil }
+        tokens = String(tokens[space...]).trimmingCharacters(in: .whitespaces)
+    }
+    guard !tokens.isEmpty else { return nil }
+    if (tokens.hasPrefix("'") && tokens.hasSuffix("'") && tokens.count >= 2) ||
+        (tokens.hasPrefix("\"") && tokens.hasSuffix("\"") && tokens.count >= 2)
+    {
+        return String(tokens.dropFirst().dropLast())
+    }
+    return tokens
+}
+
+/// Quotes an argument for an AeroSpace command string when it contains whitespace
+func formatFocusAppCommand(appId: String) -> String {
+    if appId.contains(where: \.isWhitespace) {
+        return "focus-app '\(appId.replacing("'", with: ""))'"
+    }
+    return "focus-app \(appId)"
+}
+
 private func layoutOfCommand(_ command: String) -> AppBehavior.Layout? {
     switch command {
         case "layout floating": .float
@@ -109,7 +139,7 @@ extension ConfigDocument {
         result.callsFollow = callsFollowApps.contains(app.appId)
         result.otherWindowsTile = tileApps.contains(app.appId)
         let ownRule = ownRuleIndexIfAny(app)
-        result.isConfigured = ownRule != nil || hasOtherWindowsSettings(app) || scratchpadName(appId: app.appId) != nil
+        result.isConfigured = ownRule != nil || hasOtherWindowsSettings(app) || scratchpadName(appId: app.appId) != nil || focusAppKey(for: app) != nil
         if scratchpadName(appId: app.appId) != nil {
             result.layout = .popup
             result.hasOwnLayout = true
@@ -224,10 +254,11 @@ extension ConfigDocument {
         }
     }
 
-    /// Removes what's only about this app: its own rules, pop-up and settings for its other windows. Rules shared with
-    /// other apps stay
+    /// Removes what's only about this app: its own rules, pop-up, jump shortcut, and settings for its other windows.
+    /// Rules shared with other apps stay
     @MainActor mutating func resetApp(_ app: AppIdentity, knownApps: [AppIdentity]) {
         if let scratchpad = scratchpadName(appId: app.appId) { removeScratchpad(scratchpad) }
+        _ = setFocusAppKey(nil, for: app)
         setOtherWindowsTile(false, of: app)
         setCallsFollow(defaultCallsFollowApps.contains(app.appId), of: app)
         var rules = rules
@@ -248,7 +279,7 @@ extension ConfigDocument {
 
     /// Something that Reset to Default would remove
     @MainActor func hasOwnSettings(_ app: AppIdentity, knownApps: [AppIdentity]) -> Bool {
-        if scratchpadName(appId: app.appId) != nil || hasOtherWindowsSettings(app) { return true }
+        if scratchpadName(appId: app.appId) != nil || focusAppKey(for: app) != nil || hasOtherWindowsSettings(app) { return true }
         return rules.indices.contains { rules[$0].isAppWideRule && rules[$0].targets(app) && !isShared($0, app, knownApps) }
     }
 
@@ -332,8 +363,105 @@ extension ConfigDocument {
             }
         }
         for (_, scratchpad) in scratchpads where !scratchpad.appId.isEmpty { add(app(scratchpad.appId)) }
+        for binding in bindings(mode: mainModeId) {
+            if let query = focusAppQuery(of: binding.commands) {
+                add(resolveApp(query: query, knownApps: knownApps))
+            }
+        }
         for appId in tileApps + callsFollowApps.filter({ !defaultCallsFollowApps.contains($0) }) { add(app(appId)) }
         return result
+    }
+
+    // MARK: - App shortcuts (focus-app & scratchpad)
+
+    /// Resolves a `focus-app` query (bundle ID or app name) to a known `AppIdentity` when possible
+    func resolveApp(query: String, knownApps: [AppIdentity]) -> AppIdentity {
+        if let exact = knownApps.first(where: { $0.appId == query }) { return exact }
+        if let ciBundle = knownApps.first(where: { $0.appId.caseInsensitiveCompare(query) == .orderedSame }) { return ciBundle }
+        if let byName = knownApps.first(where: { $0.name.caseInsensitiveCompare(query) == .orderedSame }) { return byName }
+        return AppIdentity(appId: query, name: query)
+    }
+
+    /// The main-mode `focus-app` binding targeting `app`, if any
+    func focusAppBinding(for app: AppIdentity, mode: String = mainModeId) -> KeyBindingDraft? {
+        bindings(mode: mode).first { binding in
+            guard let query = focusAppQuery(of: binding.commands) else { return false }
+            return matchesFocusAppQuery(query, bundleId: app.appId, name: app.name)
+        }
+    }
+
+    /// The main-mode `focus-app` shortcut key for `app`
+    func focusAppKey(for app: AppIdentity) -> String? {
+        focusAppBinding(for: app)?.key
+    }
+
+    /// Active app shortcut: `scratchpad` key if the app is a Pop-up, otherwise `focus-app` key
+    func appShortcutKey(for app: AppIdentity) -> String? {
+        if let name = scratchpadName(appId: app.appId) { return scratchpadKey(name) ?? focusAppKey(for: app) }
+        return focusAppKey(for: app)
+    }
+
+    /// Existing binding in `mode` that already uses `key`, ignoring `ignoringKey`
+    func bindingConflict(for key: String, mode: String = mainModeId, ignoringKey: String? = nil) -> KeyBindingDraft? {
+        bindings(mode: mode).first { $0.key == key && $0.key != ignoringKey }
+    }
+
+    /// Assigns or clears (`nil` / empty) the main-mode `focus-app` shortcut for `app`. Returns a conflict message if blocked
+    @discardableResult
+    mutating func setFocusAppKey(_ key: String?, for app: AppIdentity, replaceConflict: Bool = false) -> String? {
+        let oldKey = focusAppKey(for: app)
+        guard let key, !key.isEmpty else {
+            if let oldKey { removeBinding(mode: mainModeId, key: oldKey) }
+            return nil
+        }
+        if key == oldKey { return nil }
+        if let existing = bindingConflict(for: key, ignoringKey: oldKey) {
+            if !replaceConflict {
+                return "\(prettyKey(key)) is already used for: \(existing.commands.joined(separator: ", "))"
+            }
+            removeBinding(mode: mainModeId, key: key)
+        }
+        if let oldKey { removeBinding(mode: mainModeId, key: oldKey) }
+        setBinding(mode: mainModeId, key: key, commands: [formatFocusAppCommand(appId: app.appId)])
+        return nil
+    }
+
+    /// The main-mode shortcut that shows the scratchpad
+    func scratchpadKey(_ name: String) -> String? {
+        bindings(mode: mainModeId).first { $0.commands == ["scratchpad \(name)"] }?.key
+    }
+
+    /// Assigns or clears the main-mode scratchpad shortcut. Returns a conflict message if blocked
+    @discardableResult
+    mutating func setScratchpadKey(_ name: String, _ key: String?, replaceConflict: Bool = false) -> String? {
+        let oldKey = scratchpadKey(name)
+        guard let key, !key.isEmpty else {
+            if let oldKey { removeBinding(mode: mainModeId, key: oldKey) }
+            return nil
+        }
+        if key == oldKey { return nil }
+        if let existing = bindingConflict(for: key, ignoringKey: oldKey), existing.commands != ["scratchpad \(name)"] {
+            if !replaceConflict {
+                return "\(prettyKey(key)) is already used for: \(existing.commands.joined(separator: ", "))"
+            }
+            removeBinding(mode: mainModeId, key: key)
+        }
+        if let oldKey { removeBinding(mode: mainModeId, key: oldKey) }
+        setBinding(mode: mainModeId, key: key, commands: ["scratchpad \(name)"])
+        return nil
+    }
+
+    /// Assigns or clears the appropriate shortcut (`scratchpad` for Pop-up apps, `focus-app` otherwise)
+    @discardableResult
+    mutating func setAppShortcutKey(_ key: String?, for app: AppIdentity, replaceConflict: Bool = false) -> String? {
+        if let name = scratchpadName(appId: app.appId) {
+            let result = setScratchpadKey(name, key, replaceConflict: replaceConflict)
+            if result == nil, let stray = focusAppKey(for: app) {
+                removeBinding(mode: mainModeId, key: stray)
+            }
+            return result
+        }
+        return setFocusAppKey(key, for: app, replaceConflict: replaceConflict)
     }
 
     // MARK: - Other windows
@@ -343,6 +471,17 @@ extension ConfigDocument {
 
     /// Apps whose call windows follow the user. Teams and Zoom, unless the config says otherwise
     var callsFollowApps: [String] { appList("calls-follow-apps") ?? defaultCallsFollowApps }
+
+    /// Global convenience toggle: true when at least one calling app auto-pins its meeting/call windows
+    var isCallsFollowEnabled: Bool { !callsFollowApps.isEmpty }
+
+    mutating func setCallsFollowEnabled(_ isOn: Bool) {
+        if isOn {
+            if callsFollowApps.isEmpty { set(["extra-windows", "calls-follow-apps"], nil) } // Restores defaults (Teams & Zoom)
+        } else {
+            set(["extra-windows", "calls-follow-apps"], .array([]))
+        }
+    }
 
     mutating func setOtherWindowsTile(_ isOn: Bool, of app: AppIdentity) {
         setAppList("tile-apps", tileApps, app.appId, isOn, default: [])

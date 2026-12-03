@@ -8,10 +8,22 @@ struct ShortcutsPane: View {
     @State private var mode = mainModeId
     @State private var search = ""
     @State private var newShortcut: NewShortcut? = nil
+    @State private var showAppPicker = false
+    @State private var pendingApp: AppIdentity? = nil
 
     var body: some View {
         let rows = filteredRows
-        SettingsPane(title: "Shortcuts", subtitle: "Click a shortcut to change it. They work in every app.") {
+        let appItems = filteredAppShortcuts
+        let groups: [ShortcutMeaning.Group] = mode == mainModeId
+            ? [.moveAround, .arrange, .other]
+            : ShortcutMeaning.Group.allCases
+
+        SettingsPane(
+            title: "Shortcuts",
+            subtitle: "Jump directly to apps, switch workspaces, and arrange windows. Click any key to change it.",
+        ) {
+            addMenu
+        } content: {
             Section {
                 HStack(spacing: 10) {
                     if model.doc.modeNames.count > 1 {
@@ -23,33 +35,121 @@ struct ShortcutsPane: View {
                         .fixedSize()
                     }
                     Spacer()
-                    TextField("Search", text: $search, prompt: Text("Search shortcuts"))
+                    TextField("Search", text: $search, prompt: Text("Search shortcuts or apps"))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 220)
-                    addMenu
+                        .frame(maxWidth: 230)
                 }
                 if mode != mainModeId {
                     Text("These shortcuts work after a shortcut switches to “\(mode)”. Most of them switch back afterwards.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            if rows.isEmpty {
+
+            if mode == mainModeId && (search.trimmingCharacters(in: .whitespaces).isEmpty || !appItems.isEmpty || pendingApp != nil) {
+                Section {
+                    if appItems.isEmpty && pendingApp == nil {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bolt.circle")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                            RowLabel(
+                                title: "No app jump shortcuts yet",
+                                detail: "Assign keys like ⌃⌥⌘A to jump straight to an app (~15 ms, never hides on a second press).",
+                            )
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        ForEach(appItems) { item in
+                            AppShortcutRowView(model: model, item: item)
+                        }
+                    }
+
+                    if let pending = pendingApp {
+                        PendingAppShortcutRow(
+                            model: model,
+                            app: pending,
+                            onDone: { pendingApp = nil },
+                            onCancel: { pendingApp = nil },
+                        )
+                    }
+
+                    HStack {
+                        Button {
+                            showAppPicker = true
+                        } label: {
+                            Label("Add App Shortcut…", systemImage: "plus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .popover(isPresented: $showAppPicker, arrowEdge: .bottom) {
+                            AppPicker(model: model, excluded: Set(allAppShortcuts.map(\.app.appId))) { picked in
+                                showAppPicker = false
+                                search = ""
+                                pendingApp = picked
+                            }
+                        }
+                        Spacer()
+                        Text("Tip: if another launcher still intercepts a chord, click the slider icon while recording.")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                } header: {
+                    Text("Jump to App")
+                } footer: {
+                    Text("Synced with the Apps tab. Normal apps switch directly without hiding on a second press; Pop-up apps summon over your current workspace.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            let visibleGroups = groups.filter { group in rows.contains { $0.group == group } }
+            if visibleGroups.isEmpty && (mode != mainModeId || (appItems.isEmpty && pendingApp == nil)) {
                 Section {
                     Text(search.isEmpty ? "No shortcuts yet" : "No shortcuts match “\(search)”").foregroundStyle(.secondary)
                 }
             }
-            ForEach(ShortcutMeaning.Group.allCases, id: \.self) { group in
+
+            ForEach(visibleGroups, id: \.self) { group in
                 let groupRows = rows.filter { $0.group == group }
-                if !groupRows.isEmpty {
-                    Section(group.title) {
-                        ForEach(groupRows) { row in ShortcutRowView(model: model, mode: mode, row: row) }
-                    }
+                Section(group.title) {
+                    ForEach(groupRows) { row in ShortcutRowView(model: model, mode: mode, row: row) }
                 }
             }
         }
+        .onAppear { model.refreshEnvironment() }
         .onChangeCompat(of: model.doc.modeNames) { if !$0.contains(mode) { mode = mainModeId } }
         .sheet(item: $newShortcut) { NewShortcutSheet(model: model, mode: mode, shortcut: $0) }
+    }
+
+    private var allAppShortcuts: [AppShortcutItem] {
+        var items: [AppShortcutItem] = []
+        for binding in model.doc.bindings(mode: mainModeId) {
+            if let query = focusAppQuery(of: binding.commands) {
+                let app = model.doc.resolveApp(query: query, knownApps: model.knownApps)
+                items.append(AppShortcutItem(id: "focus:\(binding.key)", app: app, binding: binding, isPopup: false))
+            } else if let meaning = shortcutMeaning(binding.commands), meaning.family.hasPrefix("scratchpad ") {
+                let padName = String(meaning.family.dropFirst("scratchpad ".count))
+                let appId = model.doc.scratchpads.first { $0.name == padName }?.scratchpad.appId ?? padName
+                let app = model.app(appId)
+                items.append(AppShortcutItem(id: "pad:\(binding.key)", app: app, binding: binding, isPopup: true))
+            }
+        }
+        return items.sorted { $0.app.name.localizedCaseInsensitiveCompare($1.app.name) == .orderedAscending }
+    }
+
+    private var filteredAppShortcuts: [AppShortcutItem] {
+        let query = search.trimmingCharacters(in: .whitespaces).lowercased()
+        if query.isEmpty { return allAppShortcuts }
+        return allAppShortcuts.filter { item in
+            item.app.name.lowercased().contains(query) ||
+                item.app.appId.lowercased().contains(query) ||
+                item.binding.key.lowercased().contains(query) ||
+                prettyKey(item.binding.key).lowercased().contains(query) ||
+                (item.isPopup && "pop-up scratchpad overlay".contains(query))
+        }
     }
 
     private var filteredRows: [ShortcutRow] {
@@ -58,23 +158,27 @@ struct ShortcutsPane: View {
         if query.isEmpty { return rows }
         return rows.filter { row in
             row.title.lowercased().contains(query) ||
-                row.bindings.contains { $0.key.contains(query) || prettyKey($0.key).lowercased().contains(query) || $0.commands.joined().contains(query) }
+                row.bindings.contains { $0.key.lowercased().contains(query) || prettyKey($0.key).lowercased().contains(query) || $0.commands.joined().lowercased().contains(query) }
         }
     }
 
     private var addMenu: some View {
         Menu {
+            if mode == mainModeId {
+                Button("Jump to an App…") { showAppPicker = true }
+                Divider()
+            }
             Button("Show the Window Panel") { newShortcut = NewShortcut(title: "Show the window panel", commands: ["window-panel"]) }
             Button("Float or Tile the Window") { newShortcut = NewShortcut(title: "Float or tile the window", commands: ["layout floating tiling"]) }
-            Button("Keep the Window on Every Workspace") { newShortcut = NewShortcut(title: "Keep the window on every workspace", commands: ["sticky"]) }
+            Button("Pin on Every Workspace") { newShortcut = NewShortcut(title: "Pin on every workspace", commands: ["sticky"]) }
             Button("Fill the Screen") { newShortcut = NewShortcut(title: "Fill the screen", commands: ["fullscreen"]) }
             Button("Reload the Config") { newShortcut = NewShortcut(title: "Reload the config", commands: ["reload-config"]) }
             let pads = model.doc.scratchpads.filter { model.doc.scratchpadKey($0.name) == nil }
             if !pads.isEmpty {
                 Divider()
                 ForEach(pads, id: \.name) { pad in
-                    Button("Show or Hide \(model.app(pad.scratchpad.appId).name)") {
-                        newShortcut = NewShortcut(title: "Show or hide \(model.app(pad.scratchpad.appId).name)", commands: ["scratchpad \(pad.name)"])
+                    Button("Pop-up \(model.app(pad.scratchpad.appId).name)") {
+                        newShortcut = NewShortcut(title: "Pop-up \(model.app(pad.scratchpad.appId).name)", commands: ["scratchpad \(pad.name)"])
                     }
                 }
             }
@@ -83,7 +187,6 @@ struct ShortcutsPane: View {
         } label: {
             Label("Add Shortcut", systemImage: "plus")
         }
-        .menuIndicator(.hidden)
         .fixedSize()
     }
 
@@ -92,30 +195,149 @@ struct ShortcutsPane: View {
     }
 }
 
+private struct AppShortcutItem: Identifiable {
+    let id: String
+    let app: AppIdentity
+    let binding: KeyBindingDraft
+    let isPopup: Bool
+}
+
+private struct AppShortcutRowView: View {
+    @ObservedObject var model: SettingsModel
+    let item: AppShortcutItem
+
+    var body: some View {
+        let behavior = model.doc.behavior(of: item.app)
+        HStack(spacing: 10) {
+            Image(nsImage: model.icon(item.app.appId))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(item.app.name).font(.body.weight(.medium)).lineLimit(1)
+                    if item.isPopup {
+                        Text("Pop-up")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.teal)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.teal.opacity(0.14)))
+                    }
+                }
+                Text(subtitle(behavior: behavior))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            KeyRecorder(
+                model: model,
+                notation: item.binding.key,
+                onClear: { model.doc.removeBinding(mode: mainModeId, key: item.binding.key) },
+                conflictDescription: { candidate in
+                    guard let existing = model.doc.bindingConflict(for: candidate, ignoringKey: item.binding.key) else { return nil }
+                    return model.describeBinding(existing)
+                },
+            ) { recorded in
+                if let existing = model.doc.bindingConflict(for: recorded, ignoringKey: item.binding.key) {
+                    model.doc.removeBinding(mode: mainModeId, key: existing.key)
+                }
+                model.doc.renameBinding(mode: mainModeId, from: item.binding.key, to: recorded)
+            }
+        }
+        .contextMenu {
+            Button("Show in Apps") {
+                model.highlightedAppId = item.app.appId
+                model.section = .apps
+            }
+            Divider()
+            Button("Remove Shortcut", role: .destructive) {
+                model.doc.removeBinding(mode: mainModeId, key: item.binding.key)
+            }
+        }
+    }
+
+    private func subtitle(behavior: AppBehavior) -> String {
+        if item.isPopup { return "Summons centered over current workspace" }
+        if behavior.alwaysSticky { return "Pinned across all workspaces" }
+        if let ws = behavior.workspace { return "Workspace \(ws) · launches if closed" }
+        return "Launches if closed"
+    }
+}
+
+private struct PendingAppShortcutRow: View {
+    @ObservedObject var model: SettingsModel
+    let app: AppIdentity
+    let onDone: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: model.icon(app.appId))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(app.name).font(.body.weight(.medium))
+                Text("Press a shortcut to jump to \(app.name)")
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+            }
+            Spacer()
+            KeyRecorder(
+                model: model,
+                notation: "",
+                startRecording: true,
+                placeholder: "+ Shortcut",
+                conflictDescription: { candidate in
+                    guard let existing = model.doc.bindingConflict(for: candidate) else { return nil }
+                    return model.describeBinding(existing)
+                },
+            ) { recorded in
+                _ = model.doc.setAppShortcutKey(recorded, for: app, replaceConflict: true)
+                onDone()
+            }
+            Button(action: onCancel) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Cancel")
+        }
+    }
+}
+
 private struct ShortcutRowView: View {
     @ObservedObject var model: SettingsModel
     let mode: String
     let row: ShortcutRow
     @State private var showEditor = false
-    @State private var problem: String? = nil
 
     var body: some View {
         HStack(spacing: 10) {
-            if let appId = scratchpadAppId {
-                Image(nsImage: model.icon(appId)).resizable().frame(width: 20, height: 20)
+            if let app = resolvedApp {
+                Image(nsImage: model.icon(app.appId)).resizable().frame(width: 20, height: 20)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                if row.isCustom {
-                    Text(row.title).font(.system(.callout, design: .monospaced)).lineLimit(2)
-                } else {
-                    Text(title)
-                }
-                if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+            if row.isCustom {
+                Text(row.title).font(.system(.callout, design: .monospaced)).lineLimit(2)
+            } else {
+                Text(displayTitle)
             }
             Spacer()
             if row.bindings.count == 1 && !row.isCustom {
                 let binding = row.bindings[0]
-                KeyRecorder(model: model, notation: binding.key) { problem = rename(binding.key, to: $0) }
+                KeyRecorder(
+                    model: model,
+                    notation: binding.key,
+                    onClear: { model.doc.removeBinding(mode: mode, key: binding.key) },
+                    conflictDescription: { candidate in
+                        guard let existing = model.doc.bindingConflict(for: candidate, mode: mode, ignoringKey: binding.key) else { return nil }
+                        return model.describeBinding(existing)
+                    },
+                ) { newKey in
+                    replaceAndRenameBinding(model, mode: mode, from: binding.key, to: newKey)
+                }
             } else {
                 Button {
                     showEditor = true
@@ -136,33 +358,42 @@ private struct ShortcutRowView: View {
         }
     }
 
-    private var title: String {
-        guard let pad = scratchpadName else { return row.title }
-        return "Show or hide \(model.app(model.doc.scratchpads.first { $0.name == pad }?.scratchpad.appId ?? pad).name)"
+    private var displayTitle: String {
+        if let pad = scratchpadName {
+            let appId = model.doc.scratchpads.first { $0.name == pad }?.scratchpad.appId ?? pad
+            return "Pop-up \(model.app(appId).name)"
+        }
+        if let query = focusAppRowQuery {
+            return "Jump to \(model.doc.resolveApp(query: query, knownApps: model.knownApps).name)"
+        }
+        return row.title
     }
 
     private var scratchpadName: String? {
         row.id.hasPrefix("scratchpad ") ? String(row.id.dropFirst("scratchpad ".count)) : nil
     }
 
-    private var scratchpadAppId: String? {
-        scratchpadName.flatMap { name in model.doc.scratchpads.first { $0.name == name }?.scratchpad.appId }
+    private var focusAppRowQuery: String? {
+        row.id.hasPrefix("focus-app ") ? String(row.id.dropFirst("focus-app ".count)) : nil
     }
 
-    private func rename(_ key: String, to newKey: String) -> String? {
-        renameBinding(model, mode: mode, from: key, to: newKey)
+    private var resolvedApp: AppIdentity? {
+        if let pad = scratchpadName, let appId = model.doc.scratchpads.first(where: { $0.name == pad })?.scratchpad.appId {
+            return model.app(appId)
+        }
+        if let query = focusAppRowQuery {
+            return model.doc.resolveApp(query: query, knownApps: model.knownApps)
+        }
+        return nil
     }
 }
 
-/// Returns a problem, if any
-@MainActor private func renameBinding(_ model: SettingsModel, mode: String, from key: String, to newKey: String) -> String? {
-    if key == newKey { return nil }
-    if let existing = model.doc.bindings(mode: mode).first(where: { $0.key == newKey }) {
-        let what = shortcutMeaning(existing.commands)?.title ?? existing.commands.joined(separator: ", ")
-        return "\(prettyKey(newKey)) is already used to \(what.prefix(1).lowercased() + what.dropFirst())"
+@MainActor private func replaceAndRenameBinding(_ model: SettingsModel, mode: String, from key: String, to newKey: String) {
+    if key == newKey { return }
+    if let existing = model.doc.bindingConflict(for: newKey, mode: mode, ignoringKey: key) {
+        model.doc.removeBinding(mode: mode, key: existing.key)
     }
     model.doc.renameBinding(mode: mode, from: key, to: newKey)
-    return nil
 }
 
 /// The keys of a family of shortcuts, e.g. ⌥ H J K L, or ⌥ 1 … 5
@@ -201,7 +432,6 @@ private struct ShortcutEditor: View {
     @ObservedObject var model: SettingsModel
     let mode: String
     let row: ShortcutRow
-    @State private var problem: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -211,7 +441,16 @@ private struct ShortcutEditor: View {
                     Text(shortcutMeaning(binding.commands)?.title ?? binding.commands.joined(separator: ", "))
                         .lineLimit(1)
                     Spacer()
-                    KeyRecorder(model: model, notation: binding.key) { problem = renameBinding(model, mode: mode, from: binding.key, to: $0) }
+                    KeyRecorder(
+                        model: model,
+                        notation: binding.key,
+                        conflictDescription: { candidate in
+                            guard let existing = model.doc.bindingConflict(for: candidate, mode: mode, ignoringKey: binding.key) else { return nil }
+                            return model.describeBinding(existing)
+                        },
+                    ) { newKey in
+                        replaceAndRenameBinding(model, mode: mode, from: binding.key, to: newKey)
+                    }
                     Button {
                         model.doc.removeBinding(mode: mode, key: binding.key)
                     } label: {
@@ -227,7 +466,6 @@ private struct ShortcutEditor: View {
                     ))
                 }
             }
-            if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
         }
         .padding(16)
         .frame(width: row.isCustom ? 460 : 380)
@@ -263,7 +501,7 @@ private struct NewShortcutSheet: View {
                         KeyRecorder(model: model, notation: key, startRecording: true) { key = $0 }
                     }
                     if let existing = model.doc.bindings(mode: mode).first(where: { $0.key == key }) {
-                        Text("Already used for: \(shortcutMeaning(existing.commands)?.title ?? existing.commands.joined(separator: ", "))")
+                        Text("Already used for: \(model.describeBinding(existing))")
                             .foregroundStyle(.red).font(.callout)
                     }
                 }

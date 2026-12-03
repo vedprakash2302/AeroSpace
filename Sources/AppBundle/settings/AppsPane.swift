@@ -2,193 +2,586 @@ import AppKit
 import Common
 import SwiftUI
 
+private enum AppsFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case shortcuts = "Shortcuts"
+    case tiled = "Tiled"
+    case floating = "Floating"
+    case popup = "Pop-up"
+
+    var id: String { rawValue }
+}
+
 struct AppsPane: View {
     @ObservedObject var model: SettingsModel
-    @State private var selectedAppId: String? = nil
-    /// Apps added with +, shown until they're configured
+    /// Apps added with +, kept visible until configured
     @State private var addedAppIds: [String] = []
+    @State private var filter: AppsFilter = .all
+    @State private var search = ""
     @State private var showAppPicker = false
     @State private var showAllRules = false
+    @State private var exceptionsApp: AppIdentity? = nil
 
-    private var apps: [AppIdentity] {
+    private var allApps: [AppIdentity] {
         var result = model.doc.configuredApps(knownApps: model.knownApps)
-        for appId in addedAppIds where !result.contains(where: { $0.appId == appId }) { result.append(model.app(appId)) }
-        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        for appId in addedAppIds where !result.contains(where: { $0.appId == appId }) {
+            result.append(model.app(appId))
+        }
+        if let highlighted = model.highlightedAppId, !result.contains(where: { $0.appId == highlighted }) {
+            result.append(model.app(highlighted))
+        }
+        return result.sorted { lhs, rhs in
+            let lHasKey = model.doc.appShortcutKey(for: lhs) != nil
+            let rHasKey = model.doc.appShortcutKey(for: rhs) != nil
+            if lHasKey != rHasKey { return lHasKey }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    private var filteredApps: [AppIdentity] {
+        let query = search.trimmingCharacters(in: .whitespaces)
+        return allApps.filter { app in
+            let behavior = model.doc.behavior(of: app)
+            let matchesFilter: Bool = switch filter {
+                case .all: true
+                case .shortcuts: model.doc.appShortcutKey(for: app) != nil
+                case .tiled: behavior.layout == .tile
+                case .floating: behavior.layout == .float
+                case .popup: behavior.layout == .popup
+            }
+            if !matchesFilter { return false }
+            if query.isEmpty { return true }
+            return app.name.localizedCaseInsensitiveContains(query) || app.appId.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var visibleFilters: [AppsFilter] {
+        let hasPopup = allApps.contains { model.doc.behavior(of: $0).layout == .popup }
+        return hasPopup ? AppsFilter.allCases : AppsFilter.allCases.filter { $0 != .popup }
     }
 
     var body: some View {
-        let apps = apps
-        HStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    PaneHeader(title: "Apps", subtitle: "Choose where each app opens and how its windows behave.")
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 108, maximum: 140), spacing: 10)], spacing: 10) {
-                        ForEach(apps) { app in
-                            AppTile(
-                                model: model,
-                                app: app,
-                                isSelected: app.appId == selectedAppId,
-                            ) { select(app.appId) }
-                                .contextMenu {
-                                    Button("Reset to Default") { reset(app) }
-                                }
+        let apps = filteredApps
+        VStack(spacing: 0) {
+            PaneHeaderBar(
+                title: "Apps",
+                subtitle: "Placement, home workspace, and jump shortcut — all in one row.",
+            ) {
+                Button {
+                    showAppPicker = true
+                } label: {
+                    Label("Add App", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .popover(isPresented: $showAppPicker, arrowEdge: .bottom) {
+                    AppPicker(model: model, excluded: Set(allApps.map(\.appId))) { picked in
+                        showAppPicker = false
+                        if !addedAppIds.contains(picked.appId) { addedAppIds.append(picked.appId) }
+                        filter = .all
+                        search = ""
+                        model.highlightedAppId = picked.appId
+                    }
+                }
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        filterToolbar
+
+                        if apps.isEmpty {
+                            emptyState
+                        } else {
+                            appsTable(apps)
                         }
-                        AddAppTile { showAppPicker = true }
-                            .popover(isPresented: $showAppPicker, arrowEdge: .bottom) {
-                                AppPicker(model: model, excluded: Set(apps.map(\.appId))) { app in
-                                    showAppPicker = false
-                                    if !addedAppIds.contains(app.appId) { addedAppIds.append(app.appId) }
-                                    select(app.appId)
-                                }
-                            }
+
+                        EveryOtherAppBar(model: model)
+                        footerBar
                     }
-                    EveryOtherAppCard(model: model)
-                    rulesFooter
+                    .padding(20)
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 24)
-            }
-            .frame(minWidth: 360, maxWidth: .infinity)
-            Divider()
-            Group {
-                if let appId = selectedAppId {
-                    AppDetail(model: model, app: model.app(appId))
-                        .id(appId)
-                } else {
-                    VStack(spacing: 8) {
-                        Image(systemName: "square.grid.2x2").font(.system(size: 34, weight: .light)).foregroundStyle(.tertiary)
-                        Text("Select an app").foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChangeCompat(of: model.highlightedAppId) { target in
+                    guard let target else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(target, anchor: .center) }
                 }
             }
-            .frame(width: 330)
         }
         .onAppear {
             model.refreshEnvironment()
-            if selectedAppId == nil { selectedAppId = apps.first?.appId }
         }
         .sheet(isPresented: $showAllRules) { AllRulesSheet(model: model) }
+        .sheet(item: $exceptionsApp) { app in ExceptionsSheet(model: model, app: app) }
     }
 
-    @ViewBuilder private var rulesFooter: some View {
-        let others = model.doc.otherRuleIndices(knownApps: model.knownApps).count
-        HStack {
-            Text(others == 0
-                ? "Behind the scenes, these settings are window rules in your config."
-                : "\(others) more rule\(others == 1 ? "" : "s") apply to some windows, e.g. by workspace or with a command.")
-                .font(.callout).foregroundStyle(.secondary)
-            Spacer()
-            Button("All Rules…") { showAllRules = true }
+    private var filterToolbar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                ForEach(visibleFilters) { tab in
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) { filter = tab }
+                    } label: {
+                        Text(tab.rawValue)
+                            .font(.callout.weight(filter == tab ? .semibold : .regular))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .foregroundStyle(filter == tab ? .primary : .secondary)
+                            .background(
+                                Capsule().fill(filter == tab ? Color.primary.opacity(0.1) : .clear),
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Spacer(minLength: 8)
+            TextField("Filter", text: $search, prompt: Text("Filter apps"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 190)
         }
     }
 
-    private func select(_ appId: String) {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { selectedAppId = appId }
+    private func appsTable(_ apps: [AppIdentity]) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("APP")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("PLACEMENT")
+                    .frame(width: 174, alignment: .leading)
+                Text("WHERE")
+                    .frame(width: 96, alignment: .leading)
+                Text("SHORTCUT")
+                    .frame(width: 126, alignment: .trailing)
+                Color.clear.frame(width: 24, height: 1)
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.035))
+
+            Divider().opacity(0.6)
+
+            ForEach(Array(apps.enumerated()), id: \.element.appId) { index, app in
+                AppRow(
+                    model: model,
+                    app: app,
+                    isHighlighted: model.highlightedAppId == app.appId,
+                    onOpenExceptions: { exceptionsApp = app },
+                    onReset: {
+                        model.doc.resetApp(app, knownApps: model.knownApps)
+                        addedAppIds.removeAll { $0 == app.appId }
+                        if model.highlightedAppId == app.appId { model.highlightedAppId = nil }
+                    },
+                )
+                .id(app.appId)
+                if index < apps.count - 1 {
+                    Divider().opacity(0.45).padding(.leading, 50)
+                }
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6)),
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75),
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private func reset(_ app: AppIdentity) {
-        model.doc.resetApp(app, knownApps: model.knownApps)
-        addedAppIds.removeAll { $0 == app.appId }
+    private var emptyState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "square.grid.2x2")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(search.isEmpty ? "No apps in this view" : "No apps match “\(search)”")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.secondary)
+            if filter == .shortcuts {
+                Text("Click + Shortcut on any app to switch directly to it in ~15 ms without hiding on a second press.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.025)),
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75),
+        )
+    }
+
+    private var footerBar: some View {
+        let others = model.doc.otherRuleIndices(knownApps: model.knownApps).count
+        return HStack(spacing: 8) {
+            Text("Tile = workspace layout · Float = free (or pinned to all) · Pop-up = quick overlay, hides on click away")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Button(others == 0 ? "All Rules…" : "All Rules (\(others) more)…") {
+                showAllRules = true
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+        }
     }
 }
 
-private struct AppTile: View {
+private struct AppRow: View {
     @ObservedObject var model: SettingsModel
     let app: AppIdentity
-    let isSelected: Bool
-    let action: () -> Void
+    let isHighlighted: Bool
+    let onOpenExceptions: () -> Void
+    let onReset: () -> Void
+
     @State private var isHovered = false
+    @State private var showPopupSize = false
 
     var body: some View {
         let behavior = model.doc.behavior(of: app)
-        let pill = summary(behavior)
-        VStack(spacing: 7) {
-            Image(nsImage: model.icon(app.appId))
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 52, height: 52)
-                .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
-                .scaleEffect(isHovered ? 1.05 : 1)
-            Text(app.name)
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Text(pill.text)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2.5)
-                .foregroundStyle(pill.color)
-                .background(Capsule().fill(pill.color.opacity(0.14)))
+        let shortcut = model.doc.appShortcutKey(for: app) ?? ""
+
+        HStack(spacing: 10) {
+            // 1. App identity
+            HStack(spacing: 10) {
+                Image(nsImage: model.icon(app.appId))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 28, height: 28)
+                    .opacity(isInstalled ? 1 : 0.55)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 5) {
+                        Text(app.name)
+                            .font(.body.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if model.runningAppIds.contains(app.appId) {
+                            Circle()
+                                .fill(Color.green.opacity(0.85))
+                                .frame(width: 5.5, height: 5.5)
+                                .help("Running")
+                        }
+                    }
+                    Text(statusLine(behavior: behavior, hasShortcut: !shortcut.isEmpty))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(isInstalled ? app.appId : "\(app.appId) isn't installed")
+
+            // 2. Placement (Tile | Float | Pop-up)
+            Picker("Placement", selection: layoutBinding) {
+                Text("Tile").tag(AppBehavior.Layout.tile)
+                Text("Float").tag(AppBehavior.Layout.float)
+                Text("Pop-up").tag(AppBehavior.Layout.popup)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 174)
+            .help(placementHelp(behavior.layout))
+
+            // 3. Where (adapts cleanly to Tile, Float, or Pop-up)
+            whereControl(behavior: behavior)
+                .frame(width: 96, alignment: .leading)
+
+            // 4. Jump / Pop-up Shortcut (focus-app or scratchpad)
+            KeyRecorder(
+                model: model,
+                notation: shortcut,
+                placeholder: "+ Shortcut",
+                onClear: { _ = model.doc.setAppShortcutKey(nil, for: app) },
+                conflictDescription: { candidate in
+                    guard let existing = model.doc.bindingConflict(for: candidate, ignoringKey: shortcut.isEmpty ? nil : shortcut) else {
+                        return nil
+                    }
+                    return model.describeBinding(existing)
+                },
+            ) { recorded in
+                _ = model.doc.setAppShortcutKey(recorded, for: app, replaceConflict: true)
+            }
+            .frame(width: 126, alignment: .trailing)
+
+            // 5. Overflow menu for rare extras
+            Menu {
+                if behavior.layout == .tile {
+                    Toggle("Tile extra windows too", isOn: model.binding(
+                        { $0.behavior(of: app).otherWindowsTile },
+                        { $0.setOtherWindowsTile($1, of: app) },
+                    ))
+                    Divider()
+                }
+                if behavior.layout == .popup {
+                    Button("Overlay Size…") { showPopupSize = true }
+                    Divider()
+                } else {
+                    let exCount = model.doc.exceptionIndices(app).count
+                    Button(exCount > 0 ? "Title Exceptions (\(exCount))…" : "Title Exceptions…") {
+                        onOpenExceptions()
+                    }
+                    Divider()
+                }
+                if let shared = model.doc.sharedRuleName(app, knownApps: model.knownApps) {
+                    Text("Shared rule: “\(shared)”")
+                }
+                Button("Reset to Default", role: .destructive, action: onReset)
+                    .disabled(!model.doc.hasOwnSettings(app, knownApps: model.knownApps))
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 24)
+            .help("More options for \(app.name)")
         }
-        .padding(.vertical, 14)
-        .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.13) : Color.primary.opacity(isHovered ? 0.06 : 0.03)),
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : .clear, lineWidth: 1.5),
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .opacity(isInstalled ? 1 : 0.55)
-        .onHover { hovering in withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering } }
-        .onTapGesture(perform: action)
-        .help(isInstalled ? app.appId : "\(app.appId) isn't installed")
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(app.name), \(pill.text)")
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(.default, action)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(rowBackground)
+        .onHover { isHovered = $0 }
     }
 
-    private var isInstalled: Bool { NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.appId) != nil }
+    private var rowBackground: Color {
+        if isHighlighted { return Color.accentColor.opacity(0.09) }
+        if isHovered { return Color.primary.opacity(0.025) }
+        return .clear
+    }
 
-    private func summary(_ behavior: AppBehavior) -> (text: String, color: Color) {
-        let workspace = behavior.workspace.map { " · \($0)" } ?? ""
+    @ViewBuilder
+    private func whereControl(behavior: AppBehavior) -> some View {
         switch behavior.layout {
             case .popup:
-                let key = model.doc.scratchpadName(appId: app.appId).flatMap { model.doc.scratchpadKey($0) }
-                return ("Pop-up" + (key.map { " " + prettyKey($0) } ?? ""), .teal)
-            case .float: return ("Floats" + workspace, .blue)
-            case .tile: return ("Tiles" + workspace, .secondary)
+                if let name = model.doc.scratchpadName(appId: app.appId),
+                   let pad = model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad
+                {
+                    Button {
+                        showPopupSize = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "rectangle.center.inset.filled")
+                                .font(.caption2)
+                                .foregroundStyle(.teal)
+                            Text("\(pad.widthPercent)×\(pad.heightPercent)%")
+                                .font(.caption.weight(.medium))
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.teal.opacity(0.12)))
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Click to adjust Pop-up overlay size")
+                    .popover(isPresented: $showPopupSize, arrowEdge: .bottom) {
+                        PopupSizePopover(model: model, scratchpadName: name, appName: app.name)
+                    }
+                }
+            case .tile:
+                Menu {
+                    Button {
+                        model.doc.setWorkspace(nil, of: app, knownApps: model.knownApps)
+                    } label: {
+                        menuCheck("Current workspace", checked: behavior.workspace == nil)
+                    }
+                    Divider()
+                    ForEach(model.workspaceNames, id: \.self) { ws in
+                        Button {
+                            model.doc.setWorkspace(ws, of: app, knownApps: model.knownApps)
+                        } label: {
+                            menuCheck("Workspace \(ws)", checked: behavior.workspace == ws)
+                        }
+                    }
+                } label: {
+                    Text(behavior.workspace.map { "WS \($0)" } ?? "Any")
+                        .font(.caption.weight(behavior.workspace == nil ? .regular : .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(behavior.workspace == nil ? .secondary : .primary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.visible)
+                .controlSize(.small)
+                .fixedSize()
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(wherePillBackground(tint: nil))
+                .help("Workspace where \(app.name) opens")
+            case .float:
+                Menu {
+                    Button {
+                        model.doc.setAlwaysSticky(false, of: app, knownApps: model.knownApps)
+                        model.doc.setWorkspace(nil, of: app, knownApps: model.knownApps)
+                    } label: {
+                        menuCheck("Current workspace", checked: !behavior.alwaysSticky && behavior.workspace == nil)
+                    }
+                    ForEach(model.workspaceNames, id: \.self) { ws in
+                        Button {
+                            model.doc.setAlwaysSticky(false, of: app, knownApps: model.knownApps)
+                            model.doc.setWorkspace(ws, of: app, knownApps: model.knownApps)
+                        } label: {
+                            menuCheck("Workspace \(ws)", checked: !behavior.alwaysSticky && behavior.workspace == ws)
+                        }
+                    }
+                    Divider()
+                    Button {
+                        model.doc.setAlwaysSticky(true, of: app, knownApps: model.knownApps)
+                    } label: {
+                        menuCheck("All workspaces (Pinned)", checked: behavior.alwaysSticky)
+                    }
+                } label: {
+                    if behavior.alwaysSticky {
+                        Label("All", systemImage: "pin.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    } else {
+                        Text(behavior.workspace.map { "WS \($0)" } ?? "Any")
+                            .font(.caption.weight(behavior.workspace == nil ? .regular : .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(behavior.workspace == nil ? .secondary : .primary)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.visible)
+                .controlSize(.small)
+                .fixedSize()
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(wherePillBackground(tint: behavior.alwaysSticky ? .accentColor : nil))
+                .help(behavior.alwaysSticky ? "Floats and stays visible on every workspace" : "Workspace where \(app.name) opens")
+        }
+    }
+
+    private func wherePillBackground(tint: Color?) -> some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill((tint ?? Color.primary).opacity(tint != nil ? 0.14 : 0.065))
+    }
+
+    @ViewBuilder
+    private func menuCheck(_ label: String, checked: Bool) -> some View {
+        if checked {
+            Label(label, systemImage: "checkmark")
+        } else {
+            Text(label)
+        }
+    }
+
+    private var isInstalled: Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.appId) != nil
+    }
+
+    private var layoutBinding: Binding<AppBehavior.Layout> {
+        model.binding({ $0.behavior(of: app).layout }, { $0.setLayout($1, of: app, knownApps: model.knownApps) })
+    }
+
+    private func statusLine(behavior: AppBehavior, hasShortcut: Bool) -> String {
+        if behavior.layout == .popup {
+            return "Overlay · hides on click away"
+        }
+        if behavior.alwaysSticky {
+            return "Pinned across all workspaces"
+        }
+        let count = model.windowCounts[app.appId] ?? 0
+        var parts: [String] = []
+        if count > 0 {
+            parts.append("\(count) window\(count == 1 ? "" : "s")")
+        } else if model.runningAppIds.contains(app.appId) {
+            parts.append("Running")
+        } else if !isInstalled {
+            parts.append("Not installed")
+        } else if hasShortcut {
+            parts.append("Launches on shortcut")
+        } else {
+            parts.append("Not running")
+        }
+        if behavior.layout == .tile && behavior.otherWindowsTile {
+            parts.append("extra windows tile")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func placementHelp(_ layout: AppBehavior.Layout) -> String {
+        switch layout {
+            case .tile: "Tile: arranged automatically inside its workspace's grid or accordion."
+            case .float: "Float: free window you can move anywhere (or pin across all workspaces)."
+            case .popup: "Pop-up: summons centered over your current workspace; hides when you press its key again or click away."
         }
     }
 }
 
-private struct AddAppTile: View {
-    let action: () -> Void
-    @State private var isHovered = false
+private struct PopupSizePopover: View {
+    @ObservedObject var model: SettingsModel
+    let scratchpadName: String
+    let appName: String
 
     var body: some View {
-        VStack(spacing: 7) {
-            Image(systemName: "plus")
-                .font(.system(size: 20, weight: .medium))
+        VStack(alignment: .leading, spacing: 10) {
+            Text("\(appName) Pop-up Size").font(.headline)
+            Text("Summons centered over your current workspace without switching rooms. Press its shortcut again or click away to hide.")
+                .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(width: 52, height: 52)
-                .background(Circle().fill(Color.primary.opacity(0.06)))
-            Text("Add App").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-            Text(" ").font(.caption).padding(.vertical, 2.5)
+                .fixedSize(horizontal: false, vertical: true)
+            PercentSlider(title: "Width", value: binding(\.widthPercent))
+            PercentSlider(title: "Height", value: binding(\.heightPercent))
         }
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(isHovered ? 0.3 : 0.15), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3])),
+        .padding(14)
+        .frame(width: 280)
+    }
+
+    private func binding(_ keyPath: WritableKeyPath<Scratchpad, Int>) -> Binding<Double> {
+        model.binding(
+            { Double($0.scratchpads.first { $0.name == scratchpadName }?.scratchpad[keyPath: keyPath] ?? 70) },
+            { doc, value in
+                guard var pad = doc.scratchpads.first(where: { $0.name == scratchpadName })?.scratchpad else { return }
+                pad[keyPath: keyPath] = Int(value)
+                doc.setScratchpad(scratchpadName, pad)
+            },
         )
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onHover { isHovered = $0 }
-        .onTapGesture(perform: action)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Add App")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction(.default, action)
     }
 }
 
-/// Picks an installed or running app
+private struct EveryOtherAppBar: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "squares.leading.rectangle")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(width: 28)
+            RowLabel(
+                title: "Every other app",
+                detail: "Default placement for apps not listed above",
+            )
+            Spacer()
+            Picker("Every other app", selection: model.binding({ $0.everyOtherAppFloats }, { $0.setEveryOtherAppFloats($1) })) {
+                Text("Tile").tag(false)
+                Text("Float").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+    }
+}
+
+/// Picks an installed or running app (Running apps pinned first)
 struct AppPicker: View {
     @ObservedObject var model: SettingsModel
     let excluded: Set<String>
@@ -206,10 +599,13 @@ struct AppPicker: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(nsImage: model.icon(app.appId)).resizable().frame(width: 22, height: 22)
-                        Text(app.name)
+                        Text(app.name).lineLimit(1)
                         Spacer()
                         if model.runningAppIds.contains(app.appId) {
-                            Text("Running").font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Circle().fill(.green).frame(width: 5, height: 5)
+                                Text("Running").font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .contentShape(Rectangle())
@@ -230,172 +626,6 @@ struct AppPicker: View {
     }
 }
 
-private struct EveryOtherAppCard: View {
-    @ObservedObject var model: SettingsModel
-
-    var body: some View {
-        HStack(spacing: 12) {
-            IconBadge(systemImage: "square.grid.3x3.square", color: .gray, size: 30)
-            RowLabel(title: "Every other app", detail: "How windows of apps without settings of their own open")
-            Spacer()
-            Picker("Every other app", selection: model.binding({ $0.everyOtherAppFloats }, { $0.setEveryOtherAppFloats($1) })) {
-                Text("Tile").tag(false)
-                Text("Float").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-        }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.04)))
-    }
-}
-
-private struct AppDetail: View {
-    @ObservedObject var model: SettingsModel
-    let app: AppIdentity
-    @State private var showExceptions = false
-    @State private var shortcutProblem: String? = nil
-
-    var body: some View {
-        let behavior = model.doc.behavior(of: app)
-        Form {
-            Section {
-                HStack(spacing: 12) {
-                    Image(nsImage: model.icon(app.appId)).resizable().interpolation(.high).frame(width: 56, height: 56)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(app.name).font(.title3.weight(.semibold)).lineLimit(2)
-                        Text(status).font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-            Section {
-                Picker("Windows", selection: layoutBinding) {
-                    Text("Tile").tag(AppBehavior.Layout.tile)
-                    Text("Float").tag(AppBehavior.Layout.float)
-                    Text("Pop-up").tag(AppBehavior.Layout.popup)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                Text(layoutHint(behavior)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if behavior.layout == .tile {
-                    Picker(selection: model.binding({ $0.behavior(of: app).otherWindowsTile }, { $0.setOtherWindowsTile($1, of: app) })) {
-                        Text("Float").tag(false)
-                        Text("Tile like the main window").tag(true)
-                    } label: {
-                        RowLabel(
-                            title: "Other windows",
-                            detail: behavior.otherWindowsTile
-                                ? "A second window takes a tile too."
-                                : "A second window, like an email you're writing, floats over the tiles at its own size.",
-                        )
-                    }
-                }
-            } header: {
-                Text("Windows")
-            }
-            if behavior.layout == .popup, let name = model.doc.scratchpadName(appId: app.appId) {
-                popupSection(name)
-            } else {
-                Section("Opens on") {
-                    FlowLayout(spacing: 6) {
-                        ForEach(model.workspaceNames, id: \.self) { workspace in
-                            Chip(title: workspace, isSelected: behavior.workspace == workspace) { setWorkspace(workspace) }
-                        }
-                        Chip(title: "Current workspace", isSelected: behavior.workspace == nil, isWide: true) { setWorkspace(nil) }
-                    }
-                    .padding(.vertical, 2)
-                }
-                Section {
-                    Toggle(isOn: model.binding({ $0.behavior(of: app).alwaysSticky }, { $0.setAlwaysSticky($1, of: app, knownApps: model.knownApps) })) {
-                        RowLabel(title: "On every workspace", detail: "Its windows float and stay visible when you switch workspaces")
-                    }
-                    Toggle(isOn: model.binding({ $0.behavior(of: app).callsFollow }, { $0.setCallsFollow($1, of: app) })) {
-                        RowLabel(title: "Calls follow me", detail: "Meeting and call windows float in the bottom-right corner, on every workspace")
-                    }
-                }
-            }
-            Section {
-                Button("Exceptions for Some Windows…") { showExceptions = true }
-                if model.doc.hasOwnSettings(app, knownApps: model.knownApps) {
-                    Button("Reset to Default", role: .destructive) {
-                        model.doc.resetApp(app, knownApps: model.knownApps)
-                    }
-                }
-            } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    let count = model.doc.exceptionIndices(app).count
-                    if count > 0 {
-                        Text("\(count) exception\(count == 1 ? "" : "s"), by window title")
-                    }
-                    if let shared = model.doc.sharedRuleName(app, knownApps: model.knownApps) {
-                        Text("A rule for every app named like “\(shared)” applies too. Edit it in All Rules.")
-                    }
-                }
-                .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-        .animation(.easeInOut(duration: 0.2), value: behavior)
-        .sheet(isPresented: $showExceptions) { ExceptionsSheet(model: model, app: app) }
-    }
-
-    @ViewBuilder private func popupSection(_ name: String) -> some View {
-        Section {
-            PercentSlider(title: "Width", value: scratchpadBinding(name, \.widthPercent))
-            PercentSlider(title: "Height", value: scratchpadBinding(name, \.heightPercent))
-            LabeledContent("Shortcut") {
-                KeyRecorder(model: model, notation: model.doc.scratchpadKey(name) ?? "", placeholder: "Add Shortcut") { key in
-                    shortcutProblem = model.doc.setScratchpadKey(name, key)
-                }
-            }
-            if let shortcutProblem { Text(shortcutProblem).font(.caption).foregroundStyle(.red) }
-        } header: {
-            Text("Pop-up")
-        } footer: {
-            Text("Opening the app in any other way shows it too, e.g. from the Dock or with another app's hotkey.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private var status: String {
-        let count = model.windowCounts[app.appId] ?? 0
-        if count > 0 { return "\(count) window\(count == 1 ? "" : "s") open" }
-        if model.runningAppIds.contains(app.appId) { return "Running" }
-        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.appId) == nil ? "Not installed" : "Not running"
-    }
-
-    private var layoutBinding: Binding<AppBehavior.Layout> {
-        model.binding({ $0.behavior(of: app).layout }, { $0.setLayout($1, of: app, knownApps: model.knownApps) })
-    }
-
-    private func setWorkspace(_ workspace: String?) {
-        model.doc.setWorkspace(workspace, of: app, knownApps: model.knownApps)
-    }
-
-    private func layoutHint(_ behavior: AppBehavior) -> String {
-        let isDefault = !behavior.hasOwnLayout && behavior.layout == (model.doc.everyOtherAppFloats ? .float : .tile)
-        let suffix = isDefault ? " Same as every other app." : ""
-        return switch behavior.layout {
-            case .tile: "Arranged side by side with other windows." + suffix
-            case .float: "Opens as a free window you can move anywhere." + suffix
-            case .popup: "Hidden until you call it. Then it shows up in the middle of the screen, and hides again when you click away."
-        }
-    }
-
-    private func scratchpadBinding(_ name: String, _ keyPath: WritableKeyPath<Scratchpad, Int>) -> Binding<Double> {
-        model.binding(
-            { Double($0.scratchpads.first { $0.name == name }?.scratchpad[keyPath: keyPath] ?? 0) },
-            { doc, value in
-                guard var scratchpad = doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
-                scratchpad[keyPath: keyPath] = Int(value)
-                doc.setScratchpad(name, scratchpad)
-            },
-        )
-    }
-}
-
 struct PercentSlider: View {
     let title: String
     @Binding var value: Double
@@ -404,26 +634,9 @@ struct PercentSlider: View {
         LabeledContent(title) {
             HStack {
                 Slider(value: $value, in: 20 ... 100, step: 5)
-                Text("\(Int(value))%").monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                Text("\(Int(value))%").monospacedDigit().foregroundStyle(.secondary).frame(width: 38, alignment: .trailing)
             }
         }
-    }
-}
-
-extension ConfigDocument {
-    /// The main-mode shortcut that shows the scratchpad
-    func scratchpadKey(_ name: String) -> String? {
-        bindings(mode: mainModeId).first { $0.commands == ["scratchpad \(name)"] }?.key
-    }
-
-    /// Returns a problem, if any
-    mutating func setScratchpadKey(_ name: String, _ key: String) -> String? {
-        if let existing = bindings(mode: mainModeId).first(where: { $0.key == key }), existing.commands != ["scratchpad \(name)"] {
-            return "\(prettyKey(key)) is already used for: \(existing.commands.joined(separator: ", "))"
-        }
-        if let old = scratchpadKey(name) { removeBinding(mode: mainModeId, key: old) }
-        setBinding(mode: mainModeId, key: key, commands: ["scratchpad \(name)"])
-        return nil
     }
 }
 
@@ -437,15 +650,16 @@ private struct ExceptionsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Image(nsImage: model.icon(app.appId)).resizable().frame(width: 40, height: 40)
+                Image(nsImage: model.icon(app.appId)).resizable().frame(width: 38, height: 38)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Exceptions for \(app.name)").font(.title3.weight(.semibold))
-                    Text("Windows whose title contains some text can open differently, e.g. a meeting window.")
+                    Text("Title Exceptions for \(app.name)").font(.title3.weight(.semibold))
+                    Text("Override placement for windows whose title contains specific text.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
-            .padding(20)
+            .padding(18)
+            Divider().opacity(0.6)
             Form {
                 ForEach(model.doc.exceptionIndices(app), id: \.self) { index in
                     ExceptionEditor(
@@ -468,9 +682,9 @@ private struct ExceptionsSheet: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            .padding(16)
+            .padding(14)
         }
-        .frame(width: 560, height: 560)
+        .frame(width: 540, height: 520)
     }
 
     private func add() {
@@ -481,7 +695,6 @@ private struct ExceptionsSheet: View {
         rule.windowTitleRegexSubstring = title
         rule.commands = ["layout floating"]
         var rules = model.doc.rules
-        // Before the app's own rule, so that it wins over it
         rules.insert(rule, at: model.doc.appRuleIndex(app) ?? rules.firstIndex(where: \.isEveryWindowRule) ?? rules.count)
         model.doc.rules = rules
         newTitle = ""
@@ -491,7 +704,6 @@ private struct ExceptionsSheet: View {
 private struct ExceptionEditor: View {
     @ObservedObject var model: SettingsModel
     let index: Int
-    /// About other apps too. It's edited in All Rules, so that those apps aren't changed by accident
     let isShared: Bool
     @State private var title = ""
 
@@ -511,12 +723,12 @@ private struct ExceptionEditor: View {
             Group {
                 TextField("Title contains", text: $title)
                     .onChangeCompat(of: title) { if !$0.isEmpty { rule.wrappedValue.windowTitleRegexSubstring = $0 } }
-                Picker("Windows", selection: commandChoice(["layout floating", "layout tiling"])) {
+                Picker("Placement", selection: commandChoice(["layout floating", "layout tiling"])) {
                     Text("Don't change").tag("")
                     Text("Tile").tag("layout tiling")
                     Text("Float").tag("layout floating")
                 }
-                Toggle("On every workspace", isOn: Binding(
+                Toggle("Pin across all workspaces", isOn: Binding(
                     get: { rule.wrappedValue.commands.contains("sticky on") },
                     set: { isOn in
                         rule.wrappedValue.commands.removeAll { $0 == "sticky on" }
@@ -541,12 +753,11 @@ private struct ExceptionEditor: View {
             Text("Windows named “\(rule.wrappedValue.windowTitleRegexSubstring)”")
         } footer: {
             if isShared {
-                Text("This exception is about other apps too (“\(rule.wrappedValue.appNameRegexSubstring)”). Change it in All Rules.")
+                Text("This exception also matches other apps (“\(rule.wrappedValue.appNameRegexSubstring)”). Edit it in All Rules.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .onAppear { title = rule.wrappedValue.windowTitleRegexSubstring }
-        // Another rule is shown at this index after a removal or an undo
         .onChangeCompat(of: rule.wrappedValue.windowTitleRegexSubstring) { if $0 != title && !title.isEmpty { title = $0 } }
     }
 
@@ -601,7 +812,7 @@ struct FlowLayout: SwiftUI.Layout {
         var rowHeight: CGFloat = 0
         for subview in subviews {
             let size = subview.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > width {
+            if !rows[rows.count - 1].isEmpty && x + size.width > width {
                 rows.append([])
                 x = 0
                 y += rowHeight + spacing

@@ -37,10 +37,19 @@ struct ScratchpadCommand: Command {
 }
 
 extension MacApp {
+    @MainActor var isScratchpadApp: Bool {
+        isScratchpadBundleId(rawAppBundleId, in: config.scratchpads)
+    }
+
     @MainActor var scratchpadWindowCandidate: MacWindow? {
         let windows = MacWindow.allWindows.filter { $0.macApp === self && $0.lifeStatus == .alive && !($0.parent is MacosPopupWindowsContainer) }
         return windows.first { $0.windowId == lastFocusedNativeWindowOpaqueId } ?? windows.first
     }
+}
+
+func isScratchpadBundleId(_ bundleId: String?, in scratchpads: [String: Scratchpad]) -> Bool {
+    guard let bundleId else { return false }
+    return scratchpads.values.contains { $0.appId == bundleId }
 }
 
 extension Window {

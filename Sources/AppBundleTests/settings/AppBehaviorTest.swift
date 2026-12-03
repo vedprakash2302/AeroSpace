@@ -343,4 +343,71 @@ struct AppBehaviorTest {
         doc.setHasBuiltInGaps(false)
         #expect(!doc.hasBuiltInGaps)
     }
+
+    @Test func testFocusAppShortcutsAndConflicts() {
+        var doc = userDoc()
+        #expect(doc.focusAppKey(for: safari) == nil)
+        #expect(!doc.hasOwnSettings(safari, knownApps: knownApps))
+
+        // Assign a focus-app shortcut
+        assertEquals(doc.setFocusAppKey("ctrl-alt-cmd-s", for: safari), nil)
+        assertEquals(doc.focusAppKey(for: safari), "ctrl-alt-cmd-s")
+        #expect(doc.behavior(of: safari).isConfigured)
+        #expect(doc.hasOwnSettings(safari, knownApps: knownApps))
+        #expect(doc.configuredApps(knownApps: knownApps).contains(safari))
+
+        // Conflict rejected by default, allowed with replaceConflict
+        assertEquals(doc.setFocusAppKey("alt-s", for: safari), "⌥S is already used for: scratchpad aside")
+        assertEquals(doc.focusAppKey(for: safari), "ctrl-alt-cmd-s")
+        assertEquals(doc.setFocusAppKey("alt-s", for: safari, replaceConflict: true), nil)
+        assertEquals(doc.focusAppKey(for: safari), "alt-s")
+        assertEquals(doc.scratchpadKey("aside"), nil)
+
+        // Reset clears the focus-app binding too
+        doc.resetApp(safari, knownApps: knownApps)
+        assertEquals(doc.focusAppKey(for: safari), nil)
+        #expect(!doc.hasOwnSettings(safari, knownApps: knownApps))
+    }
+
+    @Test func testFocusAppQueryParsingAndResolution() {
+        assertEquals(focusAppQuery(of: ["focus-app com.apple.Safari"]), "com.apple.Safari")
+        assertEquals(focusAppQuery(of: ["focus-app --no-launch --cycle com.apple.Safari", "mode main"]), "com.apple.Safari")
+        assertEquals(focusAppQuery(of: ["focus-app 'Microsoft Edge'"]), "Microsoft Edge")
+        assertEquals(focusAppQuery(of: ["focus-app \"Microsoft Teams\""]), "Microsoft Teams")
+        assertEquals(focusAppQuery(of: ["focus left"]), nil)
+
+        let doc = ConfigDocument()
+        assertEquals(doc.resolveApp(query: "com.microsoft.edgemac", knownApps: knownApps), edge)
+        assertEquals(doc.resolveApp(query: "Microsoft Edge", knownApps: knownApps), edge)
+        assertEquals(doc.resolveApp(query: "microsoft edge", knownApps: knownApps), edge)
+    }
+
+    @Test func testAppShortcutSwitchesForPopup() {
+        var doc = userDoc()
+        assertEquals(doc.setAppShortcutKey("ctrl-alt-cmd-t", for: teams), nil)
+        assertEquals(doc.appShortcutKey(for: teams), "ctrl-alt-cmd-t")
+        assertEquals(doc.focusAppKey(for: teams), "ctrl-alt-cmd-t")
+
+        // Turning into a Pop-up and assigning a shortcut replaces stray focus-app with scratchpad
+        doc.setLayout(.popup, of: teams, knownApps: knownApps)
+        assertEquals(doc.setAppShortcutKey("ctrl-alt-cmd-t", for: teams, replaceConflict: true), nil)
+        assertEquals(doc.focusAppKey(for: teams), nil)
+        assertEquals(doc.scratchpadKey("microsoft-teams"), "ctrl-alt-cmd-t")
+        assertEquals(doc.appShortcutKey(for: teams), "ctrl-alt-cmd-t")
+
+        // Clearing removes the active binding
+        assertEquals(doc.setAppShortcutKey(nil, for: teams), nil)
+        assertEquals(doc.appShortcutKey(for: teams), nil)
+    }
+
+    @Test func testGlobalCallsFollowToggle() {
+        var doc = parse("")
+        #expect(doc.isCallsFollowEnabled)
+        doc.setCallsFollowEnabled(false)
+        #expect(!doc.isCallsFollowEnabled)
+        assertEquals(doc.callsFollowApps, [])
+        doc.setCallsFollowEnabled(true)
+        #expect(doc.isCallsFollowEnabled)
+        assertEquals(doc.callsFollowApps, defaultCallsFollowApps)
+    }
 }

@@ -7,26 +7,43 @@ struct WorkspacesPane: View {
 
     var body: some View {
         SettingsPane(
-            title: "Workspaces",
-            subtitle: "Drag a workspace onto a display to keep it there. AeroSpace remembers where everything was for each set of displays.",
+            title: "Displays",
+            subtitle: "Assign workspaces to displays or drag them across screens. Works even when an external display is unplugged.",
         ) {
             Section {
                 DisplayCanvas(model: model)
-                    .frame(height: 300)
+                    .frame(height: 240)
                     .padding(.vertical, 6)
             } footer: {
                 HStack(spacing: 14) {
-                    Legend(systemImage: "pin.fill", text: "Kept on this display")
+                    Legend(systemImage: "pin.fill", text: "Pinned to display")
                     Legend(systemImage: "circle.fill", text: "Focused", color: .accentColor)
-                    Legend(systemImage: "circle", text: "Showing on its display")
+                    Legend(systemImage: "circle", text: "Visible")
                     Spacer()
-                    Text("Right-click a workspace for more").foregroundStyle(.secondary)
+                    Text("Click a workspace to switch · Drag to pin").foregroundStyle(.secondary)
                 }
                 .font(.caption)
             }
+
+            if !model.workspaceNames.isEmpty {
+                Section {
+                    ForEach(model.workspaceNames, id: \.self) { ws in
+                        WorkspaceDisplayRuleRow(model: model, workspace: ws)
+                    }
+                } header: {
+                    Text("Workspace display rules")
+                } footer: {
+                    Text("Choose which display each workspace prefers when connected. Secondary falls back to your main display when undocked.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
             Section {
                 if model.desks.isEmpty {
-                    Text("None yet. A desk is remembered when you use a set of displays.").foregroundStyle(.secondary)
+                    Text("None yet. A desk layout is remembered automatically for each display setup.").foregroundStyle(.secondary)
                 } else {
                     FlowLayout(spacing: 8) {
                         ForEach(model.desks, id: \.key) { desk in DeskPill(model: model, desk: desk) }
@@ -36,12 +53,112 @@ struct WorkspacesPane: View {
             } header: {
                 Text("Remembered desks")
             } footer: {
-                Text("When you connect the same displays again, workspaces and floating windows go back where they were. " +
-                    "Workspaces kept on a display win over what's remembered.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("When you reconnect a display setup, workspaces and floating windows return where you left them. Explicit rules above take priority.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .onAppear { model.refreshEnvironment() }
+    }
+}
+
+private enum DisplayRuleChoice: Hashable {
+    case automatic
+    case main
+    case secondary
+    case custom(String)
+}
+
+private struct WorkspaceDisplayRuleRow: View {
+    @ObservedObject var model: SettingsModel
+    let workspace: String
+
+    private var currentPatterns: [String] {
+        model.doc.workspaceAssignments.first { $0.workspace == workspace }?.patterns ?? []
+    }
+
+    private var currentChoice: DisplayRuleChoice {
+        guard let first = currentPatterns.first else { return .automatic }
+        if first == "main" { return .main }
+        if first == "secondary" { return .secondary }
+        return .custom(currentPatterns.joined(separator: ", "))
+    }
+
+    private var info: WorkspaceInfo? {
+        model.workspaces.first { $0.name == workspace }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Text(workspace)
+                    .font(.system(.callout, design: .rounded).weight(.bold))
+                    .monospacedDigit()
+                    .frame(minWidth: 22, minHeight: 22)
+                    .padding(.horizontal, 4)
+                    .foregroundStyle(info?.isFocused == true ? Color.white : .primary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(info?.isFocused == true ? Color.accentColor : Color.primary.opacity(0.08)),
+                    )
+                if let appIds = info?.appIds, !appIds.isEmpty {
+                    HStack(spacing: -3) {
+                        ForEach(appIds.prefix(4), id: \.self) { appId in
+                            Image(nsImage: model.icon(appId))
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: 17, height: 17)
+                        }
+                        if appIds.count > 4 {
+                            Text("+\(appIds.count - 4)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 5)
+                        }
+                    }
+                } else {
+                    Text("Empty").font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+            Spacer()
+            Picker("Display for workspace \(workspace)", selection: choiceBinding) {
+                Text("Automatic").tag(DisplayRuleChoice.automatic)
+                Text("Main display").tag(DisplayRuleChoice.main)
+                Text("Secondary display").tag(DisplayRuleChoice.secondary)
+                if case .custom(let label) = currentChoice {
+                    Divider()
+                    Text(label).tag(DisplayRuleChoice.custom(label))
+                }
+                let namedExtras = model.displays.filter { !$0.isMain && model.displays.count > 2 }
+                if !namedExtras.isEmpty {
+                    Divider()
+                    ForEach(namedExtras) { display in
+                        let pattern = "^" + NSRegularExpression.escapedPattern(for: display.name) + "$"
+                        Text(display.name).tag(DisplayRuleChoice.custom("\(pattern), main"))
+                    }
+                }
+            }
+            .labelsHidden()
+            .frame(width: 180)
+        }
+    }
+
+    private var choiceBinding: Binding<DisplayRuleChoice> {
+        Binding(
+            get: { currentChoice },
+            set: { choice in
+                switch choice {
+                    case .automatic: model.doc.setWorkspaceAssignment(workspace, [])
+                    case .main: model.doc.setWorkspaceAssignment(workspace, ["main"])
+                    case .secondary: model.doc.setWorkspaceAssignment(workspace, ["secondary", "main"])
+                    case .custom(let raw):
+                        let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        model.doc.setWorkspaceAssignment(workspace, parts)
+                }
+            },
+        )
     }
 }
 
@@ -61,17 +178,32 @@ private struct Legend: View {
 private struct DeskPill: View {
     @ObservedObject var model: SettingsModel
     let desk: RememberedDesk
+    @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: 6) {
-            if desk.isCurrent { Circle().fill(.green).frame(width: 7, height: 7) }
+            if desk.isCurrent { Circle().fill(.green).frame(width: 6.5, height: 6.5) }
             Image(systemName: desk.monitorNames.count > 1 ? "display.2" : "laptopcomputer")
+                .foregroundStyle(.secondary)
             Text(desk.monitorNames.joined(separator: " + "))
+            if isHovered {
+                Button {
+                    model.forget(desk: desk)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Forget this desk")
+            }
         }
         .font(.callout)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Capsule().fill(desk.isCurrent ? Color.green.opacity(0.12) : Color.primary.opacity(0.06)))
+        .background(Capsule().fill(desk.isCurrent ? Color.green.opacity(0.11) : Color.primary.opacity(0.06)))
+        .overlay(Capsule().strokeBorder(desk.isCurrent ? Color.green.opacity(0.28) : Color.primary.opacity(0.08), lineWidth: 0.75))
+        .onHover { hovering in withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering } }
         .help(deskHelp)
         .contextMenu {
             Button("Forget This Desk") { model.forget(desk: desk) }
@@ -134,15 +266,14 @@ private struct DisplayBox: View {
     var body: some View {
         VStack(spacing: 6) {
             ZStack(alignment: .top) {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(LinearGradient(
-                        colors: [Color(red: 0.36, green: 0.42, blue: 0.75), Color(red: 0.62, green: 0.38, blue: 0.68)],
+                        colors: [Color(red: 0.16, green: 0.19, blue: 0.25), Color(red: 0.22, green: 0.26, blue: 0.34)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing,
                     ))
-                    .opacity(0.9)
                 VStack(spacing: 0) {
-                    Rectangle().fill(.white.opacity(0.35)).frame(height: 5)
+                    Rectangle().fill(.white.opacity(0.18)).frame(height: 5)
                     ScrollView(showsIndicators: false) {
                         FlowLayout(spacing: 6) {
                             ForEach(workspaces, id: \.self) { name in
@@ -152,11 +283,11 @@ private struct DisplayBox: View {
                         .padding(8)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(isTargeted ? Color.accentColor : Color.black.opacity(0.25), lineWidth: isTargeted ? 3 : 1),
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(isTargeted ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: isTargeted ? 2.5 : 1),
             )
             .scaleEffect(isTargeted ? 1.02 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.75), value: isTargeted)
@@ -207,14 +338,14 @@ private struct WorkspaceCard: View {
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(.regularMaterial)
-                .opacity(info == nil ? 0.6 : 1),
+                .opacity(info == nil ? 0.65 : 1),
         )
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(info?.isFocused == true ? Color.accentColor : info?.isVisible == true ? Color.white.opacity(0.85) : .clear, lineWidth: 2),
+                .strokeBorder(info?.isFocused == true ? Color.accentColor : info?.isVisible == true ? Color.white.opacity(0.7) : .clear, lineWidth: 1.8),
         )
-        .shadow(color: .black.opacity(isHovered ? 0.3 : 0.15), radius: isHovered ? 4 : 2, y: 1)
-        .scaleEffect(isHovered ? 1.04 : 1)
+        .shadow(color: .black.opacity(isHovered ? 0.28 : 0.14), radius: isHovered ? 4 : 2, y: 1)
+        .scaleEffect(isHovered ? 1.03 : 1)
         .onHover { hovering in withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering } }
         .draggable(name) {
             Text(name).font(.system(.title3, design: .rounded).weight(.bold)).padding(10)
@@ -232,10 +363,10 @@ private struct WorkspaceCard: View {
         .accessibilityAddTraits(.isButton)
         .contextMenu {
             ForEach(model.displays) { other in
-                Button("Keep on \(other.name)") { model.keep(workspace: name, on: other) }
+                Button("Pin to \(other.name)") { model.keep(workspace: name, on: other) }
             }
             Divider()
-            Button("Let It Move Freely") { model.doc.setWorkspaceAssignment(name, []) }
+            Button("Automatic (Move Freely)") { model.doc.setWorkspaceAssignment(name, []) }
                 .disabled(!isKept)
         }
     }

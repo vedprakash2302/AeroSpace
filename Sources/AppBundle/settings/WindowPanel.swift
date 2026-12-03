@@ -2,8 +2,8 @@ import AppKit
 import Common
 import SwiftUI
 
-/// A panel over the focused window with quick actions: float, tile, sticky, fullscreen and send to a workspace.
-/// It can remember the change for every window of the app, as a rule in the config. See: `aerospace window-panel`
+/// A panel over the focused window with quick actions: tile, float, pin across workspaces, fullscreen, and send to workspace.
+/// It can remember the change for every window of the app as a rule in the config. See: `aerospace window-panel`
 @MainActor
 final class WindowPanel: NSObject, NSWindowDelegate {
     static let shared = WindowPanel()
@@ -153,6 +153,7 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var isFloating = false
     @Published private(set) var isSticky = false
     @Published private(set) var isFullscreen = false
+    @Published private(set) var isPopupApp = false
     /// It opened while the app already had a window. See: handleExtraWindow
     @Published private(set) var extraWindow: ExtraWindowKind? = nil
     /// Changes are also saved as a rule for every window of the app
@@ -169,6 +170,7 @@ final class WindowPanelState: ObservableObject {
         remembers = false
         problem = nil
         workspaceNames = SettingsModel.shared.workspaceNames
+        isPopupApp = !appId.isEmpty && SettingsModel.shared.doc.scratchpadName(appId: appId) != nil
         refresh()
     }
 
@@ -249,29 +251,93 @@ private struct WindowPanelView: View {
     var body: some View {
         let content = VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(nsImage: SettingsModel.shared.icon(state.app.appId)).resizable().frame(width: 36, height: 36)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(state.title.isEmpty ? state.app.name : state.title).font(.headline).lineLimit(1)
+                Image(nsImage: SettingsModel.shared.icon(state.app.appId))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(state.title.isEmpty ? state.app.name : state.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                        if state.isPopupApp {
+                            Text("Pop-up")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.teal)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.teal.opacity(0.15)))
+                        }
+                    }
                     Text(subtitle)
-                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                if !state.app.appId.isEmpty {
+                    Button {
+                        let appId = state.app.appId
+                        panel.close()
+                        SettingsWindowController.shared.showApp(appId)
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(Color.primary.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .help("Configure \(state.app.name) in Settings")
+                }
             }
+
+            // Layer 1: Primary Placement (mutually exclusive: Tile vs Float)
             HStack(spacing: 8) {
-                ActionTile(title: "Tile", systemImage: "rectangle.split.2x1", key: "T", isOn: !state.isFloating) {
+                PrimaryPlacementButton(
+                    title: "Tile",
+                    subtitle: "In workspace grid",
+                    systemImage: "rectangle.split.2x1",
+                    key: "T",
+                    isOn: !state.isFloating,
+                ) {
                     panel.perform(.layout(.tile))
                 }
-                ActionTile(title: "Float", systemImage: "macwindow.on.rectangle", key: "F", isOn: state.isFloating) {
+                PrimaryPlacementButton(
+                    title: "Float",
+                    subtitle: state.isSticky ? "Pinned everywhere" : "Free window",
+                    systemImage: "macwindow.on.rectangle",
+                    key: "F",
+                    isOn: state.isFloating,
+                ) {
                     panel.perform(.layout(.float))
                 }
-                ActionTile(title: "Every Workspace", systemImage: "pin", key: "S", isOn: state.isSticky) {
+            }
+
+            // Layer 2: Modifiers (Pin across workspaces, Fill screen)
+            HStack(spacing: 8) {
+                ModifierToggleButton(
+                    title: "Pin to all workspaces",
+                    systemImage: state.isSticky ? "pin.fill" : "pin",
+                    key: "S",
+                    isOn: state.isSticky,
+                ) {
                     panel.perform(.sticky(!state.isSticky))
                 }
-                ActionTile(title: "Fill Screen", systemImage: "arrow.up.left.and.arrow.down.right", key: "M", isOn: state.isFullscreen) {
+                .help("Floats this window and keeps it visible on every workspace")
+
+                ModifierToggleButton(
+                    title: "Fill screen",
+                    systemImage: "arrow.up.left.and.arrow.down.right",
+                    key: "M",
+                    isOn: state.isFullscreen,
+                ) {
                     panel.perform(.fullscreen)
                 }
                 .help("Only this window. It isn't remembered for the app")
             }
+
             if !state.workspaceNames.isEmpty {
                 HStack(spacing: 6) {
                     Text("Send to").foregroundStyle(.secondary)
@@ -282,35 +348,45 @@ private struct WindowPanelView: View {
                 }
                 .font(.callout)
             }
-            Divider().opacity(0.6)
+
+            Divider().opacity(0.5)
+
             HStack {
                 Toggle(isOn: Binding(get: { state.remembers }, set: { state.setRemembers($0) })) {
                     Text(rememberTitle).lineLimit(1)
                 }
                 .toggleStyle(.checkbox)
                 .focusable(false)
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
                 if state.remembers {
-                    Text("Saved").font(.caption).foregroundStyle(.secondary)
+                    Text("Saved")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("R")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.tertiary)
                 }
             }
+
             if let problem = state.problem {
                 Text(problem).font(.caption).foregroundStyle(.red).lineLimit(2)
             }
         }
         .padding(18)
-        .frame(width: 440)
-        .animation(.spring(response: 0.25, dampingFraction: 0.85), value: state.isFloating)
-        .animation(.spring(response: 0.25, dampingFraction: 0.85), value: state.isSticky)
-        .animation(.spring(response: 0.25, dampingFraction: 0.85), value: state.isFullscreen)
-        .animation(.easeOut(duration: 0.15), value: state.remembers)
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        .frame(width: 420)
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFloating)
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isSticky)
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFullscreen)
+        .animation(.easeOut(duration: 0.14), value: state.remembers)
+
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         if #available(macOS 26, *) {
             content.glassEffect(.regular, in: shape)
         } else {
             content
                 .background(shape.fill(.regularMaterial))
-                .overlay(shape.strokeBorder(Color.white.opacity(0.15), lineWidth: 0.5))
+                .overlay(shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
                 .clipShape(shape)
         }
     }
@@ -322,12 +398,55 @@ private struct WindowPanelView: View {
     }
 
     private var rememberTitle: String {
-        if state.isSticky && state.isCallWindow { return "Always do this for \(state.app.name) calls" }
+        if state.isSticky && state.isCallWindow { return "Always pin \(state.app.name) calls" }
         return state.extraWindow != nil ? "Always do this for other \(state.app.name) windows" : "Always do this for \(state.app.name)"
     }
 }
 
-private struct ActionTile: View {
+private struct PrimaryPlacementButton: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let key: String
+    let isOn: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.callout.weight(.semibold))
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(isOn ? Color.white.opacity(0.8) : .secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text(key)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(isOn ? Color.white.opacity(0.75) : .secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .foregroundStyle(isOn ? Color.white : .primary)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isOn ? Color.accentColor : Color.primary.opacity(isHovered ? 0.11 : 0.065)),
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct ModifierToggleButton: View {
     let title: String
     let systemImage: String
     let key: String
@@ -337,22 +456,30 @@ private struct ActionTile: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: systemImage).font(.system(size: 18, weight: .medium))
-                Text(title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(key)
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    .opacity(0.65)
             }
-            .frame(maxWidth: .infinity, minHeight: 64)
-            .foregroundStyle(isOn ? Color.white : .primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7.5)
+            .frame(maxWidth: .infinity)
+            .foregroundStyle(isOn ? Color.accentColor : .primary)
             .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(isOn ? Color.accentColor : Color.primary.opacity(isHovered ? 0.12 : 0.07)),
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isOn ? Color.accentColor.opacity(0.14) : Color.primary.opacity(isHovered ? 0.09 : 0.05)),
             )
-            .overlay(alignment: .topTrailing) {
-                Text(key).font(.system(size: 9, weight: .semibold, design: .rounded))
-                    .foregroundStyle(isOn ? Color.white.opacity(0.7) : .secondary)
-                    .padding(6)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(isOn ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 0.75),
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
         .focusable(false)

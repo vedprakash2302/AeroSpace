@@ -7,10 +7,6 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
     MenuBarExtra {
         let shortIdentification = "\(aeroSpaceAppName) v\(aeroSpaceAppVersion) \(gitShortHash)"
         let identification      = "\(aeroSpaceAppName) v\(aeroSpaceAppVersion) \(gitHash)"
-        Text(shortIdentification)
-        Button("Copy to clipboard") { identification.copyToClipboard() }
-            .keyboardShortcut("C", modifiers: .command)
-        Divider()
 
         if viewModel.axPermissionStatus == .granted {
             if let token: RunSessionGuard = .isServerEnabled, viewModel.lastReloadConfigContainedWarnings {
@@ -22,12 +18,12 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                         }
                     }
                 } label: {
-                    Label("Config contains warnings...", systemImage: "exclamationmark.triangle.fill")
+                    Label("Config contains warnings…", systemImage: "exclamationmark.triangle.fill")
                 }
                 Divider()
             }
             if let token: RunSessionGuard = .isServerEnabled {
-                Text("Workspaces:")
+                Text("Workspaces")
                 ForEach(viewModel.workspaces, id: \.name) { workspace in
                     Button {
                         Task.startUnstructured {
@@ -41,15 +37,21 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 }
                 Divider()
             }
-            Button {
-                NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/nikitabobko").orDie())
-                viewModel.sponsorshipMessage = sponsorshipPrompts.randomElement().orDie()
-            } label: {
-                Text("Sponsor AeroSpace on GitHub")
-                Text(viewModel.sponsorshipMessage)
+            Button("Settings…") {
+                SettingsWindowController.shared.show()
+            }.keyboardShortcut(",", modifiers: .command)
+            if let token: RunSessionGuard = .isServerEnabled {
+                Button("Window Panel") {
+                    Task.startUnstructured {
+                        try await runLightSession(.menuBarButton, token) {
+                            if let window = globalFocus.windowOrNil {
+                                await WindowPanel.shared.toggle(for: window)
+                            }
+                        }
+                    }
+                }
             }
-            Divider()
-            Button(viewModel.isEnabled ? "Disable" : "Enable") {
+            Button(viewModel.isEnabled ? "Pause AeroSpace" : "Resume AeroSpace") {
                 Task.startUnstructured {
                     try await runLightSession(.menuBarButton, .forceRun) {
                         _ = await EnableCommand(args: EnableCmdArgs(rawArgs: [], targetState: .toggle))
@@ -57,16 +59,32 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                     }
                 }
             }.keyboardShortcut("E", modifiers: .command)
-            getExperimentalUISettingsMenu(viewModel: viewModel)
-            Button("Settings…") {
-                SettingsWindowController.shared.show()
-            }.keyboardShortcut(",", modifiers: .command)
-            openConfigButton()
             reloadConfigButton(warningsAsErrors: false)
+            Divider()
+            Menu("More") {
+                getExperimentalUISettingsMenu(viewModel: viewModel)
+                openConfigButton()
+                Divider()
+                Text(shortIdentification)
+                Button("Copy Version Info") { identification.copyToClipboard() }
+                    .keyboardShortcut("C", modifiers: .command)
+                Divider()
+                Button {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/nikitabobko").orDie())
+                    viewModel.sponsorshipMessage = sponsorshipPrompts.randomElement().orDie()
+                } label: {
+                    Text("Sponsor AeroSpace on GitHub")
+                    Text(viewModel.sponsorshipMessage)
+                }
+            }
         } else {
             Button("AeroSpace requires accessibility permission to move windows") {
                 viewModel.axPermissionStatus = .waitingWithPrompt
             }
+            Divider()
+            Text(shortIdentification)
+            Button("Copy Version Info") { identification.copyToClipboard() }
+                .keyboardShortcut("C", modifiers: .command)
         }
         Button("Quit \(aeroSpaceAppName)") {
             Task.startUnstructured {

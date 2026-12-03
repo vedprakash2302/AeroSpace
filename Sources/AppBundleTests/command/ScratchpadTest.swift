@@ -87,4 +87,11 @@ struct ScratchpadTest {
         let appId = await parseCommand("config --get scratchpad.notes.app-id").cmdOrDie.run(.defaultEnv, .emptyStdin)
         assertEquals(appId.stdout, ["com.apple.Notes"])
     }
+
+    @Test func testIsScratchpadBundleId() {
+        let pads = ["notes": Scratchpad(appId: "com.apple.Notes")]
+        #expect(isScratchpadBundleId("com.apple.Notes", in: pads))
+        #expect(!isScratchpadBundleId("com.apple.Safari", in: pads))
+        #expect(!isScratchpadBundleId(nil, in: pads))
+    }
 }
