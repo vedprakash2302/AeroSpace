@@ -72,6 +72,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func windowDidBecomeKey(_: Notification) {
         SettingsModel.shared.reloadIfFileChanged()
+        if SettingsModel.shared.loginItemProblem != nil { syncStartAtLogin() }
     }
 
     func windowDidResignKey(_: Notification) {

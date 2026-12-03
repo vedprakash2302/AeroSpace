@@ -73,6 +73,7 @@ final class SettingsModel: ObservableObject {
     @Published var section: SettingsSection = .apps
     @Published var highlightedAppId: String? = nil
     @Published var isShowingConfigEditor = false
+    @Published var loginItemProblem: String? = nil
     @Published private(set) var errors: [String] = []
     @Published private(set) var warnings: [String] = []
     /// The file on disk couldn't be read or parsed. Until it's fixed in the config editor, nothing is saved,

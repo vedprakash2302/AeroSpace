@@ -1,5 +1,6 @@
 import AppKit
 import Common
+import ServiceManagement
 import SwiftUI
 
 struct GeneralPane: View {
@@ -11,6 +12,13 @@ struct GeneralPane: View {
             UpdatesSection()
             Section {
                 Toggle("Start Aeroman when you log in", isOn: model.boolBinding("start-at-login", default: defaults.startAtLogin))
+                if let problem = model.loginItemProblem {
+                    LabeledContent {
+                        Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                    } label: {
+                        Text(problem).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
                 Toggle(isOn: model.boolBinding("auto-reload-config", default: defaults.autoReloadConfig)) {
                     RowLabel(title: "Apply edits to the config file right away", detail: "When you change the file in a text editor")
                 }
