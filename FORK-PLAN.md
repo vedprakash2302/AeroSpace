@@ -394,8 +394,17 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
       - Wall-clock `key_to_target`: zero regressions across all groups (`alt 3→1` `17.5 / 13.0 → 17.3 ms`, `key_to_all`
         `34.7 / 34.1 → 33.6 ms`; `alt 2→1` `16.0 / 10.5 → 15.2 ms`; `A show` both `−5.4 ms` HL, `A show Teams`
         `−30.7 ms` HL; `S show` / `D show` / `F show` all within A1–A2 drift and 95% CIs).
+      - Live follow-up checks on Phase 4 (`79322E95`):
+        - `focus-app` sanity check (12/12 `ok=True`, temp config copy): cross-ws `A` 12.3 ms, `F` 12.8 ms, `D` 16.5 ms,
+          `S` 19.8 ms; same-ws `Teams→Outlook` 8.8 ms, `Outlook→Teams` 3.9 ms; all 4 `2nd-press no-hide` (`D/S/A/F`)
+          `ok=True` (0.0 ms, nothing hidden); both rapid `focus-app A→S` (`40 ms` & `120 ms`) `ok=True`.
+        - Fixed a Phase 4 z-order bug caught via `CGWindowListCopyWindowInfo`: `optimisticFrontmost` placed the border
+          above the target before macOS finished raising it, leaving it behind once `didActivateApplicationNotification`
+          arrived with unchanged state. Calling `FocusedWindowBorder.shared.invalidateOrder()` on app activation and
+          `.refresh` mouse-up fixed it cleanly; verified live `borderZ=1` directly above `Cody z=2` (`1704×1065` at
+          `(12, 39)`, `#3AEAA0B3` alpha `0.702` rendered on Retina `3408×2130`, transparent center).
       - Limits: single laptop display, ~4.2 ms bounds sampling, small n per external-app condition; live tile-edge drag
-        drop-to-snap, external 4K display, and `focus-app` 2nd-press/rapid live sanity check remain to be run.
+        drop-to-snap, Ghostty, and external 4K display remain to be measured when available.
 - **Done: windows swapping sides.**
   - Dragging a tile's left or top edge moves the window too. AeroSpace took that as dragging the window onto the tile under
     the cursor and swapped them. Now a drag that started on an edge (the resize-limits event tap knows) is only a resize.

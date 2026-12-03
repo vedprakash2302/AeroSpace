@@ -12,6 +12,13 @@ struct FocusedBorderChangesTest {
 
     @Test func noOp() {
         assertTrue(FocusedBorderChanges(from: state(), to: state()).isEmpty)
+        assertTrue(FocusedBorderChanges(from: state(), to: state(), orderInvalidated: false).isEmpty)
+    }
+
+    @Test func orderInvalidated() {
+        assertEquals(FocusedBorderChanges(from: state(), to: state(), orderInvalidated: true), [.order])
+        assertEquals(FocusedBorderChanges(from: nil, to: state(), orderInvalidated: true), [.frame, .style, .order])
+        assertEquals(FocusedBorderChanges(from: state(), to: state(width: 3), orderInvalidated: true), [.style, .order])
     }
 
     @Test func frameChanged() {

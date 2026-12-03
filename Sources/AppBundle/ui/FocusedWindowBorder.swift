@@ -21,13 +21,22 @@ final class FocusedWindowBorder {
     }()
     private let borderView = BorderView()
     private var lastState: FocusedBorderState? = nil
+    /// A window could have been raised above the border since it was ordered. See: invalidateOrder
+    private var orderInvalidated = false
 
     private init() {}
 
     func hide() {
+        orderInvalidated = false
         if lastState == nil { return }
         lastState = nil
         window.orderOut(nil)
+    }
+
+    /// The next update orders the border above the window again, even if nothing else changed. E.g. macOS raises the
+    /// windows of an activated app only after AeroSpace asked it to, and the border was already shown by then
+    func invalidateOrder() {
+        if lastState != nil { orderInvalidated = true }
     }
 
     fileprivate func show(around rect: Rect, aboveNativeWindowId: UInt32, color: RgbaColor, _ cfg: FocusedBorderConfig) {
@@ -40,9 +49,10 @@ final class FocusedWindowBorder {
             height: rect.height + 2 * width,
         )
         let state = FocusedBorderState(frame: frame, color: color, width: cfg.width, radius: cfg.radius, aboveNativeWindowId: aboveNativeWindowId)
-        let changes = FocusedBorderChanges(from: lastState, to: state)
+        let changes = FocusedBorderChanges(from: lastState, to: state, orderInvalidated: orderInvalidated)
         if changes.isEmpty { return }
         lastState = state
+        orderInvalidated = false // Any change orders the border
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -77,7 +87,8 @@ struct FocusedBorderChanges: OptionSet {
     }
 
     /// `old`: nil if the border is hidden
-    init(from old: FocusedBorderState?, to new: FocusedBorderState) {
+    /// `orderInvalidated`: a window could have been raised above the border. See: FocusedWindowBorder.invalidateOrder
+    init(from old: FocusedBorderState?, to new: FocusedBorderState, orderInvalidated: Bool = false) {
         guard let old else {
             self = [.frame, .style, .order]
             return
@@ -85,7 +96,7 @@ struct FocusedBorderChanges: OptionSet {
         var changes: FocusedBorderChanges = []
         if old.frame != new.frame { changes.insert(.frame) }
         if old.color != new.color || old.width != new.width || old.radius != new.radius { changes.insert(.style) }
-        if !changes.isEmpty || old.aboveNativeWindowId != new.aboveNativeWindowId { changes.insert(.order) }
+        if !changes.isEmpty || orderInvalidated || old.aboveNativeWindowId != new.aboveNativeWindowId { changes.insert(.order) }
         self = changes
     }
 }

@@ -37,8 +37,15 @@ enum GlobalObserver {
         switch name {
             case NSWorkspace.didActivateApplicationNotification:
                 focusedBorderAppState.appActivated(pid)
-                // No refresh follows for the lock screen. It covers the windows anyway
-                if nsApp?.bundleIdentifier == lockScreenAppBundleId { FocusedWindowBorder.shared.hide() }
+                if nsApp?.bundleIdentifier == lockScreenAppBundleId {
+                    // No refresh follows for the lock screen. It covers the windows anyway
+                    FocusedWindowBorder.shared.hide()
+                } else {
+                    // macOS raises the windows of the app, maybe above the border that AeroSpace showed right after it
+                    // asked for the activation, or the app raises its own windows. The refresh that follows orders the
+                    // border again, unless the border goes away
+                    FocusedWindowBorder.shared.invalidateOrder()
+                }
             case NSWorkspace.didHideApplicationNotification: focusedBorderAppState.appHidden(pid)
             case NSWorkspace.didUnhideApplicationNotification: focusedBorderAppState.appUnhidden(pid)
             case NSWorkspace.didTerminateApplicationNotification: focusedBorderAppState.appTerminated(pid)
@@ -123,6 +130,8 @@ enum GlobalObserver {
                             clickedMonitor.visibleWorkspace.focusWorkspace()
                         }
                     case .refresh:
+                        // The click raised the clicked window, maybe the focused one, without activating another app
+                        FocusedWindowBorder.shared.invalidateOrder()
                         scheduleCancellableCompleteRefreshSession(.globalObserverLeftMouseUp)
                     case .keepDragEndRefresh:
                         break
