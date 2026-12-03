@@ -258,6 +258,32 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
         **35.8 / 18.4 / 34.2 ms**, total `AXEnhancedUserInterface` write time **1,322 / 196 / 1,865 ms** (stalls ≥ 10 ms:
         **37 / 1 / 37**). Limits: single laptop display, WindowServer bounds sampling (~4.2 ms interval, not content
         paint), small n per sub-condition.
+  - **Done, measured live (2026-12-03): eliminate duplicate corner hides, AX ID lookups, and same-monitor size
+    readbacks.** Second generic engine pass on top of `d63d022d`:
+    - Removed the synchronous `windowServerRect` call inside `setAxFrame`'s AX thread closure (which stalled
+      `waitForFrames` and captured pre-move rects) and taught `FrameState.checked` to recognize macOS's upward titlebar
+      clamp on corner hides, character-cell grid snapping, min-size clamping, and a 100 ms async WindowServer commit
+      grace window.
+    - Passed the native window ID via `AXObserverAddNotification` `refcon` (`AxSubscription.bulkSubscribe`) so
+      `movedObs` and `resizedObs` avoid `_AXUIElementGetWindow` IPC; in `refreshAndGetAliveWindowIds`, fetched
+      `Ax.windowsAttr` first so `containingNativeWindowId()` only runs on cached windows not listed by the app.
+    - Skipped the post-move `getIndividual(Ax.sizeAttr)` readback in `setFrame` for same-monitor moves
+      (`shouldVerifySizeAfterMove`, keeping the check for cross-monitor or unknown-origin multi-monitor moves).
+    - Used settled rects and known layout slots (`knownRectBeforeHide`) in `hideWindowsOfInvisibleWorkspaces` so tiled
+      workspaces skip `windowServerRects` IPC before `nativeFocus()`.
+    - Verified in a matched 144-trial laptop A1/B/A2 run directly against Phase 1 (`20261203-122107-abab`, baseline
+      Phase 1 `74776731` vs candidate `60F0AB43`, 48 trials/block, 144/144 correct, 0/48 intermediate slide rects in B
+      vs 1/48 in A1 and 2/48 in A2):
+      - Signpost internals (A1 / B / A2): `setAxFrame`/switch **4.43 / 3.00 / 4.48** vs 3.00 moved windows (**1.00×**,
+        zero redundant moves), heavy refreshes/switch **1.98 / 1.00 / 2.48**, `runLightSession` median
+        **17.1 / 14.7 / 19.0 ms**, total `containingNativeWindowId()` time **2,468 / 350 / 2,810 ms** (stalls ≥ 1 ms:
+        **214 / 39 / 280**).
+      - Wall-clock latency on top of Phase 1 (A1 / B / A2 medians, ms): `alt 3→1` `key_to_target` **15.2 / 12.6 / 15.0**
+        (IQR `[12.2–13.3]`, warm −2.6 ms, CI [−4.8, +0.1]), `key_to_all` **33.3 / 28.4 / 31.7** (−4.6 ms); `F show`
+        `key_to_all` **73.9 / 66.7 / 70.3** (−6.9 ms, 95% CI [−12.6, −0.7]); `S show` `key_to_all` **82.6 / 75.0 / 81.4**
+        (−6.8 ms); `A show` `key_to_all` **107.9 / 94.9 / 245.8** (−12.3 ms). `alt 2→1` (n=4/block: 16.8 / 18.6 / 17.6)
+        and `D show` `key_to_target` were within single-sample noise. Limits: single laptop display, 5-window topology
+        (no open accessory windows during this run), ~4.2 ms bounds sampling.
 - **Done: windows swapping sides.**
   - Dragging a tile's left or top edge moves the window too. AeroSpace took that as dragging the window onto the tile under
     the cursor and swapped them. Now a drag that started on an edge (the resize-limits event tap knows) is only a resize.

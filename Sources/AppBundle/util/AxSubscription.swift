@@ -14,9 +14,9 @@ final class AxSubscription {
         self.ax = ax
     }
 
-    private func subscribe(_ key: String) throws -> Bool {
+    private func subscribe(_ key: String, _ refcon: UnsafeMutableRawPointer?) throws -> Bool {
         axThreadToken.checkEquals(axTaskLocalAppThreadToken)
-        if AXObserverAddNotification(obs, ax, key as CFString, nil) == .success {
+        if unsafe AXObserverAddNotification(obs, ax, key as CFString, refcon) == .success {
             notifKeys.insert(key)
             return true
         } else {
@@ -29,6 +29,7 @@ final class AxSubscription {
         _ ax: AXUIElement,
         _ job: RunLoopJob,
         _ handlerToNotifKeyMapping: HandlerToNotifKeyMapping,
+        refcon: UnsafeMutableRawPointer? = nil,
     ) throws -> [AxSubscription] {
         var result: [AxSubscription] = []
         var visitedNotifKeys: Set<String> = []
@@ -39,7 +40,7 @@ final class AxSubscription {
             for key: String in notifKeys {
                 try job.checkCancellation()
                 assert(visitedNotifKeys.insert(key).inserted)
-                if try !subscription.subscribe(key) { return [] }
+                if try unsafe !subscription.subscribe(key, refcon) { return [] }
             }
             CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs), .defaultMode)
             result.append(subscription)
@@ -57,3 +58,14 @@ final class AxSubscription {
 }
 
 typealias HandlerToNotifKeyMapping = [(AXObserverCallback, [String])]
+
+/// The data that the notifications of a window subscription carry: the window's id, so that the handler doesn't need to
+/// ask the app which window it's about. See: AxSubscription.bulkSubscribe
+func nativeWindowIdToAxRefcon(_ nativeWindowId: UInt32) -> UnsafeMutableRawPointer? {
+    unsafe UnsafeMutableRawPointer(bitPattern: UInt(nativeWindowId))
+}
+
+/// See: nativeWindowIdToAxRefcon
+func axRefconToNativeWindowId(_ refcon: UnsafeMutableRawPointer?) -> UInt32? {
+    unsafe refcon.map { UInt32(truncatingIfNeeded: UInt(bitPattern: $0)) }
+}

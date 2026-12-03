@@ -4,8 +4,9 @@ import Common
 @MainActor
 private var moveWithMouseTask: Task<(), any Error>? = nil
 
-func movedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _: UnsafeMutableRawPointer?) {
-    let nativeWindowId = ax.containingNativeWindowId()
+func movedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _ refcon: UnsafeMutableRawPointer?) {
+    // The subscription tells which window it is. Asking the app takes a while
+    let nativeWindowId = unsafe axRefconToNativeWindowId(refcon) ?? ax.containingNativeWindowId()
     let notif = notif as String
     let pid = ax.pid
     Task.startUnstructured { @MainActor in

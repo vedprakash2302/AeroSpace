@@ -342,24 +342,46 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
 
 @MainActor
 private func hideWindowsOfInvisibleWorkspaces(_ monitorToOptimalHideCorner: [Point: OptimalHideCorner]) async throws {
-    let windows: [(workspace: Workspace, window: MacWindow)] = Workspace.all.filter { !$0.isVisible }.flatMap { workspace in
-        workspace.allLeafWindowsRecursive
+    let toHide: [(window: MacWindow, corner: OptimalHideCorner)] = Workspace.all.filter { !$0.isVisible }.flatMap { workspace in
+        let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
+        return workspace.allLeafWindowsRecursive
             // A hidden app's windows can't be seen anyway. In the corner, macOS would slide them back into view with an
             // animation when the app is shown again, before AeroSpace switches to their workspace
             .filter { !($0.parent is MacosHiddenAppsWindowsContainer) }
-            .map { (workspace, $0 as! MacWindow) } // todo as!
+            .map { ($0 as! MacWindow, corner) } // todo as!
     }
-    // The frames of the windows that are yet to be hidden, from the window server: one request instead of one per window
-    let rects = windowServerRects(windows.compactMap { _, window in
-        window.isHiddenInCorner || window.macApp.hasPendingFrameChange(window.windowId)
-            ? nil
-            : window.macApp.nativeWindowId(of: window.windowId)
-    })
-    for (workspace, window) in windows {
-        let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
-        let prefetchedRect = window.macApp.nativeWindowId(of: window.windowId).flatMap { rects[$0] }
+    // The frames of the windows that are yet to be hidden. Asking the window server takes a while, so only the windows
+    // whose frames aren't known are asked for, all in one request
+    var knownRects: [OpaqueWindowId: Rect] = [:]
+    var nativeWindowIdsToAskFor: [UInt32] = []
+    for (window, corner) in toHide where !window.isHiddenInCorner && !window.macApp.hasPendingFrameChange(window.windowId) {
+        let known = knownRectBeforeHide(
+            isFloating: window.isFloating,
+            settled: window.macApp.settledRect(window.windowId),
+            slot: window.lastAppliedLayoutPhysicalRect,
+            minimumWidth: window.learnedMinimumSize.width,
+            corner: corner,
+        )
+        if let known {
+            knownRects[window.windowId] = known
+        } else if let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId) {
+            nativeWindowIdsToAskFor.append(nativeWindowId)
+        }
+    }
+    let rects = windowServerRects(nativeWindowIdsToAskFor)
+    for (window, corner) in toHide {
+        let prefetchedRect = knownRects[window.windowId] ?? window.macApp.nativeWindowId(of: window.windowId).flatMap { rects[$0] }
         try await window.hideInCorner(corner, prefetchedRect: prefetchedRect)
     }
+}
+
+/// The frame of a window that is about to be hidden in the corner, if it's known without asking the window server.
+/// `settled`: see MacApp.settledRect. `slot`: where the last layout put a tiling window
+func knownRectBeforeHide(isFloating: Bool, settled: Rect?, slot: Rect?, minimumWidth: CGFloat, corner: OptimalHideCorner) -> Rect? {
+    if let settled { return settled }
+    // A window that is wider than its slot sticks out of it. Only the bottom left corner depends on the window's width
+    guard !isFloating, let slot, corner == .bottomRightCorner || minimumWidth <= slot.width + 1 else { return nil }
+    return slot
 }
 
 @MainActor

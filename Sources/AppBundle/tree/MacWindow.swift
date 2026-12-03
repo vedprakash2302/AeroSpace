@@ -182,7 +182,7 @@ final class MacWindow: Window {
                 let onePixelOffset = macApp.appId == .zoom ? .zero : Point(x: 1, y: 1)
                 p = nodeMonitorInfo.visibleRect.bottomRightCorner - onePixelOffset
         }
-        setAxFrame(p, nil)
+        macApp.setAxFrame(windowId, p, nil, isCornerHide: true, previousRect: knownRect)
     }
 
     /// Returns the frame that a floating window gets, if it's known. The layout doesn't need to ask the app for it then

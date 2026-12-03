@@ -4,9 +4,10 @@ import Common
 @MainActor
 private var resizeWithMouseTask: Task<(), any Error>? = nil
 
-func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _: UnsafeMutableRawPointer?) {
+func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _ refcon: UnsafeMutableRawPointer?) {
     let notif = notif as String
-    let nativeWindowId = ax.containingNativeWindowId()
+    // The subscription tells which window it is. Asking the app takes a while
+    let nativeWindowId = unsafe axRefconToNativeWindowId(refcon) ?? ax.containingNativeWindowId()
     let pid = ax.pid
     Task.startUnstructured { @MainActor in
         guard let token: RunSessionGuard = .isServerEnabled else { return }

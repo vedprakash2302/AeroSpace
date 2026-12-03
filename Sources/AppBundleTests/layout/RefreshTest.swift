@@ -141,6 +141,23 @@ struct RefreshTest {
         assertEquals(other.lastObservedFloatingRect?.topLeftX, 100)
         assertEquals(other.lastObservedFloatingRect?.topLeftY, 100)
     }
+
+    @Test func knownRectsOfWindowsToHide() {
+        let slot = Rect(topLeftX: 0, topLeftY: 0, width: 800, height: 600)
+        let settled = Rect(topLeftX: 0, topLeftY: 0, width: 900, height: 600)
+        // Where the window server had the window once AeroSpace put it there
+        assertEquals(knownRectBeforeHide(isFloating: true, settled: settled, slot: nil, minimumWidth: 0, corner: .bottomLeftCorner)?.width, 900)
+        assertEquals(knownRectBeforeHide(isFloating: false, settled: settled, slot: slot, minimumWidth: 900, corner: .bottomLeftCorner)?.width, 900)
+        // Where the layout put a tiling window
+        assertEquals(knownRectBeforeHide(isFloating: false, settled: nil, slot: slot, minimumWidth: 0, corner: .bottomLeftCorner)?.width, 800)
+        assertEquals(knownRectBeforeHide(isFloating: false, settled: nil, slot: slot, minimumWidth: 800.5, corner: .bottomLeftCorner)?.width, 800)
+        // Wider than its slot: only the bottom left corner depends on the width
+        assertNil(knownRectBeforeHide(isFloating: false, settled: nil, slot: slot, minimumWidth: 900, corner: .bottomLeftCorner))
+        assertEquals(knownRectBeforeHide(isFloating: false, settled: nil, slot: slot, minimumWidth: 900, corner: .bottomRightCorner)?.width, 800)
+        // Unknown
+        assertNil(knownRectBeforeHide(isFloating: false, settled: nil, slot: nil, minimumWidth: 0, corner: .bottomRightCorner))
+        assertNil(knownRectBeforeHide(isFloating: true, settled: nil, slot: slot, minimumWidth: 0, corner: .bottomRightCorner))
+    }
 }
 
 private func refresh(_ event: RefreshSessionEvent, _ optimisticPreLayout: OptimisticPreLayout) -> HeavyRefresh {

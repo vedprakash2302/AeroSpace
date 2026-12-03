@@ -84,6 +84,32 @@ struct SetFrameTest {
         assertEquals(window.log, ["read size", "position 28,46", "read size", "size 1460x1617"])
     }
 
+    @Test func sizeNotVerifiedAfterAMoveThatCantChangeIt() throws {
+        let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        window.sizeAfterMove = CGSize(width: 1200, height: 1000)
+        assertTrue(try setFrame(window, Point(x: 28, y: 46), CGSize(width: 1460, height: 1617), RunLoopJob(.cancellable), verifySizeAfterMove: false))
+        assertEquals(window.log, ["read size", "position 28,46"])
+
+        // A resize is the same either way
+        let resized = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
+        assertTrue(try setFrame(resized, Point(x: 28, y: 46), CGSize(width: 1000, height: 1617), RunLoopJob(.cancellable), verifySizeAfterMove: false))
+        assertEquals(resized.log, ["read size", "size 1000x1617", "position 28,46", "size 1000x1617"])
+    }
+
+    @Test func sizeIsVerifiedAfterAMoveToAnotherMonitor() {
+        let left = Rect(topLeftX: 0, topLeftY: 0, width: 1000, height: 800)
+        let right = Rect(topLeftX: 1000, topLeftY: 0, width: 1000, height: 800)
+        func monitor(_ point: Point) -> Rect { point.x < 1000 ? left : right }
+        let window = Rect(topLeftX: 100, topLeftY: 100, width: 400, height: 300)
+
+        assertFalse(shouldVerifySizeAfterMove(monitorsCount: 1, previousRect: window, targetTopLeft: Point(x: 1500, y: 100), monitorRectForPoint: monitor))
+        assertFalse(shouldVerifySizeAfterMove(monitorsCount: 1, previousRect: nil, targetTopLeft: Point(x: 1500, y: 100), monitorRectForPoint: monitor))
+        assertFalse(shouldVerifySizeAfterMove(monitorsCount: 2, previousRect: window, targetTopLeft: Point(x: 600, y: 400), monitorRectForPoint: monitor))
+        assertTrue(shouldVerifySizeAfterMove(monitorsCount: 2, previousRect: window, targetTopLeft: Point(x: 1500, y: 100), monitorRectForPoint: monitor))
+        // Where the window is isn't known
+        assertTrue(shouldVerifySizeAfterMove(monitorsCount: 2, previousRect: nil, targetTopLeft: Point(x: 600, y: 400), monitorRectForPoint: monitor))
+    }
+
     @Test func cancelledWhileReadingTheSize() {
         let window = FakeAxWindow(size: CGSize(width: 1460, height: 1617))
         let job = RunLoopJob(.cancellable)
