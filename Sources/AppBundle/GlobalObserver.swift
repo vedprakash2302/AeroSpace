@@ -53,6 +53,8 @@ enum GlobalObserver {
     }
 
     private static func onScreenParametersChanged(_: Notification) {
+        // Delivered on the main queue
+        invalidateMonitorInfosCache()
         Task.startUnstructured { @MainActor in
             if !TrayMenuModel.shared.isEnabled { return }
             onDisplayConfigurationChanged()

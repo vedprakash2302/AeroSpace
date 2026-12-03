@@ -116,7 +116,9 @@ private let testMonitorInfo = MonitorInfoImpl(
 
 var mainMonitorInfo: MonitorInfo {
     if isUnitTest { return testMonitorInfo }
-    if Thread.isMainThread, let main = unsafe monitorInfosCache?.first(where: \.isMain) { return main }
+    if Thread.isMainThread, let main = unsafe monitorInfosCache.get(now: ProcessInfo.processInfo.systemUptime)?.first(where: \.isMain) {
+        return main
+    }
     let screens = NSScreen.screens
     // Fallback: If main screen can't be found (e.g., during display reconfiguration),
     // return screens.first or testMonitor to avoid crash
@@ -128,17 +130,47 @@ var mainMonitorInfo: MonitorInfo {
 var globalUnsortedMonitorInfos: [MonitorInfo] {
     if isUnitTest { return [testMonitorInfo] }
     guard Thread.isMainThread else { return currentMonitorInfos() }
-    if let cached = unsafe monitorInfosCache { return cached }
+    let now = ProcessInfo.processInfo.systemUptime
+    if let cached = unsafe monitorInfosCache.get(now: now) { return cached }
     let monitors = currentMonitorInfos()
-    unsafe monitorInfosCache = monitors
-    DispatchQueue.main.async { unsafe monitorInfosCache = nil }
+    unsafe monitorInfosCache.set(monitors, now: now)
     return monitors
 }
 
-/// Asking NSScreen is slow, and a refresh session asks for the monitors dozens of times. So on the main thread, the
-/// answer is kept until the main queue runs its next job. Displays change only between the main queue's jobs.
-/// Only accessed on the main thread
-nonisolated(unsafe) private var monitorInfosCache: [MonitorInfo]? = nil
+/// The displays changed. Called on the main thread
+func invalidateMonitorInfosCache() {
+    unsafe monitorInfosCache.invalidate()
+}
+
+/// Asking NSScreen is slow, and a refresh session asks for the monitors dozens of times, across many main queue jobs. So
+/// on the main thread, the answer is kept for a moment, or until macOS tells that the displays changed. See:
+/// invalidateMonitorInfosCache. Only accessed on the main thread
+nonisolated(unsafe) private var monitorInfosCache = TimedCache<[MonitorInfo]>(ttl: 0.25)
+
+/// A value that is fresh for `ttl` seconds of `now`, a monotonic time, e.g. ProcessInfo.systemUptime
+struct TimedCache<Value> {
+    let ttl: TimeInterval
+    private var value: Value? = nil
+    private var storedAt: TimeInterval = -.infinity
+
+    init(ttl: TimeInterval) {
+        self.ttl = ttl
+    }
+
+    func get(now: TimeInterval) -> Value? {
+        // A clock that went back, e.g. in tests, doesn't make it fresh
+        now >= storedAt && now - storedAt < ttl ? value : nil
+    }
+
+    mutating func set(_ value: Value, now: TimeInterval) {
+        self.value = value
+        storedAt = now
+    }
+
+    mutating func invalidate() {
+        value = nil
+    }
+}
 
 private func currentMonitorInfos() -> [MonitorInfo] {
     NSScreen.screens.enumerated().map { $0.element.toMonitorInfo(monitorAppKitNsScreenScreensId: $0.offset + 1) }

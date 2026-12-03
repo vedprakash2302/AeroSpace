@@ -39,9 +39,21 @@ struct MenuBarLabel: View {
 
     @available(macOS 14, *)
     private func renderMenuBarImage() -> CGImage? {
+        let key = MenuBarRenderKey(
+            style: style ?? viewModel.experimentalUISettings.displayStyle,
+            color: color,
+            colorScheme: menuColorScheme,
+            hasWarnings: viewModel.lastReloadConfigContainedWarnings,
+            trayText: viewModel.trayText,
+            trayItems: viewModel.trayItems,
+            workspaces: viewModel.workspaces,
+        )
+        if let cached = menuBarImageCache.value(for: key) { return cached }
         let state = signposter.beginInterval("menuBarImageRenderer")
         defer { signposter.endInterval("menuBarImageRenderer", state) }
-        return ImageRenderer(content: menuBarContent).cgImage
+        let image = ImageRenderer(content: menuBarContent).cgImage
+        if let image { menuBarImageCache.insert(image, for: key) }
+        return image
     }
 
     var menuBarContent: some View {
@@ -61,17 +73,16 @@ struct MenuBarLabel: View {
                 case .squares: squares
                 case .i3:
                     squares
-                    let workspaces = viewModel.workspaces.filter { !$0.isEffectivelyEmpty && !$0.isVisible }
+                    let workspaces = viewModel.workspaces.i3OtherWorkspaces
                     if !workspaces.isEmpty {
                         otherWorkspaces(with: workspaces)
                     }
                 case .i3Ordered:
-                    let modeItem = viewModel.trayItems.first { $0.type == .mode }
-                    if let modeItem {
+                    if let modeItem = viewModel.trayItems.modeItem {
                         itemView(for: modeItem)
                         modeSeparator(with: .monospaced)
                     }
-                    let orderedWorkspaces = viewModel.workspaces.filter { !$0.isEffectivelyEmpty || $0.isVisible }
+                    let orderedWorkspaces = viewModel.workspaces.i3OrderedWorkspaces
                     ForEach(orderedWorkspaces, id: \.name) { item in
                         let trayItem = TrayItem(
                             type: .workspace,
@@ -180,6 +191,111 @@ struct MenuBarLabel: View {
                 }
             }
         }
+    }
+}
+
+extension [WorkspaceViewModel] {
+    /// The workspaces with windows that aren't visible, next to the squares of the visible ones. See: MenuBarStyle.i3
+    fileprivate var i3OtherWorkspaces: [WorkspaceViewModel] { filter { !$0.isEffectivelyEmpty && !$0.isVisible } }
+
+    /// See: MenuBarStyle.i3Ordered
+    fileprivate var i3OrderedWorkspaces: [WorkspaceViewModel] { filter { !$0.isEffectivelyEmpty || $0.isVisible } }
+}
+
+extension [TrayItem] {
+    fileprivate var modeItem: TrayItem? { first { $0.type == .mode } }
+}
+
+/// Drawing the menu bar icon takes 1-5 ms on the main thread, and the menu bar asks for it again on every change of the
+/// model, though it mostly looks the same as some time before, e.g. after a switch back to a workspace
+@MainActor private let menuBarImageCache = MenuBarImageCache<MenuBarRenderKey, CGImage>()
+
+/// Everything that the menu bar icon looks like depends on. Only what the style shows counts. See: MenuBarLabel.menuBarContent
+// periphery:ignore - Hashable
+struct MenuBarRenderKey: Hashable {
+    /// What a workspace looks like in the menu bar icon
+    // periphery:ignore - Hashable
+    private struct ShownWorkspace: Hashable {
+        let name: String
+        let isFocused: Bool
+        let isVisible: Bool
+        let hasFullscreenWindows: Bool
+    }
+
+    private let style: MenuBarStyle
+    private let color: Color?
+    private let colorScheme: ColorScheme
+    private let hasWarnings: Bool
+    private let trayText: String
+    private let trayItems: [TrayItem]
+    private let workspaces: [ShownWorkspace]
+
+    init(
+        style: MenuBarStyle,
+        color: Color?,
+        colorScheme: ColorScheme,
+        hasWarnings: Bool,
+        trayText: String,
+        trayItems: [TrayItem],
+        workspaces: [WorkspaceViewModel],
+    ) {
+        self.style = style
+        self.color = color
+        self.colorScheme = colorScheme
+        self.hasWarnings = hasWarnings
+        self.trayText = switch style {
+            case .monospacedText, .systemText: trayText
+            case .squares, .i3, .i3Ordered: ""
+        }
+        self.trayItems = switch style {
+            case .monospacedText, .systemText: []
+            case .squares, .i3: trayItems
+            case .i3Ordered: trayItems.modeItem.map { [$0] } ?? []
+        }
+        let shownWorkspaces: [WorkspaceViewModel] = switch style {
+            case .monospacedText, .systemText, .squares: []
+            case .i3: workspaces.i3OtherWorkspaces
+            case .i3Ordered: workspaces.i3OrderedWorkspaces
+        }
+        self.workspaces = shownWorkspaces.map {
+            ShownWorkspace(name: $0.name, isFocused: $0.isFocused, isVisible: $0.isVisible, hasFullscreenWindows: $0.hasFullscreenWindows)
+        }
+    }
+}
+
+/// Keeps the last `maxEntries` values that were asked for. Used on the main thread
+final class MenuBarImageCache<Key: Hashable, Value> {
+    let maxEntries: Int
+    private var values: [Key: Value] = [:]
+    /// The least recently used first
+    private var keys: [Key] = []
+
+    init(maxEntries: Int = 64) {
+        self.maxEntries = maxEntries
+    }
+
+    var count: Int { values.count }
+
+    func value(for key: Key) -> Value? {
+        guard let value = values[key] else { return nil }
+        markUsed(key)
+        return value
+    }
+
+    func insert(_ value: Value, for key: Key) {
+        if values.updateValue(value, forKey: key) == nil {
+            keys.append(key)
+        } else {
+            markUsed(key)
+        }
+        while keys.count > maxEntries {
+            values.removeValue(forKey: keys.removeFirst())
+        }
+    }
+
+    private func markUsed(_ key: Key) {
+        guard let index = keys.lastIndex(of: key), index != keys.count - 1 else { return }
+        keys.append(keys.remove(at: index))
     }
 }
 

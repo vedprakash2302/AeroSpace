@@ -23,7 +23,7 @@ struct FocusAppCommand: Command {
 
         if let scratchpad = config.scratchpads.values.first(where: { $0.appId == nsApp.bundleIdentifier }) {
             guard let window = macApp?.scratchpadWindowCandidate else {
-                activateForFocusApp(nsApp) // Let the app open a window
+                MacApp.activateNow(nsApp) // Let the app open a window
                 return .succ
             }
             resetClosedWindowsCache()
@@ -46,12 +46,12 @@ struct FocusAppCommand: Command {
             cycle: args.cycle,
         )
         guard let chosenId, let window = windows.first(where: { $0.windowId == chosenId }) else {
-            activateForFocusApp(nsApp) // Let the app open a window
+            MacApp.activateNow(nsApp) // Let the app open a window
             return .succ
         }
         if window.parent is MacosMinimizedWindowsContainer {
             window.setNativeMinimized(false)
-            activateForFocusApp(nsApp)
+            MacApp.activateNow(nsApp)
             return .succ
         }
         let focusBefore = focus.windowOrNil
@@ -189,15 +189,6 @@ private func findAppUrlForFocusApp(_ query: String) -> URL? {
         }
     }
     return nil
-}
-
-private func activateForFocusApp(_ nsApp: NSRunningApplication) {
-    if #available(macOS 14, *) {
-        nsApp.activate()
-    } else {
-        // Deprecated since #macos14
-        nsApp.activate(options: .activateIgnoringOtherApps)
-    }
 }
 
 extension MacWindow {

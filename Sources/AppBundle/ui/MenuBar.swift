@@ -92,7 +92,7 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
 
 @MainActor @ViewBuilder
 func openConfigButton(showShortcutGroup: Bool = false) -> some View {
-    let editor = getTextEditorToOpenConfig()
+    let editor = textEditorToOpenConfig()
     let button = Button("Open config in '\(editor.lastPathComponent)'") {
         let fallbackConfig: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: configDotfileName)
         switch findCustomConfigUrl() {
@@ -139,7 +139,20 @@ func shortcutGroup(label: some View, content: some View) -> some View {
     }
 }
 
-func getTextEditorToOpenConfig() -> URL {
+/// The menu is built again on every workspace switch, and looking for the config and asking Launch Services takes a
+/// while. So the editor is looked for once, and again after the config is reloaded. See:
+/// invalidateTextEditorToOpenConfigCache
+@MainActor private var cachedTextEditorToOpenConfig: URL? = nil
+
+@MainActor private func textEditorToOpenConfig() -> URL {
+    cachedTextEditorToOpenConfig ?? getTextEditorToOpenConfig().also { cachedTextEditorToOpenConfig = $0 }
+}
+
+@MainActor func invalidateTextEditorToOpenConfigCache() {
+    cachedTextEditorToOpenConfig = nil
+}
+
+private func getTextEditorToOpenConfig() -> URL {
     NSWorkspace.shared.urlForApplication(toOpen: findCustomConfigUrl().urlOrNil ?? defaultConfigUrl)?
         .takeIf { $0.lastPathComponent != "Xcode.app" } // Blacklist Xcode. It is too heavy to open plain text files
         ?? URL(filePath: "/System/Applications/TextEdit.app")

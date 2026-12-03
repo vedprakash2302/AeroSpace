@@ -27,6 +27,8 @@ struct ReloadConfigResult {
     args: ReloadConfigCmdArgs = ReloadConfigCmdArgs(rawArgs: []),
     forceConfigUrl: URL? = nil,
 ) async -> ReloadConfigResult {
+    // The config could have moved, or another editor could have become the default one meanwhile
+    invalidateTextEditorToOpenConfigCache()
     let result = readConfig(forceConfigUrl: forceConfigUrl)
     let parseResult = result.parseConfigResult
     let warningsAsErrors = args.warningsAsErrors

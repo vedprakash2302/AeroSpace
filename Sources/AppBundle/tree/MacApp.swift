@@ -1,5 +1,6 @@
 import AppKit
 import Common
+import os
 
 // Potential alternative implementation
 // https://github.com/swiftlang/swift-evolution/blob/main/proposals/0392-custom-actor-executors.md
@@ -24,10 +25,18 @@ final class MacApp: AbstractApp {
     // todo: start prunning after we get rid of closedWindowsCache
     private var windowIdMapping = BiDictionary<OpaqueWindowId, UInt32>()
     @MainActor private static var focusJob: RunLoopJob? = nil
-    /// A frame job of some app ended, or its result reached the main thread. See: waitForFrames
+    /// A frame job of some app set the frame or ended. Signalled right from the app's thread. See: waitForFrames
     private static let frameJobsChanged = AwaitableSignal()
 
-    /*conforms*/ var name: String? { nsApp.localizedName }
+    /// Asking for the name is a call to another process, and the tray asks for the name of every window on every refresh.
+    /// An app that is still starting up can have no name yet, so it's asked again until it has one
+    private var cachedName: String?
+    /*conforms*/ var name: String? {
+        if let cachedName { return cachedName }
+        let name = nsApp.localizedName
+        if name?.isEmpty == false { cachedName = name }
+        return name
+    }
     /*conforms*/ var execPath: String? { nsApp.executableURL?.path }
     /*conforms*/ var bundlePath: String? { nsApp.bundleURL?.path }
 
@@ -42,6 +51,7 @@ final class MacApp: AbstractApp {
     @MainActor private static var listedRunningAppsGeneration: Int? = nil
     @MainActor private static var runningAppsListedAt: TimeInterval = -.infinity
     @MainActor private static var runningAppsObservation: NSKeyValueObservation? = nil
+    @MainActor private static var knownNonRegularPids = NonRegularPids()
     @MainActor private static var wipPids: [pid_t: AwaitableOneTimeBroadcastLatch] = [:]
 
     private init(
@@ -55,6 +65,7 @@ final class MacApp: AbstractApp {
         self.pid = nsApp.processIdentifier
         self.rawAppBundleId = nsApp.bundleIdentifier
         self.appId = nsApp.bundleIdentifier.flatMap { KnownBundleId.init(rawValue: $0) }
+        self.cachedName = nsApp.localizedName?.takeIf { !$0.isEmpty }
         assert(!axSubscriptions.isEmpty)
         self.appAxSubscriptions = .init(axSubscriptions)
         self.thread = thread
@@ -175,25 +186,23 @@ final class MacApp: AbstractApp {
         if (!NSScreen.screensHaveSeparateSpaces || globalUnsortedMonitorInfos.count == 1) &&
             (lastFocusedNativeWindowOpaqueId == windowId || windowsCount == 1)
         {
-            if #available(macOS 14, *) {
-                nsApp.activate()
-            } else {
-                // Deprecated since #macos14
-                nsApp.activate(options: .activateIgnoringOtherApps)
-            }
+            nsApp.activateIgnoringOtherApps()
         } else {
             MacApp.focusJob = withWindowAsync(windowId, .cancellable) { [nsApp] window, job in
+                try job.checkCancellation()
                 // Raise firstly to make sure that by the time we activate the app, the window would be already on top
                 window.set(Ax.isMainAttr, true)
                 AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-                if #available(macOS 14, *) {
-                    nsApp.activate()
-                } else {
-                    // Deprecated since #macos14
-                    nsApp.activate(options: .activateIgnoringOtherApps)
-                }
+                try job.checkCancellation()
+                nsApp.activateIgnoringOtherApps()
             }
         }
+    }
+
+    /// Activates the app right away. A native focus that is yet to run would override it otherwise
+    @MainActor static func activateNow(_ nsApp: NSRunningApplication) {
+        focusJob?.cancel()
+        nsApp.activateIgnoringOtherApps()
     }
 
     /// Every layout asks for the frame of every window, but asking an app is slow. Some apps (e.g. Outlook) also take a lot
@@ -210,34 +219,26 @@ final class MacApp: AbstractApp {
         let prevRect = previousRect ?? prevState?.settled ?? prevState?.previousRect
         cancelFrameJob(windowId)
         guard windowIdMapping.forward[windowId] != nil else { return }
-        let pid = pid
         let verifySizeAfterMove = shouldVerifySizeAfterMove(
             monitorsCount: globalUnsortedMonitorInfos.count,
             previousRect: prevRect,
             targetTopLeft: topLeft,
             monitorRectForPoint: { $0.monitorApproximation.rect },
         )
+        let completion = FrameCompletion()
         let job = withWindowAsync(windowId, .cancellable) { [axApp, animations] window, job in
             try animations.threadGuarded.withAnimationsDisabled(axApp.threadGuarded, job) {
                 // A failed job is cancelled, so that the frame is set again next time
                 if !(try setFrame(window, topLeft, size, job, verifySizeAfterMove: verifySizeAfterMove)) { job.cancel() }
-                // Reported before the animations are switched back on, which takes a while for some apps (e.g. Teams).
-                // The window server is asked where the window ended up only once it's needed: it commits the move a
-                // moment later. See: FrameState.checked
-                Task.startUnstructured { @MainActor in
-                    MacApp.allAppsMap[pid]?.frameApplied(windowId, job)
-                }
+                // Reported right from the app's thread, before the animations are switched back on, which takes a while
+                // for some apps (e.g. Teams). The window server is asked where the window ended up only once it's
+                // needed: it commits the move a moment later. See: FrameState.checked
+                completion.markApplied(at: .now)
+                MacApp.frameJobsChanged.signal()
             }
         }
         setFrameJobs[windowId] = job
-        frames[windowId] = FrameState(requested: frame, isCornerHide: isCornerHide, job: job, previousRect: prevRect)
-    }
-
-    @MainActor private func frameApplied(_ windowId: OpaqueWindowId, _ job: RunLoopJob) {
-        defer { MacApp.frameJobsChanged.signal() }
-        guard let state = currentFrame(windowId), state.job === job else { return }
-        frames[windowId]?.isApplied = true
-        frames[windowId]?.appliedAt = .now
+        frames[windowId] = FrameState(requested: frame, isCornerHide: isCornerHide, job: job, previousRect: prevRect, completion: completion)
     }
 
     /// Cancels the job that sets the window's frame or its native state, if any
@@ -259,12 +260,12 @@ final class MacApp: AbstractApp {
         currentFrame(windowId)?.requested == frame
     }
 
-    /// The frame asked for last is yet to be set, or the result is yet to reach the main thread
+    /// The frame asked for last is yet to be set
     func isFramePending(_ windowId: OpaqueWindowId) -> Bool {
         currentFrame(windowId).map { !$0.isApplied } ?? false
     }
 
-    /// A job that changes the window's frame is yet to run, or its result is yet to reach the main thread
+    /// A job that changes the window's frame is yet to run
     func hasPendingFrameChange(_ windowId: OpaqueWindowId) -> Bool {
         guard let job = setFrameJobs[windowId], !job.isCancelled else { return false }
         guard let state = frames[windowId], state.job === job else { return true } // E.g. native fullscreen
@@ -280,8 +281,10 @@ final class MacApp: AbstractApp {
     /// it, or is about to be, the next layout sets its frame again
     @MainActor @discardableResult func windowFrameChanged(_ windowId: OpaqueWindowId) -> FrameChangeOutcome {
         guard let state = currentFrame(windowId) else { return .changed }
-        // The window server isn't asked while the frame is being set: the job's result is what counts then
-        let rect = state.isApplied ? windowIdMapping.forward[windowId].flatMap(windowServerRect) : nil
+        // The window server isn't asked while the frame is being set: the job's result is what counts then. Checked once:
+        // the app's thread can report the frame any moment
+        guard state.isApplied else { return .matchesOwnFrame }
+        let rect = windowIdMapping.forward[windowId].flatMap(windowServerRect)
         return windowFrameChanged(windowId, rect: rect)
     }
 
@@ -479,10 +482,21 @@ final class MacApp: AbstractApp {
             }
             let now = ProcessInfo.processInfo.systemUptime
             let generation = runningAppsGeneration
-            if listedRunningAppsGeneration != generation || now - runningAppsListedAt > 10 {
-                for nsApp in NSWorkspace.shared.runningApplications {
+            let isFullRescan = now - runningAppsListedAt > 10
+            if listedRunningAppsGeneration != generation || isFullRescan {
+                let runningApps = NSWorkspace.shared.runningApplications
+                let pidsToCheck = knownNonRegularPids.pidsToCheck(
+                    running: runningApps.map(\.processIdentifier),
+                    registered: Set(allAppsMap.keys),
+                    isFullRescan: isFullRescan,
+                )
+                for nsApp in runningApps where pidsToCheck.contains(nsApp.processIdentifier) {
                     try checkCancellation(.cancellable)
-                    if nsApp.activationPolicy == .regular, let app = try await MacApp.getOrRegister(nsApp) {
+                    guard nsApp.activationPolicy == .regular else {
+                        knownNonRegularPids.insert(nsApp.processIdentifier)
+                        continue
+                    }
+                    if let app = try await MacApp.getOrRegister(nsApp) {
                         refreshTheApp(app)
                     }
                 }
@@ -693,6 +707,17 @@ extension [UInt32: AxWindow] {
     }
 }
 
+extension NSRunningApplication {
+    func activateIgnoringOtherApps() {
+        if #available(macOS 14, *) {
+            activate()
+        } else {
+            // Deprecated since #macos14
+            activate(options: .activateIgnoringOtherApps)
+        }
+    }
+}
+
 private func getAxRect(window: AXUIElement) -> Rect? {
     let (topLeftCorner, size) = window.getMultiple(Ax.topLeftCornerAttr, Ax.sizeAttr)
     guard let topLeftCorner, let size else { return nil }
@@ -757,26 +782,43 @@ struct FrameState {
     /// The window is hidden in the corner. See: MacWindow.hideInCorner
     let isCornerHide: Bool
     let job: RunLoopJob
-    /// The app set the frame. The window server has the window there a moment later
-    var isApplied = false
-    var appliedAt: ContinuousClock.Instant? = nil
+    /// Marked by the app's thread, right once the job set the frame. Shared by the copies of the state
+    let completion: FrameCompletion
     /// Where the window was before the job, if it's known. Nil once the window settled
     var previousRect: Rect?
     /// Where the window server had the window once it got where it was asked to be. Nil until then
     var settled: Rect? = nil
 
-    init(requested: RequestedFrame, isCornerHide: Bool = false, job: RunLoopJob, previousRect: Rect? = nil) {
+    init(requested: RequestedFrame, isCornerHide: Bool = false, job: RunLoopJob, previousRect: Rect? = nil, completion: FrameCompletion = FrameCompletion()) {
         self.requested = requested
         self.isCornerHide = isCornerHide
         self.job = job
         self.previousRect = previousRect
+        self.completion = completion
+    }
+
+    /// The app set the frame. The window server has the window there a moment later
+    var isApplied: Bool {
+        get { completion.isApplied }
+        set {
+            if newValue {
+                completion.markApplied(at: .now)
+            } else {
+                completion.appliedAt = nil
+            }
+        }
+    }
+
+    var appliedAt: ContinuousClock.Instant? {
+        get { completion.appliedAt }
+        set { completion.appliedAt = newValue }
     }
 
     /// The state after the window server told that the window is at `rect` (nil if it doesn't know the window). Nil if
     /// something other than the frame job moved or resized the window
     func checked(windowServerRect rect: Rect?, now: ContinuousClock.Instant = .now) -> FrameState? {
-        // The job is yet to set the frame: it sets it anyway
-        if !isApplied { return self }
+        // The job is yet to set the frame: it sets it anyway. Read once: the app's thread can report it any moment
+        guard let appliedAt else { return self }
         guard let rect else { return nil }
         // Anything that moves or resizes the window once it settled is something else
         if let settled { return RequestedFrame(topLeft: settled.topLeftCorner, size: settled.size).matches(rect) ? self : nil }
@@ -786,7 +828,7 @@ struct FrameState {
         // Right after the app set the frame, the window server can still have the window where it was. Checked before
         // clamped outcomes so a shrink doesn't settle at the pre-shrink size before the window server updates
         let stayedPut = previousRect.map { RequestedFrame(topLeft: $0.topLeftCorner, size: $0.size).matches(rect) } ?? false
-        if stayedPut, let appliedAt, now - appliedAt < .milliseconds(100) {
+        if stayedPut, now - appliedAt < .milliseconds(100) {
             return self
         }
         if matchesClampedOutcome(rect, stayedPut: stayedPut) {
@@ -824,6 +866,46 @@ struct FrameState {
         if rect.width >= size.width - 1 && rect.height >= size.height - 1 { return true }
         // E.g. terminals snapping down to a whole character cell after moving/resizing
         return !stayedPut && rect.width >= size.width - 40 && rect.height >= size.height - 40
+    }
+}
+
+/// When a frame job set the frame. Marked on the app's thread and read on the main thread, so that waitForFrames learns
+/// it right away, rather than once the main thread gets to it
+final class FrameCompletion: Sendable {
+    private let state = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+
+    var appliedAt: ContinuousClock.Instant? {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+
+    var isApplied: Bool { appliedAt != nil }
+
+    /// The first time counts
+    func markApplied(at instant: ContinuousClock.Instant) {
+        state.withLock { if $0 == nil { $0 = instant } }
+    }
+}
+
+/// The running apps that aren't regular ones, e.g. background helpers, and AeroSpace doesn't look at their windows. Asking
+/// an app for its activation policy is a call to another process, and ~100 of them run. So they're asked once, rather
+/// than again whenever any app launches or quits. A full rescan asks them all again: an app can become a regular one
+struct NonRegularPids {
+    private var pids: Set<pid_t> = []
+
+    /// The running apps to ask for their activation policy. `registered`: the apps that are known already
+    mutating func pidsToCheck(running: [pid_t], registered: Set<pid_t>, isFullRescan: Bool) -> Set<pid_t> {
+        if isFullRescan {
+            pids = []
+        } else {
+            // The pid of an app that quit can be given to another one
+            pids.formIntersection(running)
+        }
+        return Set(running).subtracting(registered).subtracting(pids)
+    }
+
+    mutating func insert(_ pid: pid_t) {
+        pids.insert(pid)
     }
 }
 

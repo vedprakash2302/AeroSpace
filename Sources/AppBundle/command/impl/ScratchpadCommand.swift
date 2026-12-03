@@ -25,7 +25,7 @@ struct ScratchpadCommand: Command {
             return .succ
         }
         guard let window = app.scratchpadWindowCandidate else {
-            nsApp.activate() // Let the app open a window
+            MacApp.activateNow(nsApp) // Let the app open a window
             return .succ
         }
         if nsApp.isHidden { nsApp.unhide() }

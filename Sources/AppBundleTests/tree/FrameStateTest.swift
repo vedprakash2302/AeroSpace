@@ -164,6 +164,80 @@ struct FrameStateTest {
         }
         assertNil(axRefconToNativeWindowId(nil))
     }
+
+    @Test func frameCompletionIsMarkedOnce() {
+        let completion = FrameCompletion()
+        assertFalse(completion.isApplied)
+        assertNil(completion.appliedAt)
+        let first = ContinuousClock.now
+        completion.markApplied(at: first)
+        assertTrue(completion.isApplied)
+        assertEquals(completion.appliedAt, first)
+        // The first time counts
+        completion.markApplied(at: first + .milliseconds(50))
+        assertEquals(completion.appliedAt, first)
+    }
+
+    @Test func frameCompletionIsMarkedFromAnotherThread() async {
+        let completion = FrameCompletion()
+        let appliedAt = ContinuousClock.now
+        await withCheckedContinuation { cont in
+            Thread {
+                completion.markApplied(at: appliedAt)
+                cont.resume()
+            }.start()
+        }
+        assertEquals(completion.appliedAt, appliedAt)
+    }
+
+    @Test func frameCompletionIsMarkedConcurrently() async {
+        let completion = FrameCompletion()
+        let start = ContinuousClock.now
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0 ..< 100 {
+                group.addTask { completion.markApplied(at: start + .milliseconds(i)) }
+                group.addTask { _ = completion.isApplied }
+            }
+        }
+        assertTrue(completion.isApplied)
+        assertNotNil(completion.appliedAt)
+    }
+
+    @Test func stateSeesTheFrameAppliedByTheAppThread() async {
+        let completion = FrameCompletion()
+        let state = FrameState(
+            requested: RequestedFrame(topLeft: Point(x: 28, y: 46), size: CGSize(width: 1000, height: 800)),
+            job: RunLoopJob(.cancellable),
+            previousRect: rect(3007, 1691, 1000, 800),
+            completion: completion,
+        )
+        // The job is yet to set the frame: wherever the window is, it's going to be moved
+        assertFalse(state.isApplied)
+        assertNil(state.checked(windowServerRect: rect(300, 46, 1000, 800))?.settled)
+        assertNotNil(state.checked(windowServerRect: rect(300, 46, 1000, 800)))
+
+        let appliedAt = ContinuousClock.now
+        await withCheckedContinuation { cont in
+            Thread {
+                completion.markApplied(at: appliedAt)
+                cont.resume()
+            }.start()
+        }
+        // The same state, and its copies, see it right away
+        assertTrue(state.isApplied)
+        assertEquals(state.appliedAt, appliedAt)
+        assertNil(state.checked(windowServerRect: rect(300, 46, 1000, 800)))
+        assertNotNil(state.checked(windowServerRect: rect(3007, 1691, 1000, 800), now: appliedAt + .milliseconds(20)))
+        assertEquals(state.checked(windowServerRect: rect(28, 46, 1000, 800))?.settled.map(describe), "28,46 1000x800")
+    }
+
+    @Test func statesOfDifferentJobsDontShareTheCompletion() {
+        let first = FrameState(requested: RequestedFrame(topLeft: Point(x: 28, y: 46), size: nil), job: RunLoopJob(.cancellable))
+        let second = FrameState(requested: RequestedFrame(topLeft: Point(x: 28, y: 46), size: nil), job: RunLoopJob(.cancellable))
+        first.completion.markApplied(at: .now)
+        assertTrue(first.isApplied)
+        assertFalse(second.isApplied)
+    }
 }
 
 private func applied(

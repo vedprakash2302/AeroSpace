@@ -6,15 +6,26 @@ public final class TrayMenuModel: ObservableObject {
 
     private init() {}
 
-    @Published var trayText: String = ""
-    @Published var trayItems: [TrayItem] = []
+    // Not @Published: update(trayText:trayItems:workspaces:) tells about the changes in them at once
+    private(set) var trayText: String = ""
+    private(set) var trayItems: [TrayItem] = []
+    private(set) var workspaces: [WorkspaceViewModel] = []
     /// Is "layouting" enabled
     @Published var isEnabled: Bool = true
-    @Published var workspaces: [WorkspaceViewModel] = []
     @Published var experimentalUISettings: ExperimentalUISettings = ExperimentalUISettings()
     @Published var sponsorshipMessage: String = sponsorshipPrompts.randomElement().orDie()
     @Published var lastReloadConfigContainedWarnings: Bool = false
     @Published var axPermissionStatus: AxPermissionStatus = .waitingWithPrompt
+
+    /// Every change notification redraws the menu bar icon, even if nothing changed. So it's sent only if something
+    /// changed, and once for all of the changes
+    @MainActor func update(trayText: String, trayItems: [TrayItem], workspaces: [WorkspaceViewModel]) {
+        if self.trayText == trayText && self.trayItems == trayItems && self.workspaces == workspaces { return }
+        objectWillChange.send()
+        self.trayText = trayText
+        self.trayItems = trayItems
+        self.workspaces = workspaces
+    }
 }
 
 enum AxPermissionStatus: Equatable {
@@ -26,7 +37,6 @@ enum AxPermissionStatus: Equatable {
 @MainActor func updateTrayText() {
     let sortedMonitors = globalSortedMonitorInfos
     let focus = globalFocus
-    // Every assignment to a @Published property redraws the menu bar icon, even if the value is the same
     let trayText = (activeMode?.takeIf { $0 != mainModeId }?.first.map { "(\($0.uppercased())) " } ?? "") +
         sortedMonitors
         .lazy
@@ -36,7 +46,6 @@ enum AxPermissionStatus: Equatable {
             return ($0.visibleWorkspace == focus.workspace && sortedMonitors.count > 1 ? "*" : "") + visibleWorkspaceName
         }
         .joined(separator: " │ ")
-    if TrayMenuModel.shared.trayText != trayText { TrayMenuModel.shared.trayText = trayText }
     let workspaces = Workspace.all.map {
         let apps = $0.allLeafWindowsRecursive.map { $0.app.name?.takeIf { !$0.isEmpty } }.filterNotNil().toSet()
         let dash = " - "
@@ -55,7 +64,6 @@ enum AxPermissionStatus: Equatable {
             hasFullscreenWindows: hasFullscreenWindows,
         )
     }
-    if TrayMenuModel.shared.workspaces != workspaces { TrayMenuModel.shared.workspaces = workspaces }
     var items = sortedMonitors.map {
         let hasFullscreenWindows = $0.visibleWorkspace.allLeafWindowsRecursive.contains { $0.isFullscreen }
         return TrayItem(
@@ -71,7 +79,7 @@ enum AxPermissionStatus: Equatable {
     if let mode {
         items.insert(mode, at: 0)
     }
-    if TrayMenuModel.shared.trayItems != items { TrayMenuModel.shared.trayItems = items }
+    TrayMenuModel.shared.update(trayText: trayText, trayItems: items, workspaces: workspaces)
 }
 
 struct WorkspaceViewModel: Hashable {

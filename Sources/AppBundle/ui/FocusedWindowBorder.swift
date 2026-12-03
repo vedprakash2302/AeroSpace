@@ -20,16 +20,7 @@ final class FocusedWindowBorder {
         return window
     }()
     private let borderView = BorderView()
-    private var lastState: State? = nil
-
-    // periphery:ignore - The properties are used by the synthesized Equatable conformance
-    private struct State: Equatable {
-        let frame: NSRect
-        let color: RgbaColor
-        let width: Int
-        let radius: Int
-        let aboveNativeWindowId: UInt32
-    }
+    private var lastState: FocusedBorderState? = nil
 
     private init() {}
 
@@ -48,29 +39,82 @@ final class FocusedWindowBorder {
             width: rect.width + 2 * width,
             height: rect.height + 2 * width,
         )
-        let state = State(frame: frame, color: color, width: cfg.width, radius: cfg.radius, aboveNativeWindowId: aboveNativeWindowId)
-        if state == lastState { return }
+        let state = FocusedBorderState(frame: frame, color: color, width: cfg.width, radius: cfg.radius, aboveNativeWindowId: aboveNativeWindowId)
+        let changes = FocusedBorderChanges(from: lastState, to: state)
+        if changes.isEmpty { return }
         lastState = state
-        borderView.color = color.nsColor
-        borderView.lineWidth = width
-        borderView.radius = CGFloat(cfg.radius)
-        borderView.needsDisplay = true
-        window.setFrame(frame, display: true)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if changes.contains(.style) {
+            borderView.setStyle(color: color.nsColor.cgColor, width: width, radius: CGFloat(cfg.radius))
+        }
+        // The content view follows the size of the window, and its layer follows the size of the view
+        if changes.contains(.frame) { window.setFrame(frame, display: false) }
         window.order(.above, relativeTo: Int(aboveNativeWindowId))
     }
 }
 
-private final class BorderView: NSView {
-    var color: NSColor = .clear
-    var lineWidth: CGFloat = 0
-    var radius: CGFloat = 0
+struct FocusedBorderState: Equatable {
+    let frame: NSRect
+    let color: RgbaColor
+    let width: Int
+    let radius: Int
+    let aboveNativeWindowId: UInt32
+}
 
-    override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
-        let path = NSBezierPath(roundedRect: rect, xRadius: radius + lineWidth / 2, yRadius: radius + lineWidth / 2)
-        path.lineWidth = lineWidth
-        color.setStroke()
-        path.stroke()
+/// What has to be done to show the border in the new state, after the old one
+struct FocusedBorderChanges: OptionSet {
+    let rawValue: Int
+
+    static let frame = FocusedBorderChanges(rawValue: 1 << 0)
+    static let style = FocusedBorderChanges(rawValue: 1 << 1)
+    /// Order the border right above the window. Done on any change: the window could have been raised above the border
+    static let order = FocusedBorderChanges(rawValue: 1 << 2)
+
+    init(rawValue: Int) {
+        self.rawValue = rawValue
+    }
+
+    /// `old`: nil if the border is hidden
+    init(from old: FocusedBorderState?, to new: FocusedBorderState) {
+        guard let old else {
+            self = [.frame, .style, .order]
+            return
+        }
+        var changes: FocusedBorderChanges = []
+        if old.frame != new.frame { changes.insert(.frame) }
+        if old.color != new.color || old.width != new.width || old.radius != new.radius { changes.insert(.style) }
+        if !changes.isEmpty || old.aboveNativeWindowId != new.aboveNativeWindowId { changes.insert(.order) }
+        self = changes
+    }
+}
+
+/// The border is drawn by the layer, on the GPU. Drawing it on the CPU took a bitmap of the size of the whole window, on
+/// the main thread, on every change
+private final class BorderView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {} // The layer has no content: only the border
+
+    /// The same as stroking the rounded rect that is inset by half of `width` with `radius + width / 2`: the outer edge is
+    /// the bounds with `radius + width`, and the inner edge is inset by `width` with `radius`. The layer draws its border
+    /// inside the bounds
+    func setStyle(color: CGColor, width: CGFloat, radius: CGFloat) {
+        guard let layer else { return }
+        layer.backgroundColor = nil
+        layer.borderColor = color
+        layer.borderWidth = width
+        layer.cornerRadius = radius + width
+        layer.cornerCurve = .circular
     }
 }
 

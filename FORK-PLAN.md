@@ -314,6 +314,50 @@ Branch `fork/settings-redesign`, stacked on `fork/settings-ui`.
       `waitForShownWindows` waiting **2.5–5.6 ms** *after* the AX move already finished; `updateTrayText` **0.91 ms**
       (up to **6.21 ms**); `updateFocusedWindowBorder` **0.19 ms** (up to **5.15 ms**); `menuBarImageRenderer` **0.68 ms**
       (up to **4.70 ms**, 59× per block).
+  - **Phase 3 (AX wakeup, tray/menu-bar & border hot-path optimizations):**
+    - `FrameCompletion` + direct AX-thread `frameJobsChanged.signal()` in `MacApp.swift` so `waitForShownWindows` wakes
+      directly from the app's AX thread instead of bouncing through a `@MainActor` task.
+    - 64-entry LRU `MenuBarImageCache` + `MenuBarRenderKey` in `MenuBarLabel.swift`, cached `textEditorToOpenConfig()`
+      (invalidated on config reload), 0.25 s `TimedCache` for `monitorInfosCache` (invalidated on
+      `didChangeScreenParametersNotification`), `NonRegularPids` scan skipping in `refreshAllAndGetAliveWindowIds`, and
+      `MacApp.activateNow(_:)` cancelling pending `focusJob` before direct activations in `FocusAppCommand` and
+      `ScratchpadCommand`.
+    - Coalesced `TrayMenuModel.update(trayText:trayItems:workspaces:)` (single `objectWillChange.send()` instead of up to
+      3) + cached `MacApp.name` (avoiding per-window `NSRunningApplication.localizedName` LaunchServices IPC on every
+      `runLightSession`).
+    - GPU layer-backed `BorderView` (`CALayer` `borderWidth`/`cornerRadius`/`cornerCurve = .circular` under
+      `CATransaction.setDisableActions(true)`) + `FocusedBorderChanges` diffing in `FocusedWindowBorder.swift` (skips
+      redundant `setFrame` when only z-order changes).
+    - **Rejected sub-change (`NativeFocusDispatcher`):** Tested offloading `NSRunningApplication.activate()` to a
+      background `.userInteractive` serial queue in a 142-trial A1/B/A2 run (`20261203-131509-abab`, candidate
+      `81287F61` vs Phase 2 `E9FBE1B8`, aborted at A2 #46 on pointer nudge). It regressed `alt 3→1` `key_to_target` by
+      **+4.3 ms** (`17.4 / 15.2 → 20.4 ms`, 95% CI `+0.3` to `+8.9 ms`): 6/6 Block B trials with main-thread
+      `tray + border ≥ 3.5 ms` stalled frontmost activation by `+4.8` to `+11.4 ms` behind `updateTrayText` +
+      `updateFocusedWindowBorder` (which also saw stale `frontmostApplication` and hid the border), vs 0/32 lag trials
+      with synchronous `@MainActor` activation. Reverted before adopting Phase 3.
+    - **Measured live (Phase 3a, `E09ECCDD` vs Phase 2 `E9FBE1B8`, full 144-trial A1/B/A2 `20261203-143223-abab`,
+      restoration `ALL OK`, 0 `intermediate_rects` in Block B):**
+      - `updateTrayText`: **1.08 / 1.06 → 0.09 ms** median (**12× faster**, total **231.1 / 247.5 → 18.1 ms**, **−92%**).
+      - `menuBarImageRenderer`: **68 / 73 → 10 calls** (**−86%**), total **48.6 / 53.9 → 12.4 ms** (**−75%**).
+      - Combined `updateTrayText + updateFocusedWindowBorder` (no-`nativeFocus` light sessions, n≈160/block):
+        **1.33 / 1.27 → 0.53 ms** median (**2.5× faster**, total **223.2 / 216.2 → 102.3 ms**, **−54%**); `with nativeFocus`
+        total **126.6 / 181.6 → 120.6 ms**. (Standalone `updateFocusedWindowBorder` no-NF median rose `0.19/0.18 → 0.44 ms`
+        because `updateTrayText` no longer warmed LaunchServices IPC before `updateFocusedWindowBorder` polled
+        `nsApp.isHidden` / `frontmostApplication`.)
+      - `runLightSession`: **4.22 / 3.99 → 3.01 ms** median (**−27%**), total **1,283 / 1,474 → 1,141 ms**.
+      - `waitForShownWindows` wakeup (`last set end → wait end`): p75 **3.69 / 2.42 → 1.60 ms**, p90 **4.78 / 4.17 → 3.66 ms**.
+      - Wall-clock `key_to_target` (zero regressions across all groups; `alt 3→1` `front−rect` lag eliminated, `1/12`
+        matching A1/A2):
+        - `alt 3→1` warm (excl. cold 1st pair, n=9/18): **16.3 [12.3–17.7] → 10.0 [8.7–12.2] ms** (`−3.8 ms` HL, CI95 `−8.3` to `+0.7`; all 12 trials `16.8 / 12.4 → 12.1 ms`).
+        - `alt 2→1`: `12.6 / 12.2 → 12.5 ms` (`+0.4 ms` HL, within noise).
+        - `D show`: `62.0 / 59.5 → 56.8 ms` (`−3.6 ms` HL); `S show` (both): `66.8 / 69.4 → 69.1 ms` (`−1.2 ms` HL);
+          `A show` (both): `138.5 / 92.3 → 95.5 ms` (`+0.3 ms` HL).
+      - Limits: single laptop display, ~4.2 ms sampling, small n per external-app condition; GPU `CALayer` border
+        visual check and live `focus-app` 2nd-press/rapid check pending next brief hands-off window.
+    - Phase 4 targets identified from Phase 3a signposts: (1) external-activation `getNativeFocusedWindow`
+      (`AXFocusedWindow` IPC blocks 15–41 ms on Aside/Outlook before layout starts), and (2) caching
+      `frontmostApplication` / `isHidden` from `NSWorkspace` notifications to remove the remaining ~0.44 ms
+      LaunchServices IPC in `updateFocusedWindowBorder`.
 - **Done: windows swapping sides.**
   - Dragging a tile's left or top edge moves the window too. AeroSpace took that as dragging the window onto the tile under
     the cursor and swapped them. Now a drag that started on an edge (the resize-limits event tap knows) is only a resize.
