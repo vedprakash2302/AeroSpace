@@ -251,4 +251,40 @@ struct ConfigDocumentTest {
         #expect(parseCommand("window-panel").errorOrNil == nil)
         #expect(parseCommand("window-panel nope").errorOrNil != nil)
     }
+
+    @Test func testReleaseViewCachesClearsIconsAndTransientStateButKeepsUndo() {
+        let model = SettingsModel.shared
+        let before = model.doc
+        model.doc = doc("start-at-login = true")
+        model.highlightedAppId = "com.apple.finder"
+        model.isShowingConfigEditor = true
+        let icon1 = model.icon("com.example.nonexistent-app-for-cache-test")
+        let icon2 = model.icon("com.example.nonexistent-app-for-cache-test")
+        #expect(icon1 === icon2)
+
+        model.releaseViewCaches()
+
+        assertEquals(model.highlightedAppId, nil)
+        assertEquals(model.isShowingConfigEditor, false)
+        #expect(model.canUndo)
+        assertEquals(model.doc.bool("start-at-login"), true)
+        let iconAfter = model.icon("com.example.nonexistent-app-for-cache-test")
+        #expect(iconAfter !== icon1)
+
+        model.releaseViewCaches()
+        model.doc = before
+    }
+
+    @Test func testEndAllKeyRecordingsResetsNestedSuspensions() {
+        let model = SettingsModel.shared
+        model.beginRecordingKey()
+        model.beginRecordingKey()
+        #expect(model.isRecordingKey)
+        assertEquals(hotkeySuspensions, 2)
+
+        model.endAllKeyRecordings()
+
+        #expect(!model.isRecordingKey)
+        assertEquals(hotkeySuspensions, 0)
+    }
 }

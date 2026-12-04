@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
+    private static let frameAutosaveName = "AeroSpaceSettingsWindow3"
     private var window: NSWindow?
     private var keyMonitor: Any?
 
@@ -47,7 +48,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.contentView = hostingView
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("AeroSpaceSettingsWindow3")
+        window.setFrameAutosaveName(Self.frameAutosaveName)
         return window
     }
 
@@ -79,10 +80,31 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         SettingsModel.shared.saveNow()
     }
 
-    func windowWillClose(_: Notification) {
+    func windowWillClose(_ notification: Notification) {
+        let closingWindow = (notification.object as? NSWindow) ?? window
         SettingsModel.shared.saveNow()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+        if closingWindow === window {
+            window = nil
+        }
+        closingWindow?.delegate = nil
+        // Detach the autosave name before releasing so a newly opened window can claim it right away
+        closingWindow?.setFrameAutosaveName("")
+        if let closingWindow {
+            // Detach the SwiftUI hosting view after AppKit finishes closing the window so the AttributeGraph and
+            // backing stores are freed even if AppKit briefly holds onto the closed NSWindow
+            DispatchQueue.main.async { [weak self] in
+                for sheet in closingWindow.sheets {
+                    closingWindow.endSheet(sheet)
+                }
+                closingWindow.contentView = nil
+                if self?.window == nil {
+                    SettingsModel.shared.endAllKeyRecordings()
+                }
+            }
+        }
+        SettingsModel.shared.releaseViewCaches()
     }
 }
 

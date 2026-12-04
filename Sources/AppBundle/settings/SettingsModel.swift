@@ -518,6 +518,14 @@ final class SettingsModel: ObservableObject {
         knownApps.first { $0.appId == appId } ?? AppIdentity(appId: appId, name: appId)
     }
 
+    /// Drops cached icons and transient Settings UI state once the window closes, while keeping unsaved edits and
+    /// undo history intact
+    func releaseViewCaches() {
+        iconCache.removeAll()
+        highlightedAppId = nil
+        isShowingConfigEditor = false
+    }
+
     func icon(_ appId: String) -> NSImage {
         if let icon = iconCache[appId] { return icon }
         let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appId).map { NSWorkspace.shared.icon(forFile: $0.path) }
@@ -562,6 +570,14 @@ final class SettingsModel: ObservableObject {
         if !isRecordingKey {
             Task.startUnstructured { await activateMode_nonCancellable(activeMode) }
         }
+    }
+
+    /// Safety net when the Settings window tears down so hotkeys cannot stay suspended if a recorder didn't stop first
+    func endAllKeyRecordings() {
+        guard hotkeySuspensions > 0 || isRecordingKey else { return }
+        hotkeySuspensions = 0
+        isRecordingKey = false
+        Task.startUnstructured { await activateMode_nonCancellable(activeMode) }
     }
 
     /// Key notations of the config's keyboard layout, for the key recorder
