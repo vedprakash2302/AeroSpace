@@ -25,6 +25,8 @@ final class MacApp: AbstractApp {
     // todo: start prunning after we get rid of closedWindowsCache
     private var windowIdMapping = BiDictionary<OpaqueWindowId, UInt32>()
     @MainActor private static var focusJob: RunLoopJob? = nil
+    /// Raises the incoming focused window before outgoing windows hide. See: raiseWithoutActivating
+    private var preHideRaiseJob: RunLoopJob? = nil
     /// A frame job of some app set the frame or ended. Signalled right from the app's thread. See: waitForFrames
     private static let frameJobsChanged = AwaitableSignal()
 
@@ -206,6 +208,25 @@ final class MacApp: AbstractApp {
         nsApp.activateIgnoringOtherApps()
     }
 
+    /// Raises the window above other inactive apps' windows without activating its app, so the outgoing app isn't
+    /// deactivated before its hide is queued. Runs on the app's serial AX thread right after any queued frame change
+    /// and signals `frameJobsChanged` when done
+    @MainActor func raiseWithoutActivating(_ windowId: OpaqueWindowId) -> (job: RunLoopJob, completion: FrameCompletion)? {
+        if serverArgs.isReadOnly { return nil }
+        preHideRaiseJob?.cancel()
+        let setMain = windowsCount > 1
+        let completion = FrameCompletion()
+        let job = withWindowAsync(windowId, .cancellable) { window, job in
+            try job.checkCancellation()
+            if setMain { window.set(Ax.isMainAttr, true) }
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            completion.markApplied(at: .now)
+            MacApp.frameJobsChanged.signal()
+        }
+        preHideRaiseJob = job
+        return job.isCancelled ? nil : (job, completion)
+    }
+
     /// Every layout asks for the frame of every window, but asking an app is slow. Some apps (e.g. Outlook) also take a lot
     /// of time to switch their animations off and on around it. So the frame is set only if it's not the one asked for
     /// last time, the app failed to set that one, or the window was moved since. See: windowFrameChanged
@@ -374,10 +395,20 @@ final class MacApp: AbstractApp {
     }
 
     /// `windows` are about to be shown in place of the ones that are about to be hidden. Waits until their apps set the
-    /// frames asked for, but not longer than `timeout`. Otherwise, a fast app hides its windows before a slow one shows
-    /// its own, and the desktop shows through for a moment.
-    @MainActor static func waitForFrames(of windows: [MacWindow], timeout: Duration) async {
-        await frameJobsChanged.wait(until: { !windows.contains { $0.macApp.isFramePending($0.windowId) } }, timeout: timeout)
+    /// frames asked for (and any pre-hide raise completes), but not longer than `timeout`. Otherwise, a fast app hides
+    /// its windows before a slow one shows its own, and the desktop shows through for a moment.
+    @MainActor static func waitForFrames(
+        of windows: [MacWindow],
+        alsoWaitingFor extra: (job: RunLoopJob, completion: FrameCompletion)? = nil,
+        timeout: Duration,
+    ) async {
+        await frameJobsChanged.wait(
+            until: {
+                let extraPending = extra.map { !$0.job.isCancelled && !$0.completion.isApplied } ?? false
+                return !extraPending && !windows.contains { $0.macApp.isFramePending($0.windowId) }
+            },
+            timeout: timeout,
+        )
     }
 
     func setAxFrameForTermination(_ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?) {
@@ -684,6 +715,8 @@ final class MacApp: AbstractApp {
             job.cancel()
         }
         setFrameJobs = [:]
+        preHideRaiseJob?.cancel()
+        preHideRaiseJob = nil
         MacApp.frameJobsChanged.signal()
         thread?.runInLoopAsync(job: RunLoopJob(.nonCancellable)) { [nsApp, axApp, animations] job in
             // A pending restore would never come: the run loop stops

@@ -257,6 +257,69 @@ struct RefreshTest {
         assertNil(knownRectBeforeHide(isFloating: false, settled: nil, slot: nil, minimumWidth: 0, corner: .bottomRightCorner))
         assertNil(knownRectBeforeHide(isFloating: true, settled: nil, slot: slot, minimumWidth: 0, corner: .bottomRightCorner))
     }
+
+    @Test func rectIntersects() {
+        let left = Rect(topLeftX: 0, topLeftY: 0, width: 100, height: 100)
+        // Touching edge is not an overlap
+        assertFalse(left.intersects(Rect(topLeftX: 100, topLeftY: 0, width: 100, height: 100)))
+        assertFalse(left.intersects(Rect(topLeftX: 0, topLeftY: 100, width: 100, height: 100)))
+        // Gapped tiles don't overlap
+        assertFalse(left.intersects(Rect(topLeftX: 116, topLeftY: 0, width: 100, height: 100)))
+        // Accordion / overlapping rects do
+        assertTrue(left.intersects(Rect(topLeftX: 50, topLeftY: 0, width: 100, height: 100)))
+        assertTrue(left.intersects(Rect(topLeftX: 0, topLeftY: 50, width: 100, height: 100)))
+    }
+
+    @Test func overlapsAnyRectChecks() {
+        let a = Rect(topLeftX: 14, topLeftY: 41, width: 842, height: 1061)
+        let b = Rect(topLeftX: 872, topLeftY: 41, width: 842, height: 1061)
+        let acc = Rect(topLeftX: 134, topLeftY: 41, width: 1580, height: 1061)
+        assertFalse(overlapsAnyRect(a, others: []))
+        assertFalse(overlapsAnyRect(nil, others: []))
+        assertFalse(overlapsAnyRect(a, others: [b]))
+        assertTrue(overlapsAnyRect(a, others: [acc]))
+        assertTrue(overlapsAnyRect(nil, others: [a]))
+        assertTrue(overlapsAnyRect(a, others: [b, nil]))
+    }
+
+    @Test func shouldRaiseBeforeHideOnlyWhenOverlapping() async throws {
+        let ws = Workspace.get(byName: name)
+        let w1 = TestWindow.new(id: 1, parent: ws.rootTilingContainer)
+        let w2 = TestWindow.new(id: 2, parent: ws.rootTilingContainer)
+
+        // Side-by-side tiles: no overlap -> no pre-hide raise needed
+        ws.rootTilingContainer.layout = .tiles
+        try await ws.layoutWorkspace()
+        assertFalse(shouldRaiseBeforeHide(w1, shownWindows: [w1, w2]))
+        assertFalse(shouldRaiseBeforeHide(w2, shownWindows: [w1, w2]))
+        assertFalse(shouldRaiseBeforeHide(w1, shownWindows: [w1]))
+
+        // Accordion: overlapping slots -> raise target before hiding outgoing windows
+        ws.rootTilingContainer.layout = .accordion
+        try await ws.layoutWorkspace()
+        assertTrue(shouldRaiseBeforeHide(w1, shownWindows: [w1, w2]))
+        assertTrue(shouldRaiseBeforeHide(w2, shownWindows: [w1, w2]))
+
+        // Back to tiles, but w1's minimum size overflows onto w2 -> overlap
+        ws.rootTilingContainer.layout = .tiles
+        try await ws.layoutWorkspace()
+        w1.learnedMinimumSize = CGSize(width: 2000, height: 0)
+        assertTrue(shouldRaiseBeforeHide(w2, shownWindows: [w1, w2]))
+        w1.learnedMinimumSize = .zero
+
+        // Floating window overlapping tiled window
+        let floating = TestWindow.new(id: 3, parent: ws.floatingWindowsContainer, rect: Rect(topLeftX: 50, topLeftY: 50, width: 300, height: 300))
+        try await ws.layoutWorkspace()
+        assertTrue(shouldRaiseBeforeHide(w1, shownWindows: [w1, w2, floating]))
+        assertTrue(shouldRaiseBeforeHide(floating, shownWindows: [w1, w2, floating]))
+
+        // Window on another workspace doesn't count
+        let otherWs = Workspace.get(byName: name + "-other")
+        let otherWin = TestWindow.new(id: 4, parent: otherWs.rootTilingContainer)
+        try await otherWs.layoutWorkspace()
+        assertFalse(shouldRaiseBeforeHide(otherWin, shownWindows: [w1, w2, otherWin]))
+        assertFalse(shouldRaiseBeforeHide(otherWin, shownWindows: [w1, w2]))
+    }
 }
 
 private func refresh(_ event: RefreshSessionEvent, _ optimisticPreLayout: OptimisticPreLayout) -> HeavyRefresh {

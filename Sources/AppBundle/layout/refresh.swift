@@ -393,6 +393,16 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
     let isHidingWindows = Workspace.all.contains { workspace in
         !workspace.isVisible && workspace.allLeafWindowsRecursive.contains { !$0.isHiddenInCorner && !($0.parent is MacosHiddenAppsWindowsContainer) }
     }
+    // When another incoming window overlaps the focused one (e.g. an accordion or floating window), raise the focused
+    // window on its AX thread before hiding outgoing windows so the other window doesn't flash in front of it while
+    // macOS finishes activating the app
+    let preHideRaise: (job: RunLoopJob, completion: FrameCompletion)? =
+        if isHidingWindows, let target = pendingFocus?.window as? MacWindow, shouldRaiseBeforeHide(target, shownWindows: shownWindows) {
+            target.macApp.raiseWithoutActivating(target.windowId)
+        } else {
+            nil
+        }
+    defer { preHideRaise?.job.cancel() }
     let timeout = ContinuousClock.now + .milliseconds(200)
     let steps = layoutStepsAfterShowingWindows(isFocusing: pendingFocus?.window != nil, isHidingWindows: isHidingWindows)
     for step in steps {
@@ -409,7 +419,8 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
                 signposter.endInterval("nativeFocus", s)
             case .waitForShownWindows:
                 let s = signposter.beginInterval("waitForShownWindows")
-                await MacApp.waitForFrames(of: shownWindows, timeout: timeout - ContinuousClock.now)
+                await MacApp.waitForFrames(of: shownWindows, alsoWaitingFor: preHideRaise, timeout: timeout - ContinuousClock.now)
+                preHideRaise?.job.cancel()
                 signposter.endInterval("waitForShownWindows", s)
             case .hideWindows:
                 let s = signposter.beginInterval("hideWindows")
@@ -417,6 +428,41 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
                 signposter.endInterval("hideWindows", s)
         }
     }
+}
+
+/// Whether `target` overlaps another window shown on the same workspace (e.g. an accordion container or overlapping
+/// floating windows), so raising `target` before hiding the outgoing workspace prevents that window from flashing in
+/// front of `target`
+@MainActor
+func shouldRaiseBeforeHide(_ target: Window, shownWindows: [Window]) -> Bool {
+    guard shownWindows.contains(where: { $0.windowId == target.windowId }),
+          let targetWorkspace = target.nodeWorkspace
+    else { return false }
+    let otherRects = shownWindows
+        .filter { $0.windowId != target.windowId && $0.nodeWorkspace == targetWorkspace }
+        .map(expectedLayoutRect(of:))
+    return overlapsAnyRect(expectedLayoutRect(of: target), others: otherRects)
+}
+
+/// Whether another window on the same workspace can cover `target`. A `nil` rect (e.g. fullscreen or an unobserved
+/// floating window) is treated conservatively as overlapping
+func overlapsAnyRect(_ target: Rect?, others: [Rect?]) -> Bool {
+    guard !others.isEmpty else { return false }
+    guard let target else { return true }
+    return others.contains { other in other.map { target.intersects($0) } ?? true }
+}
+
+@MainActor
+private func expectedLayoutRect(of window: Window) -> Rect? {
+    if let slot = window.lastAppliedLayoutPhysicalRect {
+        return Rect(
+            topLeftX: slot.topLeftX,
+            topLeftY: slot.topLeftY,
+            width: max(slot.width, window.learnedMinimumSize.width),
+            height: max(slot.height, window.learnedMinimumSize.height),
+        )
+    }
+    return window.lastObservedFloatingRect
 }
 
 @MainActor

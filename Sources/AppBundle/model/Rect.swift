@@ -36,6 +36,10 @@ extension Rect {
         minX.until(excl: maxX)?.contains(point.x) == true && minY.until(excl: maxY)?.contains(point.y) == true
     }
 
+    func intersects(_ other: Rect) -> Bool {
+        minX < other.maxX && maxX > other.minX && minY < other.maxY && maxY > other.minY
+    }
+
     var center: Point {
         Point(x: topLeftX + width / 2, y: topLeftY + height / 2)
     }
