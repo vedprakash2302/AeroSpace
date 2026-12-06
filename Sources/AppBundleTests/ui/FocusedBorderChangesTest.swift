@@ -33,12 +33,19 @@ struct FocusedBorderChangesTest {
     }
 
     @Test func onlyOrderChanged() {
-        assertEquals(FocusedBorderChanges(from: state(), to: state(aboveNativeWindowId: 2)), [.order])
+        assertEquals(FocusedBorderChanges(from: state(), to: state(belowNativeWindowId: 2)), [.order])
     }
 
     @Test func everythingChanged() {
-        let new = state(frame: NSRect(x: 5, y: 5, width: 50, height: 50), width: 4, aboveNativeWindowId: 3)
+        let new = state(frame: NSRect(x: 5, y: 5, width: 50, height: 50), width: 4, belowNativeWindowId: 3)
         assertEquals(FocusedBorderChanges(from: state(), to: new), [.frame, .style, .order])
+    }
+
+    @Test func axNotificationsInvalidatingOrder() {
+        assertTrue(shouldInvalidateFocusedBorderOrder(forAxNotification: kAXFocusedWindowChangedNotification))
+        assertTrue(shouldInvalidateFocusedBorderOrder(forAxNotification: kAXMainWindowChangedNotification))
+        assertFalse(shouldInvalidateFocusedBorderOrder(forAxNotification: kAXWindowCreatedNotification))
+        assertFalse(shouldInvalidateFocusedBorderOrder(forAxNotification: kAXMovedNotification))
     }
 }
 
@@ -47,7 +54,7 @@ private func state(
     color: RgbaColor = RgbaColor(red: 255, green: 0, blue: 0, alpha: 255),
     width: Int = 2,
     radius: Int = 8,
-    aboveNativeWindowId: UInt32 = 1,
+    belowNativeWindowId: UInt32 = 1,
 ) -> FocusedBorderState {
-    FocusedBorderState(frame: frame, color: color, width: width, radius: radius, aboveNativeWindowId: aboveNativeWindowId)
+    FocusedBorderState(frame: frame, color: color, width: width, radius: radius, belowNativeWindowId: belowNativeWindowId)
 }

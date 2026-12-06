@@ -2,7 +2,8 @@ import AppKit
 import Common
 
 /// Transparent click-through window that draws a border around the focused window.
-/// It's ordered right above the focused window, so windows that are in front of the focused window also cover the border
+/// It's ordered right below the focused window, so child windows (extension popups, sheets, popovers) and any windows
+/// in front of the focused window cover the border
 @MainActor
 final class FocusedWindowBorder {
     static let shared = FocusedWindowBorder()
@@ -21,7 +22,8 @@ final class FocusedWindowBorder {
     }()
     private let borderView = BorderView()
     private var lastState: FocusedBorderState? = nil
-    /// A window could have been raised above the border since it was ordered. See: invalidateOrder
+    /// The focused window may have been raised since the border was ordered, leaving the border behind other windows.
+    /// See: invalidateOrder
     private var orderInvalidated = false
 
     private init() {}
@@ -33,13 +35,14 @@ final class FocusedWindowBorder {
         window.orderOut(nil)
     }
 
-    /// The next update orders the border above the window again, even if nothing else changed. E.g. macOS raises the
-    /// windows of an activated app only after AeroSpace asked it to, and the border was already shown by then
+    /// The next update orders the border below the window again, even if nothing else changed. E.g. macOS raises the
+    /// windows of an activated app only after AeroSpace asked it to, and the border was already ordered below the old
+    /// z-position by then
     func invalidateOrder() {
         if lastState != nil { orderInvalidated = true }
     }
 
-    fileprivate func show(around rect: Rect, aboveNativeWindowId: UInt32, color: RgbaColor, _ cfg: FocusedBorderConfig) {
+    fileprivate func show(around rect: Rect, belowNativeWindowId: UInt32, color: RgbaColor, _ cfg: FocusedBorderConfig) {
         let width = CGFloat(cfg.width)
         // AX coordinates have the origin in the top left corner of the main monitor. AppKit has it in the bottom left corner
         let frame = NSRect(
@@ -48,7 +51,7 @@ final class FocusedWindowBorder {
             width: rect.width + 2 * width,
             height: rect.height + 2 * width,
         )
-        let state = FocusedBorderState(frame: frame, color: color, width: cfg.width, radius: cfg.radius, aboveNativeWindowId: aboveNativeWindowId)
+        let state = FocusedBorderState(frame: frame, color: color, width: cfg.width, radius: cfg.radius, belowNativeWindowId: belowNativeWindowId)
         let changes = FocusedBorderChanges(from: lastState, to: state, orderInvalidated: orderInvalidated)
         if changes.isEmpty { return }
         lastState = state
@@ -61,7 +64,7 @@ final class FocusedWindowBorder {
         }
         // The content view follows the size of the window, and its layer follows the size of the view
         if changes.contains(.frame) { window.setFrame(frame, display: false) }
-        window.order(.above, relativeTo: Int(aboveNativeWindowId))
+        window.order(.below, relativeTo: Int(belowNativeWindowId))
     }
 }
 
@@ -70,7 +73,7 @@ struct FocusedBorderState: Equatable {
     let color: RgbaColor
     let width: Int
     let radius: Int
-    let aboveNativeWindowId: UInt32
+    let belowNativeWindowId: UInt32
 }
 
 /// What has to be done to show the border in the new state, after the old one
@@ -79,7 +82,8 @@ struct FocusedBorderChanges: OptionSet {
 
     static let frame = FocusedBorderChanges(rawValue: 1 << 0)
     static let style = FocusedBorderChanges(rawValue: 1 << 1)
-    /// Order the border right above the window. Done on any change: the window could have been raised above the border
+    /// Order the border right below the window. Done on any change: the window could have been raised, leaving the
+    /// border behind other windows
     static let order = FocusedBorderChanges(rawValue: 1 << 2)
 
     init(rawValue: Int) {
@@ -87,7 +91,7 @@ struct FocusedBorderChanges: OptionSet {
     }
 
     /// `old`: nil if the border is hidden
-    /// `orderInvalidated`: a window could have been raised above the border. See: FocusedWindowBorder.invalidateOrder
+    /// `orderInvalidated`: the focused window may have been raised since the border was ordered. See: FocusedWindowBorder.invalidateOrder
     init(from old: FocusedBorderState?, to new: FocusedBorderState, orderInvalidated: Bool = false) {
         guard let old else {
             self = [.frame, .style, .order]
@@ -96,7 +100,7 @@ struct FocusedBorderChanges: OptionSet {
         var changes: FocusedBorderChanges = []
         if old.frame != new.frame { changes.insert(.frame) }
         if old.color != new.color || old.width != new.width || old.radius != new.radius { changes.insert(.style) }
-        if !changes.isEmpty || orderInvalidated || old.aboveNativeWindowId != new.aboveNativeWindowId { changes.insert(.order) }
+        if !changes.isEmpty || orderInvalidated || old.belowNativeWindowId != new.belowNativeWindowId { changes.insert(.order) }
         self = changes
     }
 }
@@ -167,7 +171,12 @@ private final class BorderView: NSView {
         return
     }
     let color = window.isFloating ? cfg.floatingColor ?? cfg.color : cfg.color
-    border.show(around: rect, aboveNativeWindowId: nativeWindowId, color: color, cfg)
+    border.show(around: rect, belowNativeWindowId: nativeWindowId, color: color, cfg)
+}
+
+/// Whether an AX notification from an app could mean its focused window was raised without activating another app
+func shouldInvalidateFocusedBorderOrder(forAxNotification notif: String) -> Bool {
+    notif == kAXFocusedWindowChangedNotification || notif == kAXMainWindowChangedNotification
 }
 
 /// The window to draw the border around. Nil if there's none
