@@ -30,6 +30,58 @@ struct AppBehavior: Equatable {
     var alwaysSticky = false
     /// The app has a rule of its own, a scratchpad or settings for its other windows
     var isConfigured = false
+
+    var placement: Placement {
+        switch layout {
+            case .tile: .tile
+            case .float: alwaysSticky ? .pin : .float
+            case .popup: .popup
+        }
+    }
+}
+
+/// Where a window lives, as one choice: in the grid, free on one workspace, free on every workspace, or a pop-up
+enum Placement: String, CaseIterable, Identifiable {
+    case tile, float, pin, popup
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+            case .tile: "Tile"
+            case .float: "Float"
+            case .pin: "Pin"
+            case .popup: "Pop-up"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+            case .tile: "rectangle.split.2x1"
+            case .float: "macwindow"
+            case .pin: "pin.fill"
+            case .popup: "rectangle.center.inset.filled"
+        }
+    }
+
+    /// Short enough for three buttons side by side
+    var explanation: String {
+        switch self {
+            case .tile: "In the grid"
+            case .float: "This workspace"
+            case .pin: "Every workspace"
+            case .popup: "Hides on click away"
+        }
+    }
+
+    var help: String {
+        switch self {
+            case .tile: "Tile: arranged automatically in the workspace's grid"
+            case .float: "Float: a free window you can move and size, on one workspace"
+            case .pin: "Pin: a free window that stays visible on every workspace of its display"
+            case .popup: "Pop-up: shows over the current workspace on its shortcut, hides when you press it again or click away"
+        }
+    }
 }
 
 extension WindowRuleDraft {
@@ -243,6 +295,21 @@ extension ConfigDocument {
                 case (nil, let workspace?): rule.commands.append(moveToWorkspacePrefix + workspace)
                 case (nil, nil): break
             }
+        }
+    }
+
+    /// Pinned windows open where you are, so pinning drops the app's workspace
+    @MainActor mutating func setPlacement(_ placement: Placement, of app: AppIdentity, knownApps: [AppIdentity]) {
+        switch placement {
+            case .tile: setLayout(.tile, of: app, knownApps: knownApps)
+            case .float:
+                setAlwaysSticky(false, of: app, knownApps: knownApps)
+                setLayout(.float, of: app, knownApps: knownApps)
+            case .pin:
+                setLayout(.float, of: app, knownApps: knownApps)
+                setWorkspace(nil, of: app, knownApps: knownApps)
+                setAlwaysSticky(true, of: app, knownApps: knownApps)
+            case .popup: setLayout(.popup, of: app, knownApps: knownApps)
         }
     }
 

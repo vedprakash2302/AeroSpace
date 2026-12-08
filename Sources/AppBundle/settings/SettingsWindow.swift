@@ -445,7 +445,7 @@ let commonCommands: [(title: String, command: String)] = [
     ("Jump to an app", "focus-app "),
     ("Float the window", "layout floating"),
     ("Tile the window", "layout tiling"),
-    ("Pin the window to all workspaces", "sticky on"),
+    ("Pin the window", "sticky on"),
     ("Move the window to workspace…", "move-node-to-workspace 1"),
     ("Switch to workspace…", "workspace 1"),
     ("Focus left", "focus left"),

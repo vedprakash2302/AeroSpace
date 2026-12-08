@@ -2,7 +2,7 @@ import AppKit
 import Common
 import SwiftUI
 
-/// A panel over the focused window with quick actions: tile, float, pin across workspaces, fullscreen, and send to workspace.
+/// A panel over the focused window with quick actions: tile, float or pin it, fill the screen, and send it to a workspace.
 /// It can remember the change for every window of the app as a rule in the config. See: `aerospace window-panel`
 @MainActor
 final class WindowPanel: NSObject, NSWindowDelegate {
@@ -104,9 +104,9 @@ final class WindowPanel: NSObject, NSWindowDelegate {
         }
         if hasModifiers { return false }
         switch key {
-            case "t": perform(.layout(.tile))
-            case "f": perform(.layout(state.isFloating ? .tile : .float))
-            case "s": perform(.sticky(!state.isSticky))
+            case "t": perform(.placement(.tile))
+            case "f": perform(.placement(.float))
+            case "p": perform(.placement(.pin))
             case "m": perform(.fullscreen)
             case "r": state.setRemembers(!state.remembers)
             default:
@@ -140,8 +140,8 @@ final class KeyablePanel: NSPanel {
 @MainActor
 final class WindowPanelState: ObservableObject {
     enum Action {
-        case layout(AppBehavior.Layout)
-        case sticky(Bool)
+        /// Tile, float or pin. Pop-up is an app setting, not something a single window can be
+        case placement(Placement)
         case fullscreen
         case send(String)
     }
@@ -188,6 +188,10 @@ final class WindowPanelState: ObservableObject {
         extraWindow == .call || extraWindow != nil && isCallTitle(title)
     }
 
+    var placement: Placement {
+        isSticky ? .pin : isFloating ? .float : .tile
+    }
+
     func perform(_ action: Action) async {
         // The panel can be opened for another window meanwhile
         let windowId = windowId
@@ -196,11 +200,14 @@ final class WindowPanelState: ObservableObject {
         let isCallWindow = isCallWindow
         let isExtraWindow = extraWindow != nil
         let command: String = switch action {
-            case .layout(let layout): layout == .float ? "layout floating" : "layout tiling"
-            case .sticky(let isOn): isOn ? "sticky on" : "sticky off"
+            case .placement(.tile): "layout tiling"
+            case .placement(.float): isSticky ? "sticky off" : "layout floating"
+            case .placement(.pin): "sticky on"
+            case .placement(.popup): "" // Not offered for a window
             case .fullscreen: "fullscreen"
             case .send(let workspace): "move-node-to-workspace \(workspace)"
         }
+        if command.isEmpty { return }
         let problem = await SettingsModel.shared.run(command, windowId: windowId)
         if remembers { remember(action, app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow) }
         if windowId != self.windowId { return }
@@ -211,32 +218,29 @@ final class WindowPanelState: ObservableObject {
     func setRemembers(_ isOn: Bool) {
         remembers = isOn
         guard isOn else { return }
-        let isExtraWindow = extraWindow != nil
-        if isSticky && isCallWindow {
-            // Only about calls. The window floats because it's sticky, which says nothing about other windows of the app
-            remember(.sticky(true), app: app, isCallWindow: true, isExtraWindow: isExtraWindow)
-        } else {
-            remember(.layout(isFloating ? .float : .tile), app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow)
-            if isSticky { remember(.sticky(true), app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow) }
-        }
+        remember(.placement(placement), app: app, isCallWindow: isCallWindow, isExtraWindow: extraWindow != nil)
     }
 
-    /// For another window of the app, the layout is remembered for the app's other windows. See: handleExtraWindow
+    /// For another window of the app, the placement is remembered for the app's other windows. See: handleExtraWindow
     private func remember(_ action: Action, app: AppIdentity, isCallWindow: Bool, isExtraWindow: Bool) {
         let model = SettingsModel.shared
         if app.appId.isEmpty { return }
         model.edit { doc in
             let knownApps = model.knownApps
             switch action {
-                // A pop-up window floats, which isn't a reason to stop it being a pop-up
-                case .layout where doc.scratchpadName(appId: app.appId) != nil: break
-                case .layout(let layout) where isExtraWindow:
-                    doc.setOtherWindowsTile(layout == .tile, of: app)
+                // A pop-up window floats and is never pinned, which isn't a reason to stop it being a pop-up
+                case .placement where doc.scratchpadName(appId: app.appId) != nil: break
+                case .placement(.popup): break
+                // Only about calls: a call floats because it's pinned, which says nothing about other windows of the app
+                case .placement(.pin) where isCallWindow: doc.setCallsFollow(true, of: app)
+                case .placement(.float) where isCallWindow: doc.setCallsFollow(false, of: app)
+                case .placement(.pin) where isExtraWindow: doc.setPlacement(.pin, of: app, knownApps: knownApps)
+                case .placement(let placement) where isExtraWindow:
+                    if isCallWindow { doc.setCallsFollow(false, of: app) }
+                    doc.setOtherWindowsTile(placement == .tile, of: app)
                     // Like the main window, so that one tiles too
-                    if layout == .tile && doc.behavior(of: app).layout != .tile { doc.setLayout(.tile, of: app, knownApps: knownApps) }
-                case .layout(let layout): doc.setLayout(layout, of: app, knownApps: knownApps)
-                case .sticky(let isOn) where isCallWindow: doc.setCallsFollow(isOn, of: app)
-                case .sticky(let isOn): doc.setAlwaysSticky(isOn, of: app, knownApps: knownApps)
+                    if placement == .tile && doc.behavior(of: app).layout != .tile { doc.setPlacement(.tile, of: app, knownApps: knownApps) }
+                case .placement(let placement): doc.setPlacement(placement, of: app, knownApps: knownApps)
                 case .send(let workspace): doc.setWorkspace(workspace, of: app, knownApps: knownApps)
                 case .fullscreen: break
             }
@@ -293,50 +297,24 @@ private struct WindowPanelView: View {
                 }
             }
 
-            // Layer 1: Primary Placement (mutually exclusive: Tile vs Float)
             HStack(spacing: 8) {
-                PrimaryPlacementButton(
-                    title: "Tile",
-                    subtitle: "In workspace grid",
-                    systemImage: "rectangle.split.2x1",
-                    key: "T",
-                    isOn: !state.isFloating,
-                ) {
-                    panel.perform(.layout(.tile))
-                }
-                PrimaryPlacementButton(
-                    title: "Float",
-                    subtitle: state.isSticky ? "Pinned everywhere" : "Free window",
-                    systemImage: "macwindow.on.rectangle",
-                    key: "F",
-                    isOn: state.isFloating,
-                ) {
-                    panel.perform(.layout(.float))
+                ForEach([Placement.tile, .float, .pin]) { placement in
+                    PlacementButton(placement: placement, isOn: state.placement == placement) {
+                        panel.perform(.placement(placement))
+                    }
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
 
-            // Layer 2: Modifiers (Pin across workspaces, Fill screen)
-            HStack(spacing: 8) {
-                ModifierToggleButton(
-                    title: "Pin to all workspaces",
-                    systemImage: state.isSticky ? "pin.fill" : "pin",
-                    key: "S",
-                    isOn: state.isSticky,
-                ) {
-                    panel.perform(.sticky(!state.isSticky))
-                }
-                .help("Floats this window and keeps it visible on every workspace")
-
-                ModifierToggleButton(
-                    title: "Fill screen",
-                    systemImage: "arrow.up.left.and.arrow.down.right",
-                    key: "M",
-                    isOn: state.isFullscreen,
-                ) {
-                    panel.perform(.fullscreen)
-                }
-                .help("Only this window. It isn't remembered for the app")
+            ModifierToggleButton(
+                title: "Fill screen",
+                systemImage: "arrow.up.left.and.arrow.down.right",
+                key: "M",
+                isOn: state.isFullscreen,
+            ) {
+                panel.perform(.fullscreen)
             }
+            .help("Only this window. It isn't remembered for the app")
 
             if !state.workspaceNames.isEmpty {
                 HStack(spacing: 6) {
@@ -375,20 +353,11 @@ private struct WindowPanelView: View {
         }
         .padding(18)
         .frame(width: 420)
-        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFloating)
-        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isSticky)
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.placement)
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFullscreen)
         .animation(.easeOut(duration: 0.14), value: state.remembers)
 
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content
-                .background(shape.fill(.regularMaterial))
-                .overlay(shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
-                .clipShape(shape)
-        }
+        content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var subtitle: String {
@@ -398,41 +367,39 @@ private struct WindowPanelView: View {
     }
 
     private var rememberTitle: String {
-        if state.isSticky && state.isCallWindow { return "Always pin \(state.app.name) calls" }
+        if state.placement == .pin && state.isCallWindow { return "Always pin \(state.app.name) calls" }
         return state.extraWindow != nil ? "Always do this for other \(state.app.name) windows" : "Always do this for \(state.app.name)"
     }
 }
 
-private struct PrimaryPlacementButton: View {
-    let title: String
-    let subtitle: String
-    let systemImage: String
-    let key: String
+/// One of Tile, Float and Pin. Exactly one is on
+private struct PlacementButton: View {
+    let placement: Placement
     let isOn: Bool
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 17, weight: .medium))
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.callout.weight(.semibold))
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(isOn ? Color.white.opacity(0.8) : .secondary)
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: placement.systemImage)
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 18, height: 18)
+                    Text(placement.title).font(.callout.weight(.semibold))
+                    Spacer(minLength: 0)
+                    Text(placement.key)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(isOn ? Color.white.opacity(0.75) : .secondary)
                 }
-                Spacer(minLength: 0)
-                Text(key)
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(isOn ? Color.white.opacity(0.75) : .secondary)
+                Text(placement.explanation)
+                    .font(.caption2)
+                    .foregroundStyle(isOn ? Color.white.opacity(0.8) : .secondary)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .foregroundStyle(isOn ? Color.white : .primary)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -443,6 +410,19 @@ private struct PrimaryPlacementButton: View {
         .buttonStyle(.plain)
         .focusable(false)
         .onHover { isHovered = $0 }
+        .help(placement.help)
+    }
+}
+
+extension Placement {
+    /// In the window panel
+    fileprivate var key: String {
+        switch self {
+            case .tile: "T"
+            case .float: "F"
+            case .pin: "P"
+            case .popup: ""
+        }
     }
 }
 

@@ -16,7 +16,7 @@ struct AeroSpaceApp: App {
     var body: some Scene {
         menuBar(viewModel: viewModel)
         getMessageWindow(messageModel: messageModel)
-            .onChangeCompat(of: messageModel.message) { message in
+            .onChange(of: messageModel.message) { _, message in
                 if message != nil {
                     openWindow(id: messageWindowId)
                 }

@@ -177,12 +177,13 @@ private struct RuleEditor: View {
                 }
             }
             Section("What to do") {
-                Picker("Layout", selection: layoutChoice) {
+                Picker("Placement", selection: placementChoice) {
                     Text("Don't change").tag("")
-                    Text("Float").tag("layout floating")
                     Text("Tile").tag("layout tiling")
+                    Text("Float").tag("layout floating")
+                    Text("Pin").tag("sticky on")
                 }
-                Toggle("Make sticky", isOn: stickyToggle)
+                .help("Pin: floats and stays visible on every workspace")
                 Picker("Move to workspace", selection: workspaceChoice) {
                     Text("Don't move").tag("")
                     ForEach(workspaceOptions, id: \.self) { Text($0).tag($0) }
@@ -218,23 +219,17 @@ private struct RuleEditor: View {
         )
     }
 
-    private var layoutChoice: Binding<String> {
-        Binding(
-            get: { rule.wrappedValue.commands.first { $0 == "layout floating" || $0 == "layout tiling" } ?? "" },
-            set: { newValue in
-                var commands = rule.wrappedValue.commands.filter { $0 != "layout floating" && $0 != "layout tiling" }
-                if !newValue.isEmpty { commands.insert(newValue, at: 0) }
-                rule.wrappedValue.commands = commands
+    /// A pinned window floats, so Pin is `sticky on` alone
+    private var placementChoice: Binding<String> {
+        let options = ["layout floating", "layout tiling", "sticky on"]
+        return Binding(
+            get: {
+                let commands = rule.wrappedValue.commands
+                return commands.contains("sticky on") ? "sticky on" : commands.first { options.contains($0) } ?? ""
             },
-        )
-    }
-
-    private var stickyToggle: Binding<Bool> {
-        Binding(
-            get: { rule.wrappedValue.commands.contains("sticky on") },
-            set: { isOn in
-                var commands = rule.wrappedValue.commands.filter { $0 != "sticky on" }
-                if isOn { commands.append("sticky on") }
+            set: { newValue in
+                var commands = rule.wrappedValue.commands.filter { !options.contains($0) }
+                if !newValue.isEmpty { commands.insert(newValue, at: 0) }
                 rule.wrappedValue.commands = commands
             },
         )

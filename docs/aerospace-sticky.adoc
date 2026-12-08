@@ -21,11 +21,12 @@ aerospace sticky [-h|--help] off [--window-id <window-id>] [--fail-if-noop]
 // tag::body[]
 {manpurpose}
 
-A sticky window is always floating.
+A sticky window is always floating. The settings and the window panel call it "pinned".
 When you switch workspaces, it stays on its monitor and follows whichever workspace is visible there.
 Switching workspaces never focuses a sticky window, and focusing a sticky window never switches workspaces.
 
 Changing the layout of a sticky window to tiling makes it non-sticky.
+`sticky off` leaves the window floating on the current workspace.
 
 Sticky windows can be configured with `on-window-detected` callbacks:
 

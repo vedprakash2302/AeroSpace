@@ -65,21 +65,22 @@ struct LookPane: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                HStack(spacing: 10) {
-                    ForEach(SpacingPreset.all, id: \.title) { preset in
-                        PresetButton(preset: preset, isSelected: model.doc.matches(preset, target)) {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { model.doc.apply(preset, target) }
-                        }
+                LabeledContent("Preset") {
+                    Picker("Preset", selection: presetBinding) {
+                        ForEach(SpacingPreset.all, id: \.title) { Text($0.title).tag(String?.some($0.title)) }
+                        if presetBinding.wrappedValue == nil { Text("Custom").tag(String?.none) }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .padding(.vertical, 4)
                 GapSlider(title: "Between windows", value: gapBinding(.betweenWindows))
                 GapSlider(title: "Screen edges", value: gapBinding(.edges))
                 GapSlider(title: "Top edge", value: gapBinding(.top))
                 Toggle(isOn: model.binding({ $0.hasBuiltInGaps }, { doc, isOn in doc.setHasBuiltInGaps(isOn) })) {
                     RowLabel(title: "Different spacing on the built-in display", detail: "E.g. tighter on a small laptop screen")
                 }
-                .onChangeCompat(of: model.doc.hasBuiltInGaps) { target = $0 ? .builtIn : .everyDisplay }
+                .onChange(of: model.doc.hasBuiltInGaps) { _, hasBuiltInGaps in target = hasBuiltInGaps ? .builtIn : .everyDisplay }
                 DisclosureGroup("Each side separately") {
                     GapRow(model: model, title: "Between windows, side by side", group: "inner", side: "horizontal")
                     GapRow(model: model, title: "Between windows, one above the other", group: "inner", side: "vertical")
@@ -107,6 +108,17 @@ struct LookPane: View {
 
     private func gapBinding(_ kind: GapKind) -> Binding<Double> {
         model.binding({ Double($0.gapValue(kind, target)) }, { $0.setGapValue(Int($1), kind, target) })
+    }
+
+    /// Title of the preset that the gaps match, nil for custom gaps
+    private var presetBinding: Binding<String?> {
+        Binding(
+            get: { SpacingPreset.all.first { model.doc.matches($0, target) }?.title },
+            set: { title in
+                guard let preset = SpacingPreset.all.first(where: { $0.title == title }) else { return }
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { model.doc.apply(preset, target) }
+            },
+        )
     }
 
     private var borderEnabled: Binding<Bool> {
@@ -177,49 +189,6 @@ private struct GapSlider: View {
                 Text("\(Int(value)) pt").monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
             }
         }
-    }
-}
-
-private struct PresetButton: View {
-    let preset: SpacingPreset
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                // Three little windows with the preset's spacing
-                GeometryReader { geometry in
-                    let gap = CGFloat(preset.betweenWindows) / 3
-                    let edge = CGFloat(preset.edges) / 3
-                    let width = geometry.size.width - 2 * edge
-                    let height = geometry.size.height - 2 * edge
-                    ZStack(alignment: .topLeading) {
-                        RoundedRectangle(cornerRadius: 2).fill(Color.accentColor.opacity(0.85))
-                            .frame(width: (width - gap) / 2, height: height)
-                            .offset(x: edge, y: edge)
-                        RoundedRectangle(cornerRadius: 2).fill(Color.secondary.opacity(0.5))
-                            .frame(width: (width - gap) / 2, height: (height - gap) / 2)
-                            .offset(x: edge + (width + gap) / 2, y: edge)
-                        RoundedRectangle(cornerRadius: 2).fill(Color.secondary.opacity(0.5))
-                            .frame(width: (width - gap) / 2, height: (height - gap) / 2)
-                            .offset(x: edge + (width + gap) / 2, y: edge + (height + gap) / 2)
-                    }
-                }
-                .frame(width: 64, height: 40)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
-                Text(preset.title).font(.callout)
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isSelected ? Color.accentColor.opacity(0.12) : .clear))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.1), lineWidth: isSelected ? 2 : 1),
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 

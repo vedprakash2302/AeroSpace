@@ -33,6 +33,10 @@ Second argument controls how much the size changes
 * If the `<number>` is prefixed with `-` then the dimension is decreased
 * If the `<number>` is prefixed with neither `+` nor `-` then the command changes the absolute value of the dimension
 
+Floating and pinned windows have no neighbours to share space with, so their own size changes, in points.
+`smart` and `smart-opposite` change both width and height.
+The window keeps its centre, stays inside the screen and is at least 120 points wide and high.
+
 // =========================================================== Options
 include::./util/conditional-options-header.adoc[]
 

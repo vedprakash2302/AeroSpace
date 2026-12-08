@@ -828,12 +828,7 @@ extension [UInt32: AxWindow] {
 
 extension NSRunningApplication {
     func activateIgnoringOtherApps() {
-        if #available(macOS 14, *) {
-            activate()
-        } else {
-            // Deprecated since #macos14
-            activate(options: .activateIgnoringOtherApps)
-        }
+        activate()
     }
 }
 

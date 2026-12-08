@@ -1,4 +1,5 @@
 @testable import AppBundle
+import AppKit
 import Common
 import Testing
 
@@ -230,5 +231,67 @@ struct ResizeCommandTest {
 
         let result = await parseCommand("resize width +2").cmdOrDie.run(.defaultEnv, .emptyStdin)
         assertEquals(result.exitCode.rawValue, 2)
+    }
+
+    @Test func testFloating_smartGrowsBothSidesFromTheCentre() async throws {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 500, topLeftY: 300, width: 400, height: 300))
+        _ = window.focusWindow()
+
+        let result = await parseCommand("resize smart +50").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(result.exitCode.rawValue, 0)
+        let rect = try #require(try await window.getAxRect(.nonCancellable))
+        assertEquals(rect.size, CGSize(width: 450, height: 350))
+        assertEquals(rect.center, Point(x: 700, y: 450))
+        assertEquals(window.lastFloatingSize, CGSize(width: 450, height: 350))
+    }
+
+    @Test func testFloating_widthOnlyShrinks() async throws {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 500, topLeftY: 300, width: 400, height: 300))
+        _ = window.focusWindow()
+
+        await parseCommand("resize width -100").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        let rect = try #require(try await window.getAxRect(.nonCancellable))
+        assertEquals(rect.topLeftCorner, Point(x: 550, y: 300))
+        assertEquals(rect.size, CGSize(width: 300, height: 300))
+    }
+
+    @Test func testFloating_staysOnScreen() async throws {
+        let workspace = Workspace.get(byName: name)
+        let area = workspace.workspaceMonitorInfo.visibleRectPaddedByOuterGaps
+        let window = TestWindow.new(
+            id: 1,
+            parent: workspace.floatingWindowsContainer,
+            rect: Rect(topLeftX: area.minX, topLeftY: area.minY, width: 400, height: 300),
+        )
+        _ = window.focusWindow()
+
+        await parseCommand("resize smart +100").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        var rect = try #require(try await window.getAxRect(.nonCancellable))
+        assertEquals(rect.topLeftCorner, area.topLeftCorner)
+        assertEquals(rect.size, CGSize(width: 500, height: 400))
+
+        await parseCommand("resize smart 100000").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        rect = try #require(try await window.getAxRect(.nonCancellable))
+        assertEquals(rect.topLeftCorner, area.topLeftCorner)
+        assertEquals(rect.size, area.size) // No bigger than the screen
+
+        await parseCommand("resize smart 1").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        rect = try #require(try await window.getAxRect(.nonCancellable))
+        assertEquals(rect.size, CGSize(width: 120, height: 120)) // Still big enough to grab
+    }
+
+    @Test func testPinnedWindowResizesLikeFloating() async throws {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        TestWindow.new(id: 2, parent: workspace.rootTilingContainer)
+        _ = window.focusWindow()
+        await parseCommand("sticky on").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        window.setAxFrame(Point(x: 500, y: 300), CGSize(width: 400, height: 300))
+
+        let result = await parseCommand("resize smart +50").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(result.exitCode.rawValue, 0)
+        assertEquals(try await window.getAxRect(.nonCancellable)?.size, CGSize(width: 450, height: 350))
     }
 }

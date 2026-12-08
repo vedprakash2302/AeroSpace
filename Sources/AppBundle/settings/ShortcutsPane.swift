@@ -120,7 +120,7 @@ struct ShortcutsPane: View {
             }
         }
         .onAppear { model.refreshEnvironment() }
-        .onChangeCompat(of: model.doc.modeNames) { if !$0.contains(mode) { mode = mainModeId } }
+        .onChange(of: model.doc.modeNames) { _, modeNames in if !modeNames.contains(mode) { mode = mainModeId } }
         .sheet(item: $newShortcut) { NewShortcutSheet(model: model, mode: mode, shortcut: $0) }
     }
 
@@ -170,7 +170,7 @@ struct ShortcutsPane: View {
             }
             Button("Show the Window Panel") { newShortcut = NewShortcut(title: "Show the window panel", commands: ["window-panel"]) }
             Button("Float or Tile the Window") { newShortcut = NewShortcut(title: "Float or tile the window", commands: ["layout floating tiling"]) }
-            Button("Pin on Every Workspace") { newShortcut = NewShortcut(title: "Pin on every workspace", commands: ["sticky"]) }
+            Button("Pin or Unpin the Window") { newShortcut = NewShortcut(title: "Pin or unpin the window", commands: ["sticky"]) }
             Button("Fill the Screen") { newShortcut = NewShortcut(title: "Fill the screen", commands: ["fullscreen"]) }
             Button("Reload the Config") { newShortcut = NewShortcut(title: "Reload the config", commands: ["reload-config"]) }
             let pads = model.doc.scratchpads.filter { model.doc.scratchpadKey($0.name) == nil }
@@ -260,7 +260,7 @@ private struct AppShortcutRowView: View {
 
     private func subtitle(behavior: AppBehavior) -> String {
         if item.isPopup { return "Summons centered over current workspace" }
-        if behavior.alwaysSticky { return "Pinned across all workspaces" }
+        if behavior.placement == .pin { return "Pinned · on every workspace" }
         if let ws = behavior.workspace { return "Workspace \(ws) · launches if closed" }
         return "Launches if closed"
     }

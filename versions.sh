@@ -9,7 +9,7 @@ SWIFT_TOOLCHAIN_VERSION=6.4.2
 SWIFT_PACKAGE_MANAGER_MANIFEST_FORMAT=6.2
 # Langauge mode. Only the major version counts
 SWIFT_LANGAUGE_VERSION=6
-MACOS_MIN_DEPLOYMENT_TARGET=13
+MACOS_MIN_DEPLOYMENT_TARGET=27
 
 # Also see:
 # - ./Package.swift for runtime dependencies

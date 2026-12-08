@@ -225,6 +225,31 @@ struct AppBehaviorTest {
         #expect(!doc.behavior(of: cody).alwaysSticky)
     }
 
+    @Test func testPlacementIsOneChoice() {
+        var doc = userDoc()
+        assertEquals(doc.behavior(of: cody).placement, .tile)
+
+        doc.setPlacement(.pin, of: cody, knownApps: knownApps)
+        assertEquals(doc.behavior(of: cody).placement, .pin)
+        assertEquals(doc.behavior(of: cody).workspace, nil) // Pinned windows open where you are
+        assertEquals(doc.rules[0].commands, ["layout floating", "sticky on"])
+
+        doc.setPlacement(.float, of: cody, knownApps: knownApps) // Unpins
+        assertEquals(doc.behavior(of: cody).placement, .float)
+        assertEquals(doc.rules[0].commands, ["layout floating"])
+
+        doc.setPlacement(.pin, of: cody, knownApps: knownApps)
+        doc.setPlacement(.tile, of: cody, knownApps: knownApps)
+        assertEquals(doc.behavior(of: cody).placement, .tile)
+        assertEquals(doc.rules[0].commands, ["layout tiling"])
+
+        doc.setPlacement(.popup, of: cody, knownApps: knownApps)
+        assertEquals(doc.behavior(of: cody).placement, .popup)
+        doc.setPlacement(.pin, of: cody, knownApps: knownApps)
+        assertEquals(doc.behavior(of: cody).placement, .pin)
+        assertEquals(doc.scratchpadName(appId: cody.appId), nil)
+    }
+
     @Test func testSharedExceptionIsDetected() {
         let doc = parse(
             """

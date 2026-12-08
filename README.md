@@ -146,8 +146,8 @@ A notes on how to setup the project, build it, how to run the tests, etc. can be
 
 ## macOS compatibility
 
-* AeroSpace binary runs on: macOS 13+
-* AeroSpace build from sources is guaranteed on: macOS 15+ (it's the minimum version that we build on CI)
+* AeroSpace binary runs on: macOS 27+
+* AeroSpace build from sources needs: macOS 27+ with the macOS 27 SDK
 
 ## Sponsorship
 

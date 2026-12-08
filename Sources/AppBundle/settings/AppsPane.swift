@@ -2,11 +2,14 @@ import AppKit
 import Common
 import SwiftUI
 
+private let placementColumnWidth: CGFloat = 240
+
 private enum AppsFilter: String, CaseIterable, Identifiable {
     case all = "All"
     case shortcuts = "Shortcuts"
     case tiled = "Tiled"
     case floating = "Floating"
+    case pinned = "Pinned"
     case popup = "Pop-up"
 
     var id: String { rawValue }
@@ -41,13 +44,14 @@ struct AppsPane: View {
     private var filteredApps: [AppIdentity] {
         let query = search.trimmingCharacters(in: .whitespaces)
         return allApps.filter { app in
-            let behavior = model.doc.behavior(of: app)
+            let placement = model.doc.behavior(of: app).placement
             let matchesFilter: Bool = switch filter {
                 case .all: true
                 case .shortcuts: model.doc.appShortcutKey(for: app) != nil
-                case .tiled: behavior.layout == .tile
-                case .floating: behavior.layout == .float
-                case .popup: behavior.layout == .popup
+                case .tiled: placement == .tile
+                case .floating: placement == .float
+                case .pinned: placement == .pin
+                case .popup: placement == .popup
             }
             if !matchesFilter { return false }
             if query.isEmpty { return true }
@@ -55,9 +59,16 @@ struct AppsPane: View {
         }
     }
 
+    /// Pinned and Pop-up only once some app is
     private var visibleFilters: [AppsFilter] {
-        let hasPopup = allApps.contains { model.doc.behavior(of: $0).layout == .popup }
-        return hasPopup ? AppsFilter.allCases : AppsFilter.allCases.filter { $0 != .popup }
+        let placements = Set(allApps.map { model.doc.behavior(of: $0).placement })
+        return AppsFilter.allCases.filter { filter in
+            switch filter {
+                case .pinned: placements.contains(.pin) || self.filter == .pinned
+                case .popup: placements.contains(.popup) || self.filter == .popup
+                default: true
+            }
+        }
     }
 
     var body: some View {
@@ -101,7 +112,7 @@ struct AppsPane: View {
                     }
                     .padding(20)
                 }
-                .onChangeCompat(of: model.highlightedAppId) { target in
+                .onChange(of: model.highlightedAppId) { _, target in
                     guard let target else { return }
                     withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(target, anchor: .center) }
                 }
@@ -148,11 +159,11 @@ struct AppsPane: View {
                 Text("APP")
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text("PLACEMENT")
-                    .frame(width: 174, alignment: .leading)
+                    .frame(width: placementColumnWidth, alignment: .leading)
                 Text("WHERE")
-                    .frame(width: 96, alignment: .leading)
+                    .frame(width: 84, alignment: .leading)
                 Text("SHORTCUT")
-                    .frame(width: 126, alignment: .trailing)
+                    .frame(width: 100, alignment: .trailing)
                 Color.clear.frame(width: 24, height: 1)
             }
             .font(.system(size: 10, weight: .semibold))
@@ -223,7 +234,7 @@ struct AppsPane: View {
     private var footerBar: some View {
         let others = model.doc.otherRuleIndices(knownApps: model.knownApps).count
         return HStack(spacing: 8) {
-            Text("Tile = workspace layout · Float = free (or pinned to all) · Pop-up = quick overlay, hides on click away")
+            Text("Tile = in the grid · Float = free, on one workspace · Pin = free, on every workspace · Pop-up = overlay, hides on click away")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
@@ -278,23 +289,21 @@ private struct AppRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .help(isInstalled ? app.appId : "\(app.appId) isn't installed")
+            .help(isInstalled ? "\(app.name) · \(app.appId)" : "\(app.name) · \(app.appId) isn't installed")
 
-            // 2. Placement (Tile | Float | Pop-up)
-            Picker("Placement", selection: layoutBinding) {
-                Text("Tile").tag(AppBehavior.Layout.tile)
-                Text("Float").tag(AppBehavior.Layout.float)
-                Text("Pop-up").tag(AppBehavior.Layout.popup)
+            // 2. Placement (Tile | Float | Pin | Pop-up)
+            Picker("Placement", selection: placementBinding) {
+                ForEach(Placement.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .controlSize(.small)
-            .frame(width: 174)
-            .help(placementHelp(behavior.layout))
+            .frame(width: placementColumnWidth)
+            .help(behavior.placement.help)
 
-            // 3. Where (adapts cleanly to Tile, Float, or Pop-up)
+            // 3. Where: the workspace for Tile and Float, every workspace for Pin, the size for Pop-up
             whereControl(behavior: behavior)
-                .frame(width: 96, alignment: .leading)
+                .frame(width: 84, alignment: .leading)
 
             // 4. Jump / Pop-up Shortcut (focus-app or scratchpad)
             KeyRecorder(
@@ -311,7 +320,7 @@ private struct AppRow: View {
             ) { recorded in
                 _ = model.doc.setAppShortcutKey(recorded, for: app, replaceConflict: true)
             }
-            .frame(width: 126, alignment: .trailing)
+            .frame(width: 100, alignment: .trailing)
 
             // 5. Overflow menu for rare extras
             Menu {
@@ -363,7 +372,7 @@ private struct AppRow: View {
 
     @ViewBuilder
     private func whereControl(behavior: AppBehavior) -> some View {
-        switch behavior.layout {
+        switch behavior.placement {
             case .popup:
                 if let name = model.doc.scratchpadName(appId: app.appId),
                    let pad = model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad
@@ -390,7 +399,15 @@ private struct AppRow: View {
                         PopupSizePopover(model: model, scratchpadName: name, appName: app.name)
                     }
                 }
-            case .tile:
+            case .pin:
+                Label("Every", systemImage: "pin.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(wherePillBackground(tint: .accentColor))
+                    .help("Opens where you are and stays visible on every workspace of its display")
+            case .tile, .float:
                 Menu {
                     Button {
                         model.doc.setWorkspace(nil, of: app, knownApps: model.knownApps)
@@ -419,48 +436,6 @@ private struct AppRow: View {
                 .padding(.vertical, 3)
                 .background(wherePillBackground(tint: nil))
                 .help("Workspace where \(app.name) opens")
-            case .float:
-                Menu {
-                    Button {
-                        model.doc.setAlwaysSticky(false, of: app, knownApps: model.knownApps)
-                        model.doc.setWorkspace(nil, of: app, knownApps: model.knownApps)
-                    } label: {
-                        menuCheck("Current workspace", checked: !behavior.alwaysSticky && behavior.workspace == nil)
-                    }
-                    ForEach(model.workspaceNames, id: \.self) { ws in
-                        Button {
-                            model.doc.setAlwaysSticky(false, of: app, knownApps: model.knownApps)
-                            model.doc.setWorkspace(ws, of: app, knownApps: model.knownApps)
-                        } label: {
-                            menuCheck("Workspace \(ws)", checked: !behavior.alwaysSticky && behavior.workspace == ws)
-                        }
-                    }
-                    Divider()
-                    Button {
-                        model.doc.setAlwaysSticky(true, of: app, knownApps: model.knownApps)
-                    } label: {
-                        menuCheck("All workspaces (Pinned)", checked: behavior.alwaysSticky)
-                    }
-                } label: {
-                    if behavior.alwaysSticky {
-                        Label("All", systemImage: "pin.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                    } else {
-                        Text(behavior.workspace.map { "WS \($0)" } ?? "Any")
-                            .font(.caption.weight(behavior.workspace == nil ? .regular : .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(behavior.workspace == nil ? .secondary : .primary)
-                    }
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.visible)
-                .controlSize(.small)
-                .fixedSize()
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(wherePillBackground(tint: behavior.alwaysSticky ? .accentColor : nil))
-                .help(behavior.alwaysSticky ? "Floats and stays visible on every workspace" : "Workspace where \(app.name) opens")
         }
     }
 
@@ -482,16 +457,13 @@ private struct AppRow: View {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.appId) != nil
     }
 
-    private var layoutBinding: Binding<AppBehavior.Layout> {
-        model.binding({ $0.behavior(of: app).layout }, { $0.setLayout($1, of: app, knownApps: model.knownApps) })
+    private var placementBinding: Binding<Placement> {
+        model.binding({ $0.behavior(of: app).placement }, { $0.setPlacement($1, of: app, knownApps: model.knownApps) })
     }
 
     private func statusLine(behavior: AppBehavior, hasShortcut: Bool) -> String {
-        if behavior.layout == .popup {
+        if behavior.placement == .popup {
             return "Overlay · hides on click away"
-        }
-        if behavior.alwaysSticky {
-            return "Pinned across all workspaces"
         }
         let count = model.windowCounts[app.appId] ?? 0
         var parts: [String] = []
@@ -510,14 +482,6 @@ private struct AppRow: View {
             parts.append("extra windows tile")
         }
         return parts.joined(separator: " · ")
-    }
-
-    private func placementHelp(_ layout: AppBehavior.Layout) -> String {
-        switch layout {
-            case .tile: "Tile: arranged automatically inside its workspace's grid or accordion."
-            case .float: "Float: free window you can move anywhere (or pin across all workspaces)."
-            case .popup: "Pop-up: summons centered over your current workspace; hides when you press its key again or click away."
-        }
     }
 }
 
@@ -722,19 +686,14 @@ private struct ExceptionEditor: View {
         Section {
             Group {
                 TextField("Title contains", text: $title)
-                    .onChangeCompat(of: title) { if !$0.isEmpty { rule.wrappedValue.windowTitleRegexSubstring = $0 } }
-                Picker("Placement", selection: commandChoice(["layout floating", "layout tiling"])) {
+                    .onChange(of: title) { _, title in if !title.isEmpty { rule.wrappedValue.windowTitleRegexSubstring = title } }
+                Picker("Placement", selection: placementChoice) {
                     Text("Don't change").tag("")
                     Text("Tile").tag("layout tiling")
                     Text("Float").tag("layout floating")
+                    Text("Pin").tag("sticky on")
                 }
-                Toggle("Pin across all workspaces", isOn: Binding(
-                    get: { rule.wrappedValue.commands.contains("sticky on") },
-                    set: { isOn in
-                        rule.wrappedValue.commands.removeAll { $0 == "sticky on" }
-                        if isOn { rule.wrappedValue.commands.append("sticky on") }
-                    },
-                ))
+                .help("Pin: floats and stays visible on every workspace")
                 Picker("Opens on", selection: workspaceChoice) {
                     Text("Don't change").tag("")
                     ForEach(model.workspaceNames, id: \.self) { Text("Workspace \($0)").tag($0) }
@@ -758,12 +717,17 @@ private struct ExceptionEditor: View {
             }
         }
         .onAppear { title = rule.wrappedValue.windowTitleRegexSubstring }
-        .onChangeCompat(of: rule.wrappedValue.windowTitleRegexSubstring) { if $0 != title && !title.isEmpty { title = $0 } }
+        .onChange(of: rule.wrappedValue.windowTitleRegexSubstring) { _, newTitle in if newTitle != title && !title.isEmpty { title = newTitle } }
     }
 
-    private func commandChoice(_ options: [String]) -> Binding<String> {
-        Binding(
-            get: { rule.wrappedValue.commands.first { options.contains($0) } ?? "" },
+    /// A pinned window floats, so Pin is `sticky on` alone
+    private var placementChoice: Binding<String> {
+        let options = ["layout floating", "layout tiling", "sticky on"]
+        return Binding(
+            get: {
+                let commands = rule.wrappedValue.commands
+                return commands.contains("sticky on") ? "sticky on" : commands.first { options.contains($0) } ?? ""
+            },
             set: { newValue in
                 rule.wrappedValue.commands.removeAll { options.contains($0) }
                 if !newValue.isEmpty { rule.wrappedValue.commands.insert(newValue, at: 0) }
