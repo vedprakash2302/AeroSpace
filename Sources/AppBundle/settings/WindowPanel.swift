@@ -18,7 +18,8 @@ final class WindowPanel: NSObject, NSWindowDelegate {
             close()
             return
         }
-        SettingsModel.shared.refreshEnvironment()
+        // The panel reads the app's settings, also before Settings has ever opened
+        SettingsModel.shared.reloadIfFileChanged()
         await state.load(window)
         let panel = panel ?? makePanel()
         self.panel = panel
@@ -156,6 +157,8 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var isPopupApp = false
     /// When the panel opened, so that remembering doesn't change what the checkbox says
     @Published private(set) var appTiles = true
+    /// Dialogs open floating, whatever the app's settings for other windows say
+    @Published private(set) var isDialog = false
     /// It opened while the app already had a window. See: handleExtraWindow
     @Published private(set) var extraWindow: ExtraWindowKind? = nil
     /// Changes are also saved as a rule for every window of the app
@@ -174,6 +177,7 @@ final class WindowPanelState: ObservableObject {
         workspaceNames = SettingsModel.shared.workspaceNames
         isPopupApp = !appId.isEmpty && SettingsModel.shared.doc.scratchpadName(appId: appId) != nil
         appTiles = SettingsModel.shared.doc.behavior(of: app).layout == .tile
+        isDialog = await isDialogWindow(window)
         refresh()
     }
 
@@ -195,17 +199,27 @@ final class WindowPanelState: ObservableObject {
         isSticky ? .pin : isFloating ? .float : .tile
     }
 
-    var canRemember: Bool { canRemember(placement) }
+    var canRemember: Bool { rememberProblem(placement) == nil }
 
     /// For another window of the app, only a choice that its settings can give the next window. See: remember
-    func canRemember(_ placement: Placement) -> Bool {
-        guard extraWindow != nil else { return true }
+    func rememberProblem(_ placement: Placement) -> String? {
+        guard extraWindow != nil else { return nil }
+        let doc = SettingsModel.shared.doc
+        let titlePlacement = doc.titleRulesPlacement(app, title: title)
+        let byTitle = "A rule for windows with this title decides"
         switch placement {
-            // Other windows can't be pinned without the main window. Calls can
-            case .pin: return isCallWindow
-            // The app's rules would pin the next one again
-            case .float: return !SettingsModel.shared.doc.rulesPin(app, title: title)
-            case .tile, .popup: return true
+            case .pin:
+                return isCallWindow ? nil : "Other \(app.name) windows can't be pinned without its main window"
+            case .float:
+                if titlePlacement == .tile { return byTitle }
+                return doc.rulesPin(app, title: title) ? "The rules for \(app.name) pin windows like this one" : nil
+            case .tile:
+                if titlePlacement == .tile { return nil }
+                if titlePlacement != nil { return byTitle }
+                // Remembering adds `layout tiling` to the app's rule only if the app doesn't tile yet
+                let tilesByRule = !appTiles || doc.rulesPlacement(app, title: title) == .tile
+                return isDialog && !tilesByRule ? "Dialogs open floating unless a rule tiles them" : nil
+            case .popup: return nil
         }
     }
 
@@ -221,7 +235,7 @@ final class WindowPanelState: ObservableObject {
         let remembers = remembers
         let isCallWindow = isCallWindow
         let isExtraWindow = extraWindow != nil
-        let canRememberAction = if case .placement(let placement) = action { canRemember(placement) } else { true }
+        let canRememberAction = if case .placement(let placement) = action { rememberProblem(placement) == nil } else { true }
         let command: String = switch action {
             case .placement(.tile): "layout tiling"
             case .placement(.float): isSticky ? "sticky off" : "layout floating"
@@ -359,7 +373,7 @@ private struct WindowPanelView: View {
                 .toggleStyle(.checkbox)
                 .focusable(false)
                 .disabled(!state.canRemember)
-                .help(rememberHelp)
+                .help(state.rememberProblem(state.placement) ?? "")
                 Spacer(minLength: 4)
                 if state.remembers {
                     Text("Saved")
@@ -389,13 +403,6 @@ private struct WindowPanelView: View {
         let showsAppName = !state.title.isEmpty && state.title != state.app.name
         let workspace = state.workspace.isEmpty ? nil : "Workspace \(state.workspace)"
         return [showsAppName ? state.app.name : nil, workspace].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    private var rememberHelp: String {
-        if state.canRemember { return "" }
-        return state.placement == .pin
-            ? "Other \(state.app.name) windows can't be pinned without its main window"
-            : "Other \(state.app.name) windows can't float on one workspace: the app's rules pin them"
     }
 
     private var rememberTitle: String {
@@ -498,4 +505,11 @@ private struct ModifierToggleButton: View {
         .focusable(false)
         .onHover { isHovered = $0 }
     }
+}
+
+@MainActor
+private func isDialogWindow(_ window: Window) async -> Bool {
+    guard let window = window as? MacWindow else { return false }
+    let level = try? await window.macApp.getWindowLevel(window.windowId, .nonCancellable)
+    return (try? await window.macApp.getAxUiElementWindowType(window.windowId, level, .nonCancellable)) == .dialog
 }

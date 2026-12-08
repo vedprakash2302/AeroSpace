@@ -301,6 +301,8 @@ struct AppBehaviorTest {
         #expect(doc.rulesPin(zoom, title: "Zoom Meeting"))
         #expect(!doc.rulesPin(zoom, title: "Zoom Workplace"))
         #expect(!doc.rulesPin(mail, title: "Zoom Meeting"))
+        assertEquals(doc.titleRulesPlacement(zoom, title: "Zoom Meeting"), .pin)
+        assertEquals(doc.titleRulesPlacement(zoom, title: "Zoom Workplace"), nil)
     }
 
     @Test func testPinByEveryWindowRule() {

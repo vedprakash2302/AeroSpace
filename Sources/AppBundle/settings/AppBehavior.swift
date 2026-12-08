@@ -214,11 +214,29 @@ extension ConfigDocument {
 
     /// The rules pin a window of the app with this title
     @MainActor func rulesPin(_ app: AppIdentity, title: String) -> Bool {
-        commandsThatRun(app, title: title).reduce(false) { isPinned, command in
-            switch command.command {
-                case "sticky on": true
-                case "sticky off", "layout tiling": false
-                default: isPinned
+        rulesPlacement(app, title: title) == .pin
+    }
+
+    /// The placement that the rules set for a window of the app with this title. nil: they don't set one
+    @MainActor func rulesPlacement(_ app: AppIdentity, title: String) -> Placement? {
+        placement(of: commandsThatRun(app, title: title).map(\.command))
+    }
+
+    /// The placement that rules about the window title set, e.g. an exception. nil: they don't set one
+    @MainActor func titleRulesPlacement(_ app: AppIdentity, title: String) -> Placement? {
+        let appRules = Set(commandsThatRun(app).map(\.index))
+        return placement(of: commandsThatRun(app, title: title).filter { !appRules.contains($0.index) }.map(\.command))
+    }
+
+    /// Commands run in order, like LayoutCommand and StickyCommand
+    private func placement(of commands: [String]) -> Placement? {
+        commands.reduce(nil) { placement, command in
+            switch command {
+                case "layout tiling": .tile
+                case "layout floating": placement == .pin ? .pin : .float // A pinned window floats already
+                case "sticky on": .pin
+                case "sticky off": placement == .pin ? .float : placement
+                default: placement
             }
         }
     }

@@ -81,16 +81,21 @@ struct ResizeCommand: Command {
             width: dimension == .height ? rect.width : resized(rect.width, max: area.width),
             height: dimension == .width ? rect.height : resized(rect.height, max: area.height),
         )
-        window.setAxFrame(nil, wanted)
+        let center = rect.center
+        func centred(_ size: CGSize) -> Rect {
+            Rect(
+                topLeftX: (center.x - size.width / 2).coerce(in: area.minX ... max(area.minX, area.maxX - size.width)).rounded(),
+                topLeftY: (center.y - size.height / 2).coerce(in: area.minY ... max(area.minY, area.maxY - size.height)).rounded(),
+                width: size.width,
+                height: size.height,
+            )
+        }
+        let wantedFrame = centred(wanted)
+        // Moved along with the new size: an app may not grow a window past the screen edge. A hidden window stays in its corner
+        window.setAxFrame(hiddenRect == nil ? wantedFrame.topLeftCorner : nil, wanted)
         // The app may keep the window bigger than asked, e.g. at its minimum size: that size is centred, not the one asked for
         let size = (try? await window.getAxSize(.nonCancellable)) ?? wanted
-        let center = rect.center
-        let frame = Rect(
-            topLeftX: (center.x - size.width / 2).coerce(in: area.minX ... max(area.minX, area.maxX - size.width)).rounded(),
-            topLeftY: (center.y - size.height / 2).coerce(in: area.minY ... max(area.minY, area.maxY - size.height)).rounded(),
-            width: size.width,
-            height: size.height,
-        )
+        let frame = size == wanted ? wantedFrame : centred(size)
         if let window = window as? MacWindow {
             window.placeFloatingWindow(frame, on: workspace)
         } else {

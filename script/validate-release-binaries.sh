@@ -56,7 +56,19 @@ check-no-rpath-dylibs() {
 
 check-rpaths() {
     for arch in x86_64 arm64; do
-        check-equals "$1 ($arch) rpaths" "$2" "$(xcrun objdump --macho --rpaths --no-leading-headers --arch "$arch" "$1")"
+        # /usr/lib/swift is only added for older deployment targets
+        check-equals "$1 ($arch) rpaths" "$2" \
+            "$(xcrun objdump --macho --rpaths --no-leading-headers --arch "$arch" "$1" | sed -E '\|^/usr/lib/swift$|d')"
+    done
+}
+
+# Every library comes with macOS: nothing has to be bundled
+check-system-dylibs() {
+    for arch in x86_64 arm64; do
+        local other
+        other=$(xcrun objdump --macho --dylibs-used --no-leading-headers --arch "$arch" "$1" |
+            { grep -vE '^[[:space:]]*(/System/Library/Frameworks/|/usr/lib/)' || true; })
+        check-equals "$1 ($arch) dylibs that don't come with macOS" "" "$other"
     done
 }
 
@@ -79,7 +91,6 @@ check-deployment-target() {
 check-no-rpath-dylibs .release/aerospace
 
 expected_app_rpaths=$(cat <<EOF
-/usr/lib/swift
 @executable_path/../Frameworks
 EOF
 )
@@ -87,34 +98,20 @@ app_bin=.release/Aeroman.app/Contents/MacOS/Aeroman
 check-rpaths "$app_bin" "$expected_app_rpaths"
 
 expected_cli_rpaths=$(cat <<EOF
-/usr/lib/swift
 @loader_path
 EOF
 )
 check-rpaths .release/aerospace "$expected_cli_rpaths"
 
-expected_app_dylibs=$(cat <<EOF
-	/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
-	/usr/lib/libobjc.A.dylib
-	/usr/lib/libSystem.B.dylib
-	/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit
-	/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices
-	/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon
-	/System/Library/Frameworks/Combine.framework/Versions/A/Combine
-	/System/Library/Frameworks/CoreAudio.framework/Versions/A/CoreAudio
-	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
-	/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics
-	/System/Library/Frameworks/ServiceManagement.framework/Versions/A/ServiceManagement
-	/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI
-EOF
-)
-check-dylibs "$app_bin" "$expected_app_dylibs"
+# Xcode and SwiftPM link slightly different sets of system frameworks for the app
+check-system-dylibs "$app_bin"
 
 expected_cli_dylibs=$(cat <<EOF
 	/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
 	/usr/lib/libobjc.A.dylib
 	/usr/lib/libSystem.B.dylib
 	/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit
+	/System/Library/Frameworks/Network.framework/Versions/A/Network
 	/usr/lib/libc++.1.dylib
 EOF
 )
