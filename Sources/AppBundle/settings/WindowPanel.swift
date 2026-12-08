@@ -98,7 +98,7 @@ final class WindowPanel: NSObject, NSWindowDelegate {
     }
 
     private func handleKey(keyCode: UInt16, key: String, hasModifiers: Bool) -> Bool {
-        guard let panel, panel.isKeyWindow else { return false }
+        guard let panel, panel.isKeyWindow, !SettingsModel.shared.isRecordingKey else { return false }
         if keyCode == 53 || keyCode == 36 { // Esc, Return
             close()
             return true
@@ -108,8 +108,9 @@ final class WindowPanel: NSObject, NSWindowDelegate {
             case "t": perform(.placement(.tile))
             case "f": perform(.placement(.float))
             case "p": perform(.placement(.pin))
+            case "u": perform(.placement(.popup))
             case "m": perform(.fullscreen)
-            case "r": state.setRemembers(!state.remembers)
+            case "r" where !state.isPopupApp: state.setRemembers(!state.remembers)
             default:
                 guard state.workspaceNames.contains(key) else { return false }
                 perform(.send(key))
@@ -130,7 +131,14 @@ final class WindowPanel: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_: Notification) {
-        close()
+        // A popover of the panel, e.g. about a shortcut that's taken, gets the keyboard right after
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel, !panel.isKeyWindow else { return }
+                if let key = NSApp.keyWindow, key.parent === panel { return }
+                self.close()
+            }
+        }
     }
 }
 
@@ -141,7 +149,7 @@ final class KeyablePanel: NSPanel {
 @MainActor
 final class WindowPanelState: ObservableObject {
     enum Action {
-        /// Tile, float or pin. Pop-up is an app setting, not something a single window can be
+        /// Tile, float or pin this window. Pop-up is a setting of the app, so it's saved for every window of the app
         case placement(Placement)
         case fullscreen
         case send(String)
@@ -155,6 +163,8 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var isSticky = false
     @Published private(set) var isFullscreen = false
     @Published private(set) var isPopupApp = false
+    /// The app's pop-up in the config. See: isPopupApp
+    var popupName: String? { SettingsModel.shared.doc.scratchpadName(appId: app.appId) }
     /// When the panel opened, so that remembering doesn't change what the checkbox says
     @Published private(set) var appTiles = true
     /// Dialogs open floating, whatever the app's settings for other windows say
@@ -196,7 +206,7 @@ final class WindowPanelState: ObservableObject {
     }
 
     var placement: Placement {
-        isSticky ? .pin : isFloating ? .float : .tile
+        isPopupApp ? .popup : isSticky ? .pin : isFloating ? .float : .tile
     }
 
     var canRemember: Bool { rememberProblem(placement) == nil }
@@ -229,6 +239,9 @@ final class WindowPanelState: ObservableObject {
     }
 
     func perform(_ action: Action) async {
+        if case .placement(let placement) = action, placement == .popup || isPopupApp {
+            return await changePopup(to: placement)
+        }
         // The panel can be opened for another window meanwhile
         let windowId = windowId
         let app = app
@@ -237,10 +250,7 @@ final class WindowPanelState: ObservableObject {
         let isExtraWindow = extraWindow != nil
         let canRememberAction = if case .placement(let placement) = action { rememberProblem(placement) == nil } else { true }
         let command: String = switch action {
-            case .placement(.tile): "layout tiling"
-            case .placement(.float): isSticky ? "sticky off" : "layout floating"
-            case .placement(.pin): "sticky on"
-            case .placement(.popup): "" // Not offered for a window
+            case .placement(let placement): command(for: placement)
             case .fullscreen: "fullscreen"
             case .send(let workspace): "move-node-to-workspace \(workspace)"
         }
@@ -251,6 +261,38 @@ final class WindowPanelState: ObservableObject {
         self.problem = problem
         refresh()
         if !canRemember { self.remembers = false }
+    }
+
+    private func command(for placement: Placement) -> String {
+        switch placement {
+            case .tile: "layout tiling"
+            case .float: isSticky ? "sticky off" : "layout floating"
+            case .pin: "sticky on"
+            case .popup: "" // See: changePopup
+        }
+    }
+
+    /// Makes the app a pop-up, or stops it being one. It's a setting of the app, so it's saved right away for every window
+    /// of the app. The window is changed too, before the saved config is reloaded
+    private func changePopup(to placement: Placement) async {
+        let model = SettingsModel.shared
+        let app = app
+        let windowId = windowId
+        guard !app.appId.isEmpty, placement != self.placement else { return }
+        model.edit { doc in doc.setPlacement(placement, of: app, knownApps: model.knownApps) }
+        model.saveNow()
+        if placement == .popup {
+            guard let name = popupName, let pad = model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
+            config.scratchpads[name] = pad
+            if let window = Window.get(byId: windowId) { summonScratchpadWindow(window, pad, to: globalFocus.workspace) }
+            problem = nil
+        } else {
+            for (name, pad) in config.scratchpads where pad.appId == app.appId { config.scratchpads[name] = nil }
+            problem = await model.run(command(for: placement), windowId: windowId)
+        }
+        isPopupApp = placement == .popup
+        remembers = false
+        refresh()
     }
 
     func setRemembers(_ isOn: Bool) {
@@ -335,7 +377,7 @@ private struct WindowPanelView: View {
             }
 
             HStack(spacing: 8) {
-                ForEach([Placement.tile, .float, .pin]) { placement in
+                ForEach(Placement.allCases) { placement in
                     PlacementButton(placement: placement, isOn: state.placement == placement) {
                         panel.perform(.placement(placement))
                     }
@@ -366,24 +408,14 @@ private struct WindowPanelView: View {
 
             Divider().opacity(0.5)
 
-            HStack {
-                Toggle(isOn: Binding(get: { state.remembers }, set: { state.setRemembers($0) })) {
-                    Text(rememberTitle).lineLimit(1)
-                }
-                .toggleStyle(.checkbox)
-                .focusable(false)
-                .disabled(!state.canRemember)
-                .help(state.rememberProblem(state.placement) ?? "")
-                Spacer(minLength: 4)
-                if state.remembers {
-                    Text("Saved")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("R")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.tertiary)
-                }
+            if state.isPopupApp, let name = state.popupName {
+                PopupSizeControls(model: SettingsModel.shared, name: name, windowId: state.windowId)
+            }
+
+            AppShortcutRow(model: SettingsModel.shared, app: state.app, isPopup: state.isPopupApp)
+
+            if !state.isPopupApp {
+                rememberRow
             }
 
             if let problem = state.problem {
@@ -391,12 +423,34 @@ private struct WindowPanelView: View {
             }
         }
         .padding(18)
-        .frame(width: 420)
+        .frame(width: 480)
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.placement)
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFullscreen)
         .animation(.easeOut(duration: 0.14), value: state.remembers)
 
         content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var rememberRow: some View {
+        HStack {
+            Toggle(isOn: Binding(get: { state.remembers }, set: { state.setRemembers($0) })) {
+                Text(rememberTitle).lineLimit(1)
+            }
+            .toggleStyle(.checkbox)
+            .focusable(false)
+            .disabled(!state.canRemember)
+            .help(state.rememberProblem(state.placement) ?? "")
+            Spacer(minLength: 4)
+            if state.remembers {
+                Text("Saved")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("R")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.tertiary)
+            }
+        }
     }
 
     private var subtitle: String {
@@ -412,7 +466,69 @@ private struct WindowPanelView: View {
     }
 }
 
-/// One of Tile, Float and Pin. Exactly one is on
+/// The size of the app's pop-up. The pop-up on the screen follows
+private struct PopupSizeControls: View {
+    @ObservedObject var model: SettingsModel
+    let name: String
+    let windowId: OpaqueWindowId
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Pop-up size").font(.callout.weight(.semibold))
+            PercentSlider(title: "Width", value: binding(\.widthPercent))
+            PercentSlider(title: "Height", value: binding(\.heightPercent))
+        }
+    }
+
+    private func binding(_ keyPath: WritableKeyPath<Scratchpad, Int>) -> Binding<Double> {
+        Binding(
+            get: { Double(model.doc.scratchpads.first { $0.name == name }?.scratchpad[keyPath: keyPath] ?? 70) },
+            set: { value in
+                guard var pad = model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
+                pad[keyPath: keyPath] = Int(value)
+                model.edit { $0.setScratchpad(name, pad) }
+                config.scratchpads[name] = pad // Until the saved config is reloaded
+                if let window = Window.get(byId: windowId), let workspace = window.nodeWorkspace {
+                    summonScratchpadWindow(window, pad, to: workspace)
+                }
+            },
+        )
+    }
+}
+
+/// The app's shortcut: it shows and hides a pop-up, and switches to any other app
+private struct AppShortcutRow: View {
+    @ObservedObject var model: SettingsModel
+    let app: AppIdentity
+    let isPopup: Bool
+
+    var body: some View {
+        let shortcut = model.doc.appShortcutKey(for: app) ?? ""
+        HStack {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Shortcut").font(.callout.weight(.semibold))
+                Text(isPopup ? "Shows and hides \(app.name)" : "Switches to \(app.name)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            KeyRecorder(
+                model: model,
+                notation: shortcut,
+                onClear: { model.edit { _ = $0.setAppShortcutKey(nil, for: app) } },
+                conflictDescription: { candidate in
+                    model.doc.bindingConflict(for: candidate, ignoringKey: shortcut.isEmpty ? nil : shortcut).map(model.describeBinding)
+                },
+            ) { recorded in
+                model.edit { _ = $0.setAppShortcutKey(recorded, for: app, replaceConflict: true) }
+            }
+        }
+        .disabled(app.appId.isEmpty)
+    }
+}
+
+/// One of Tile, Float, Pin and Pop-up. Exactly one is on
 private struct PlacementButton: View {
     let placement: Placement
     let isOn: Bool
@@ -461,7 +577,7 @@ extension Placement {
             case .tile: "T"
             case .float: "F"
             case .pin: "P"
-            case .popup: ""
+            case .popup: "U"
         }
     }
 }

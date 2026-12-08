@@ -1,4 +1,5 @@
 @testable import AppBundle
+import AppKit
 import Common
 import Testing
 
@@ -58,6 +59,22 @@ struct ScratchpadTest {
         assertEquals(frame.topLeftCorner, Point(x: 432, y: 298))
         assertEquals(frame.size.width, 864)
         assertEquals(frame.size.height, 546)
+    }
+
+    @Test func testResizedPopupKeepsItsSizeInPercents() {
+        let laptop = Rect(topLeftX: 0, topLeftY: 25, width: 1728, height: 1092)
+        let pad = Scratchpad(appId: "x", widthPercent: 80, heightPercent: 80)
+        // Summoned at its own size, nothing changes
+        assertEquals(pad.withSize(scratchpadFrame(pad, monitorVisibleRect: laptop).size, monitorVisibleRect: laptop), pad)
+
+        let bigger = pad.withSize(CGSize(width: 1555, height: 1000), monitorVisibleRect: laptop)
+        assertEquals(bigger.widthPercent, 90)
+        assertEquals(bigger.heightPercent, 92)
+        assertEquals(scratchpadFrame(bigger, monitorVisibleRect: laptop).size.width, 1555)
+
+        let tiny = pad.withSize(CGSize(width: 50, height: 3000), monitorVisibleRect: laptop)
+        assertEquals(tiny.widthPercent, 10) // What the config allows
+        assertEquals(tiny.heightPercent, 100)
     }
 
     @Test func testScratchpadWindowLeavesTilingAndItsWorkspace() {

@@ -21,6 +21,7 @@ struct ScratchpadCommand: Command {
         }
         let focus = globalFocus
         if focus.windowOrNil?.app.pid == app.pid && !nsApp.isHidden { // Shown and focused => dismiss
+            if let window = focus.windowOrNil { rememberScratchpadSize(window) }
             nsApp.hide()
             return .succ
         }
@@ -123,6 +124,42 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
        let nativeFocused, nativeFocused.app.pid != prevNativeFocused.app.pid,
        let prevApp = prevNativeFocused.app as? MacApp, !prevApp.nsApp.isHidden
     {
+        rememberScratchpadSize(prevNativeFocused)
         prevApp.nsApp.hide()
+    }
+}
+
+/// Keeps the size that the user gave the pop-up, e.g. with `resize` or the mouse, as its size in the config: it's summoned
+/// at that size. Called right before the pop-up is hidden
+@MainActor func rememberScratchpadSize(_ window: Window) {
+    guard let window = window as? MacWindow, window.isFloating, let workspace = window.nodeWorkspace,
+          let (name, scratchpad) = config.scratchpads.first(where: { $0.value.appId == window.app.rawAppBundleId })
+    else { return }
+    // In the corner after a workspace switch. The window server knows where a shown window is right away
+    let size = window.isHiddenInCorner
+        ? window.lastFloatingSize
+        : window.macApp.nativeWindowId(of: window.windowId).flatMap(windowServerRect)?.size
+    guard let size else { return }
+    let resized = scratchpad.withSize(size, monitorVisibleRect: workspace.workspaceMonitorInfo.visibleRect)
+    if resized == scratchpad { return }
+    config.scratchpads[name] = resized // Until the saved config is reloaded
+    SettingsModel.shared.edit { doc in
+        guard var pad = doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
+        pad.widthPercent = resized.widthPercent
+        pad.heightPercent = resized.heightPercent
+        doc.setScratchpad(name, pad)
+    }
+}
+
+extension Scratchpad {
+    /// The same pop-up at `size`, in the percents of the config. See: scratchpadFrame
+    func withSize(_ size: CGSize, monitorVisibleRect rect: Rect) -> Scratchpad {
+        func percent(_ length: CGFloat, of total: CGFloat) -> Int {
+            min(max(Int((length / max(total, 1) * 100).rounded()), 10), 100)
+        }
+        var result = self
+        result.widthPercent = percent(size.width, of: rect.width)
+        result.heightPercent = percent(size.height, of: rect.height)
+        return result
     }
 }

@@ -19,12 +19,14 @@ aerospace window-panel [-h|--help] [--window-id <window-id>]
 // tag::body[]
 {manpurpose}
 
-The panel tiles, floats or pins the window, fills the screen with it or sends it to another workspace.
+The panel tiles, floats or pins the window, makes its app a pop-up (see xref:commands.adoc#scratchpad[scratchpad]), fills the screen with it or sends it to another workspace.
 A window is in exactly one of three places: tiled in the workspace grid, floating on one workspace, or pinned (floating on every workspace of its monitor, see xref:commands.adoc#sticky[sticky]).
 With "Always do this for <app>" ticked, the change is also saved as a rule in the config, so that new windows of the app get it too.
+Pop-up is a setting of the app, so it's always saved, and choosing Tile, Float or Pin for a pop-up's window stops the app being a pop-up.
+The panel also sets the app's shortcut, which switches to the app, or shows and hides a pop-up, and the size of a pop-up.
 
 Running the command again, pressing Esc or clicking elsewhere closes the panel.
-Keys in the panel: T tiles, F floats, P pins, M toggles fullscreen, R toggles remembering, 1-9 send the window to that workspace, Esc or Return close the panel.
+Keys in the panel: T tiles, F floats, P pins, U makes the app a pop-up, M toggles fullscreen, R toggles remembering, 1-9 send the window to that workspace, Esc or Return close the panel.
 
 [source,toml]
 ----
