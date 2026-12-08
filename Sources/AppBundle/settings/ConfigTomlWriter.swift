@@ -9,7 +9,7 @@ func writeConfigToml(_ root: OrderedJson.JsonDict) -> String {
     return writer.lines.joined(separator: "\n") + "\n"
 }
 
-private let fileHeader = """
+let configFileHeader = """
     # AeroSpace config. Reference: https://nikitabobko.github.io/AeroSpace/guide
     # This file is written by the AeroSpace Settings window. Hand edits are welcome,
     # but Settings rewrites the layout and drops custom comments when it saves.
@@ -87,7 +87,7 @@ private struct ConfigTomlWriter {
     var lines: [String] = []
 
     mutating func writeRoot(_ root: OrderedJson.JsonDict) {
-        lines.append(fileHeader)
+        lines.append(configFileHeader)
         let keys = orderedKeys(root, [])
         var wroteBlankLine = false
         for key in keys where !isTable(root[key]) && !isArrayOfTables(root[key]) {

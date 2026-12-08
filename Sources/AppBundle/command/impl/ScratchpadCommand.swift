@@ -68,6 +68,7 @@ extension Window {
 }
 
 @MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace) {
+    popupsResizedByUser.remove(window.windowId)
     moveScratchpadWindow(window, to: workspace)
     let monitor = workspace.workspaceMonitorInfo
     let frame = scratchpadFrame(scratchpad, monitorVisibleRect: monitor.visibleRect)
@@ -129,10 +130,21 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     }
 }
 
+/// Pop-up windows that the user resized since they were summoned. Only their size is remembered: the size that a pop-up
+/// is summoned at can differ from the config without the user doing anything, e.g. when the app keeps a minimum size
+@MainActor private var popupsResizedByUser: Set<OpaqueWindowId> = []
+
+/// The user resized `window`, with `resize` or the mouse
+@MainActor func onWindowResizedByUser(_ window: Window) {
+    if window.scratchpad != nil { popupsResizedByUser.insert(window.windowId) }
+}
+
 /// Keeps the size that the user gave the pop-up, e.g. with `resize` or the mouse, as its size in the config: it's summoned
-/// at that size. Called right before the pop-up is hidden
+/// at that size. Called when the pop-up is hidden, also by the app (cmd-h), so its window may have left its workspace already
 @MainActor func rememberScratchpadSize(_ window: Window) {
-    guard let window = window as? MacWindow, window.isFloating, let workspace = window.nodeWorkspace,
+    guard popupsResizedByUser.remove(window.windowId) != nil,
+          let window = window as? MacWindow, window.isFloating || window.parent is MacosHiddenAppsWindowsContainer,
+          let workspace = window.nodeWorkspace,
           let (name, scratchpad) = config.scratchpads.first(where: { $0.value.appId == window.app.rawAppBundleId })
     else { return }
     // In the corner after a workspace switch. The window server knows where a shown window is right away
@@ -142,7 +154,9 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     guard let size else { return }
     let resized = scratchpad.withSize(size, monitorVisibleRect: workspace.workspaceMonitorInfo.visibleRect)
     if resized == scratchpad { return }
-    config.scratchpads[name] = resized // Until the saved config is reloaded
+    config.scratchpads[name] = resized // Until the config is reloaded
+    // Saving rewrites the whole file. That's only done unasked to a file that Settings writes anyway
+    guard SettingsModel.shared.isFileWrittenBySettings() else { return }
     SettingsModel.shared.edit { doc in
         guard var pad = doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
         pad.widthPercent = resized.widthPercent

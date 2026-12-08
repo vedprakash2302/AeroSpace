@@ -197,6 +197,13 @@ final class SettingsModel: ObservableObject {
 
     // MARK: - Editing
 
+    /// The file is one that Settings wrote, so saving it loses nothing: it has no layout or comments of its own to keep.
+    /// Changes that the user didn't make in Settings or the window panel are only saved to such a file
+    func isFileWrittenBySettings() -> Bool {
+        reloadIfFileChanged()
+        return loadProblem == nil && diskText.hasPrefix(configFileHeader)
+    }
+
     /// Changes the config from outside the Settings window, e.g. from the window panel
     func edit(_ change: (inout ConfigDocument) -> Void) {
         reloadIfFileChanged()

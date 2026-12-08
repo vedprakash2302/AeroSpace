@@ -302,7 +302,9 @@ final class WindowPanelState: ObservableObject {
             problem = nil
         } else {
             for (name, pad) in config.scratchpads where pad.appId == app.appId { config.scratchpads[name] = nil }
-            problem = await model.run(command(for: placement), windowId: windowId)
+            let problem = await model.run(command(for: placement), windowId: windowId)
+            if windowId != self.windowId { return } // The panel was opened for another window meanwhile
+            self.problem = problem
         }
         isPopupApp = placement == .popup
         remembers = false
