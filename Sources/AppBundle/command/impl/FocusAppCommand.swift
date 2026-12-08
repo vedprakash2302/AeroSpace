@@ -14,26 +14,25 @@ struct FocusAppCommand: Command {
             return .succ
         }
         let pid = nsApp.processIdentifier
-        if nsApp.isHidden {
-            nsApp.unhide()
-            // Its windows come back to their workspaces before one of them is chosen
-            try? await syncWindowsOfApp(pid: pid, isHidden: false)
-        }
-        let macApp = try? await MacApp.getOrRegister(nsApp)
-
         if let scratchpad = config.scratchpads.values.first(where: { $0.appId == nsApp.bundleIdentifier }) {
-            guard let window = macApp?.scratchpadWindowCandidate else {
+            guard let window = (try? await MacApp.getOrRegister(nsApp))?.scratchpadWindowCandidate else {
                 MacApp.activateNow(nsApp) // Let the app open a window
                 return .succ
             }
             resetClosedWindowsCache()
-            summonScratchpadWindow(window, scratchpad, to: globalFocus.workspace)
+            await showScratchpadWindow(window, scratchpad, to: globalFocus.workspace)
             let focusBefore = globalFocus.windowOrNil
             _ = window.focusWindow()
             // Unlike the scratchpad command, it never hides the app
             if focusBefore == globalFocus.windowOrNil && !nsApp.isActive { window.nativeFocus() }
             return .succ
         }
+        if nsApp.isHidden {
+            nsApp.unhide()
+            // Its windows come back to their workspaces before one of them is chosen
+            try? await syncWindowsOfApp(pid: pid, isHidden: false)
+        }
+        let macApp = try? await MacApp.getOrRegister(nsApp)
 
         let windows = MacWindow.allWindows.filter { $0.app.pid == pid && $0.isFocusAppCandidate }
         let candidates = windows.map(\.focusAppWindowCandidate)

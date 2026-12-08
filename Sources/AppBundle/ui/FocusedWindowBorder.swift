@@ -25,11 +25,13 @@ final class FocusedWindowBorder {
     /// The focused window may have been raised since the border was ordered, leaving the border behind other windows.
     /// See: invalidateOrder
     private var orderInvalidated = false
+    private var reorderJob: Task<Void, Never>? = nil
 
     private init() {}
 
     func hide() {
         orderInvalidated = false
+        reorderJob?.cancel()
         if lastState == nil { return }
         lastState = nil
         window.orderOut(nil)
@@ -54,6 +56,8 @@ final class FocusedWindowBorder {
         let state = FocusedBorderState(frame: frame, color: color, width: cfg.width, radius: cfg.radius, belowNativeWindowId: belowNativeWindowId)
         let changes = FocusedBorderChanges(from: lastState, to: state, orderInvalidated: orderInvalidated)
         if changes.isEmpty { return }
+        // Another window, or one that may be raised: not a window that is moved or resized
+        let mayBeRaisedLater = lastState?.belowNativeWindowId != state.belowNativeWindowId || orderInvalidated
         lastState = state
         orderInvalidated = false // Any change orders the border
         CATransaction.begin()
@@ -65,8 +69,25 @@ final class FocusedWindowBorder {
         // The content view follows the size of the window, and its layer follows the size of the view
         if changes.contains(.frame) { window.setFrame(frame, display: false) }
         window.order(.below, relativeTo: Int(belowNativeWindowId))
+        if mayBeRaisedLater { reorderLater(state) }
+    }
+
+    /// An app raises its window a moment after it's activated, e.g. when it's shown again after it was hidden, which leaves
+    /// the border behind other windows. Nothing tells when it's done, so the border is ordered below the window again
+    private func reorderLater(_ state: FocusedBorderState) {
+        reorderJob?.cancel()
+        reorderJob = Task.startUnstructured { @MainActor [weak self] in
+            for delay in reorderDelays {
+                try? await Task.sleep(for: delay)
+                guard let self, !Task.isCancelled, self.lastState == state else { return }
+                self.window.order(.below, relativeTo: Int(state.belowNativeWindowId))
+            }
+        }
     }
 }
+
+/// Between the orders after the border was ordered below another window. See: reorderLater
+private let reorderDelays: [Duration] = [.milliseconds(80), .milliseconds(150), .milliseconds(300)]
 
 struct FocusedBorderState: Equatable {
     let frame: NSRect

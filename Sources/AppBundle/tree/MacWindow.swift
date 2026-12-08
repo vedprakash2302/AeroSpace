@@ -259,6 +259,16 @@ final class MacWindow: Window {
         }
     }
 
+    /// Moves a floating window to `rect` on a visible workspace. A window that waits in the corner goes there right away,
+    /// rather than back to where it was once it's unhidden from the corner. See: unhideFromCorner
+    @MainActor
+    func placeOnVisibleWorkspace(_ rect: Rect) {
+        prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
+        lastFloatingSize = rect.size
+        lastObservedFloatingRect = rect
+        setAxFrame(rect.topLeftCorner, rect.size)
+    }
+
     override func getAxSize(_ cm: CancellationMode) async throws -> CGSize? {
         try await macApp.getAxSize(windowId, cm)
     }

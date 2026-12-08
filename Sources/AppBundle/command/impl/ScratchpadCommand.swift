@@ -28,8 +28,7 @@ struct ScratchpadCommand: Command {
             MacApp.activateNow(nsApp) // Let the app open a window
             return .succ
         }
-        if nsApp.isHidden { nsApp.unhide() }
-        summonScratchpadWindow(window, scratchpad, to: focus.workspace)
+        await showScratchpadWindow(window, scratchpad, to: focus.workspace)
         _ = window.focusWindow()
         window.nativeFocus()
         return .succ
@@ -71,7 +70,17 @@ extension Window {
     moveScratchpadWindow(window, to: workspace)
     let monitor = workspace.workspaceMonitorInfo
     let frame = scratchpadFrame(scratchpad, monitorVisibleRect: monitor.visibleRect)
-    (window as? MacWindow)?.restoreFloatingFrame(frame, monitorRect: monitor.rect)
+    (window as? MacWindow)?.placeOnVisibleWorkspace(frame)
+}
+
+/// Summons the window, and shows its app if it's hidden. The app is shown only once the window is in place: macOS slides a
+/// window that waits in the corner back into view when its app is shown, e.g. after a workspace switch hid it there
+@MainActor func showScratchpadWindow(_ window: MacWindow, _ scratchpad: Scratchpad, to workspace: Workspace) async {
+    summonScratchpadWindow(window, scratchpad, to: workspace)
+    let nsApp = window.macApp.nsApp
+    guard nsApp.isHidden else { return }
+    await MacApp.waitForFrames(of: [window], timeout: .milliseconds(250))
+    nsApp.unhide()
 }
 
 func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) -> Rect {
