@@ -80,6 +80,7 @@ struct ScratchpadTest {
     @Test func testOnlyTheSizeThatTheUserChoseIsRemembered() {
         let appId = TestApp.shared.rawAppBundleId
         config.scratchpads["notes"] = Scratchpad(appId: appId!, widthPercent: 80, heightPercent: 80)
+        forgetChosenScratchpadSize("notes")
         let workspace = Workspace.get(byName: "a")
         let window = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
         // The test monitor is 1920 x 1080. The app keeps the window taller than asked, at 972, which isn't a choice
@@ -106,6 +107,61 @@ struct ScratchpadTest {
         onWindowResizedByUser(window, to: CGSize(width: 960, height: 540))
         config.scratchpads["notes"] = Scratchpad(appId: "other", widthPercent: 80, heightPercent: 80)
         assertEquals(scratchpadWithChosenSize("notes")?.widthPercent, 80)
+    }
+
+    @Test func testPopupResizedWithTheMouseGoesBackToTheMiddle() async throws {
+        let (window, appId) = shownPopupForMouseTests()
+        var size = CGSize(width: 960, height: 540)
+        onLeftMouseDown(size: { _ in size })
+        size = CGSize(width: 760, height: 540) // The right edge is dragged
+        window.setAxFrame(nil, size)
+        let gesture = try #require(takePopupMouseGesture())
+        await finishPopupMouseGesture(gesture, size: { _ in size }, delay: .zero)
+
+        // The test monitor is 1920 x 1080
+        assertEquals(try await window.getAxRect(.nonCancellable)?.topLeftCorner, Point(x: 580, y: 270))
+        assertEquals(scratchpadWithChosenSize("notes"), Scratchpad(appId: appId, widthPercent: 40, heightPercent: 50))
+    }
+
+    @Test func testPopupMovedWithTheMouseStaysWhereItIs() async throws {
+        let (window, _) = shownPopupForMouseTests()
+        let size = CGSize(width: 960, height: 540)
+        onLeftMouseDown(size: { _ in size })
+        window.setAxFrame(Point(x: 100, y: 100), nil) // Dragged by the title bar
+        let gesture = try #require(takePopupMouseGesture())
+        await finishPopupMouseGesture(gesture, size: { _ in size }, delay: .zero)
+
+        assertEquals(try await window.getAxRect(.nonCancellable)?.topLeftCorner, Point(x: 100, y: 100))
+    }
+
+    @Test func testNextPressOfTheMouseButtonTakesOverThePopup() async throws {
+        let (window, _) = shownPopupForMouseTests()
+        var size = CGSize(width: 960, height: 540)
+        onLeftMouseDown(size: { _ in size })
+        size = CGSize(width: 760, height: 540)
+        window.setAxFrame(Point(x: 100, y: 100), size)
+        let gesture = try #require(takePopupMouseGesture())
+        onLeftMouseDown(size: { _ in size }) // Grabbed again before the end of the resize is handled
+        await finishPopupMouseGesture(gesture, size: { _ in size }, delay: .zero)
+
+        assertEquals(try await window.getAxRect(.nonCancellable)?.topLeftCorner, Point(x: 100, y: 100))
+    }
+
+    @Test func testMouseOnAnotherWindowIsntAboutPopups() {
+        let window = TestWindow.new(id: 1, parent: Workspace.get(byName: name).floatingWindowsContainer)
+        _ = window.focusWindow()
+        onLeftMouseDown(size: { _ in CGSize(width: 100, height: 100) })
+        #expect(takePopupMouseGesture() == nil)
+    }
+
+    private func shownPopupForMouseTests() -> (TestWindow, String) {
+        let appId = TestApp.shared.rawAppBundleId!
+        config.scratchpads["notes"] = Scratchpad(appId: appId, widthPercent: 50, heightPercent: 50)
+        forgetChosenScratchpadSize("notes")
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 480, topLeftY: 270, width: 960, height: 540))
+        _ = window.focusWindow()
+        return (window, appId)
     }
 
     @Test func testScratchpadWindowLeavesTilingAndItsWorkspace() {

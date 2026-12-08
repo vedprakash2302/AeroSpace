@@ -123,11 +123,17 @@ enum GlobalObserver {
 
         startResizeLimitTap()
 
+        // Global monitors are called on the main thread, in the order of the events
+        NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { _ in
+            MainActor.assumeIsolated { onLeftMouseDown() }
+        }
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { _ in
+            if let gesture = MainActor.assumeIsolated({ takePopupMouseGesture() }) {
+                Task.startUnstructured { @MainActor in await finishPopupMouseGesture(gesture) }
+            }
             guard let token: RunSessionGuard = .isServerEnabled else { return }
             Task.startUnstructured { @MainActor in
                 let endedDrag = try await resetManipulatedWithMouseIfPossible()
-                Task.startUnstructured { await centerPopupResizedWithMouse() }
                 let mouseLocation = mouseLocation
                 let clickedMonitor = mouseLocation.monitorApproximation
                 let isDesktopClickOnAnotherMonitor =

@@ -169,32 +169,58 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     popupSizesChosenByUser[name] = nil
 }
 
-/// A pop-up that's being resized with the mouse. See: centerPopupResizedWithMouse
-@MainActor private var popupResizedWithMouse: OpaqueWindowId? = nil
-
-/// The window was resized while the mouse button is down on it
-@MainActor func onWindowResizedWithMouse(_ window: Window) {
-    // The mouse is on a size slider of the panel, which resizes the window. Clicking anywhere else closes the panel
-    if WindowPanel.shared.isShown { return }
-    guard window.scratchpad != nil, let window = window as? MacWindow,
-          let size = window.macApp.nativeWindowId(of: window.windowId).flatMap(windowServerRect)?.size
-    else { return }
-    popupResizedWithMouse = window.windowId
-    onWindowResizedByUser(window, to: size)
+/// A press of the left mouse button while a pop-up is shown. If the pop-up has another size once the button goes up, the
+/// user resized it: it goes back to the middle at its new size, like it's summoned
+struct PopupMouseGesture {
+    let number: Int
+    let windowId: OpaqueWindowId
+    let startSize: CGSize
 }
 
-/// The mouse button went up. A pop-up that was resized with the mouse goes back to the middle at its new size, like it's
-/// summoned
-@MainActor func centerPopupResizedWithMouse() async {
-    guard let windowId = popupResizedWithMouse else { return }
-    popupResizedWithMouse = nil
+@MainActor private var mouseGestureNumber = 0
+@MainActor private var popupMouseGesture: PopupMouseGesture? = nil
+
+/// The size of the pop-up's window as the window server has it, right away
+@MainActor func popupWindowServerSize(_ window: Window) -> CGSize? {
+    guard let window = window as? MacWindow else { return nil }
+    return window.macApp.nativeWindowId(of: window.windowId).flatMap(windowServerRect)?.size
+}
+
+/// The pop-up as it's shown over the workspace, if `window` is one
+@MainActor private func shownPopup(_ window: Window?) -> Window? {
+    guard let window, window.scratchpad != nil, window.isFloating, window.nodeWorkspace != nil,
+          (window as? MacWindow)?.isHiddenInCorner != true, (window.app as? MacApp)?.nsApp.isHidden != true
+    else { return nil }
+    return window
+}
+
+@MainActor func onLeftMouseDown(size: @MainActor (Window) -> CGSize? = popupWindowServerSize) {
+    mouseGestureNumber += 1
+    popupMouseGesture = nil
+    // The mouse is on the panel, e.g. on its size sliders, which resize the pop-up themselves
+    if WindowPanel.shared.isShown { return }
+    guard let window = shownPopup(globalFocus.windowOrNil), let startSize = size(window) else { return }
+    popupMouseGesture = PopupMouseGesture(number: mouseGestureNumber, windowId: window.windowId, startSize: startSize)
+}
+
+/// The gesture that the mouse button going up ends. See: finishPopupMouseGesture
+@MainActor func takePopupMouseGesture() -> PopupMouseGesture? {
+    defer { popupMouseGesture = nil }
+    return popupMouseGesture
+}
+
+@MainActor func finishPopupMouseGesture(
+    _ gesture: PopupMouseGesture,
+    size: @MainActor (Window) -> CGSize? = popupWindowServerSize,
+    delay: Duration = .milliseconds(80),
+) async {
     // The app can be drawing the last step of the resize still
-    try? await Task.sleep(for: .milliseconds(80))
-    guard let window = Window.get(byId: windowId) as? MacWindow, window.isFloating, !window.isHiddenInCorner,
-          !window.macApp.nsApp.isHidden, let workspace = window.nodeWorkspace,
-          let size = window.macApp.nativeWindowId(of: windowId).flatMap(windowServerRect)?.size
-    else { return }
-    onWindowResizedByUser(window, to: size) // That last step comes after the mouse button went up
+    if delay > .zero { try? await Task.sleep(for: delay) }
+    // The user pressed the button again meanwhile, e.g. to drag the window: it's up to that gesture
+    guard gesture.number == mouseGestureNumber, let window = shownPopup(Window.get(byId: gesture.windowId)),
+          let workspace = window.nodeWorkspace, let size = size(window), size != gesture.startSize
+    else { return } // E.g. the window was moved by its title bar, or clicked
+    onWindowResizedByUser(window, to: size)
     centerFloatingWindow(window, size: size, on: workspace)
 }
 
