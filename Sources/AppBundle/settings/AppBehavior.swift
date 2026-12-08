@@ -64,13 +64,13 @@ enum Placement: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Short enough for three buttons side by side
+    /// Short enough for four buttons side by side
     var explanation: String {
         switch self {
             case .tile: "In the grid"
             case .float: "This workspace"
             case .pin: "Every workspace"
-            case .popup: "Hides on click away"
+            case .popup: "On its shortcut"
         }
     }
 

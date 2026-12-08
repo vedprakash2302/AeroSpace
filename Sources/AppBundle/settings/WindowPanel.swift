@@ -475,8 +475,8 @@ private struct PopupSizeControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Pop-up size").font(.callout.weight(.semibold))
-            PercentSlider(title: "Width", value: binding(\.widthPercent))
-            PercentSlider(title: "Height", value: binding(\.heightPercent))
+            PopupSizeSlider(title: "Width", value: binding(\.widthPercent))
+            PopupSizeSlider(title: "Height", value: binding(\.heightPercent))
         }
     }
 
@@ -485,7 +485,8 @@ private struct PopupSizeControls: View {
             get: { Double(model.doc.scratchpads.first { $0.name == name }?.scratchpad[keyPath: keyPath] ?? 70) },
             set: { value in
                 guard var pad = model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
-                pad[keyPath: keyPath] = Int(value)
+                pad[keyPath: keyPath] = Int(value.rounded())
+                if pad == model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad { return }
                 model.edit { $0.setScratchpad(name, pad) }
                 config.scratchpads[name] = pad // Until the saved config is reloaded
                 if let window = Window.get(byId: windowId), let workspace = window.nodeWorkspace {
@@ -493,6 +494,23 @@ private struct PopupSizeControls: View {
                 }
             },
         )
+    }
+}
+
+/// Whole percents, like the config. Any of them, as a pop-up keeps the size it's resized to
+private struct PopupSizeSlider: View {
+    let title: String
+    @Binding var value: Double
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title).frame(width: 50, alignment: .leading)
+            Slider(value: $value, in: 10 ... 100) // What the config allows
+            Text("\(Int(value.rounded()))%")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 40, alignment: .trailing)
+        }
     }
 }
 
@@ -542,7 +560,7 @@ private struct PlacementButton: View {
                     Image(systemName: placement.systemImage)
                         .font(.system(size: 15, weight: .medium))
                         .frame(width: 18, height: 18)
-                    Text(placement.title).font(.callout.weight(.semibold))
+                    Text(placement.title).font(.callout.weight(.semibold)).lineLimit(1).fixedSize()
                     Spacer(minLength: 0)
                     Text(placement.key)
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
