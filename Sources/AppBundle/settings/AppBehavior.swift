@@ -307,10 +307,10 @@ extension ConfigDocument {
     @MainActor mutating func setLayout(_ layout: AppBehavior.Layout?, of app: AppIdentity, knownApps: [AppIdentity]) {
         let scratchpad = scratchpadName(appId: app.appId)
         if layout == .popup {
-            if scratchpad == nil { setScratchpad(uniqueScratchpadName(app.name), Scratchpad(appId: app.appId)) }
+            if scratchpad == nil { makePopup(app) }
             return // Pop-up apps don't use window rules. The app's rule is kept for when it stops being a pop-up
         }
-        if let scratchpad { removeScratchpad(scratchpad) }
+        stopBeingPopup(app)
         if layout == nil && appRuleIndex(app) == nil { return }
         editOwnRule(app, knownApps: knownApps) { rule in
             rule.commands.removeAll { layoutOfCommand($0) != nil }
@@ -362,7 +362,7 @@ extension ConfigDocument {
             setLayout(.popup, of: app, knownApps: knownApps)
             return
         }
-        if let scratchpad = scratchpadName(appId: app.appId) { removeScratchpad(scratchpad) }
+        stopBeingPopup(app)
         editOwnRule(app, knownApps: knownApps) { rule in
             rule.commands.removeAll(where: isPlacementCommand)
             switch placement {
@@ -419,6 +419,25 @@ extension ConfigDocument {
     @MainActor func hasOwnSettings(_ app: AppIdentity, knownApps: [AppIdentity]) -> Bool {
         if scratchpadName(appId: app.appId) != nil || focusAppKey(for: app) != nil || hasOtherWindowsSettings(app) { return true }
         return rules.indices.contains { rules[$0].isAppWideRule && rules[$0].targets(app) && !isShared($0, app, knownApps) }
+    }
+
+    /// The app's shortcut stays on its key: for a pop-up it shows and hides it, see setAppShortcutKey
+    private mutating func makePopup(_ app: AppIdentity) {
+        let name = uniqueScratchpadName(app.name)
+        let key = focusAppKey(for: app)
+        setScratchpad(name, Scratchpad(appId: app.appId))
+        if let key {
+            setFocusAppKey(nil, for: app)
+            setScratchpadKey(name, key)
+        }
+    }
+
+    /// The pop-up's shortcut stays on its key and switches to the app
+    private mutating func stopBeingPopup(_ app: AppIdentity) {
+        guard let name = scratchpadName(appId: app.appId) else { return }
+        let key = scratchpadKey(name)
+        removeScratchpad(name)
+        if let key { setFocusAppKey(key, for: app) }
     }
 
     private func uniqueScratchpadName(_ appName: String) -> String {

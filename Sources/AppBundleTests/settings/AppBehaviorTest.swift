@@ -202,7 +202,8 @@ struct AppBehaviorTest {
 
         doc.setLayout(.float, of: teams, knownApps: knownApps)
         assertEquals(doc.scratchpadName(appId: teams.appId), nil)
-        assertEquals(doc.bindings(mode: mainModeId).map(\.key), ["alt-s"]) // Its shortcut is gone too
+        assertEquals(doc.bindings(mode: mainModeId).map(\.key), ["alt-s", "alt-t"])
+        assertEquals(doc.focusAppKey(for: teams), "alt-t") // Its shortcut switches to it now
         assertEquals(doc.behavior(of: teams).layout, .float)
         assertEquals(doc.behavior(of: teams).workspace, "3")
     }
@@ -303,6 +304,21 @@ struct AppBehaviorTest {
         #expect(!doc.rulesPin(mail, title: "Zoom Meeting"))
         assertEquals(doc.titleRulesPlacement(zoom, title: "Zoom Meeting"), .pin)
         assertEquals(doc.titleRulesPlacement(zoom, title: "Zoom Workplace"), nil)
+    }
+
+    @Test func testShortcutStaysWhenAppBecomesPopup() {
+        var doc = userDoc()
+        doc.setFocusAppKey("alt-c", for: cody)
+
+        doc.setPlacement(.popup, of: cody, knownApps: knownApps)
+        let name = doc.scratchpadName(appId: cody.appId)
+        #expect(name != nil)
+        assertEquals(doc.appShortcutKey(for: cody), "alt-c")
+        assertEquals(doc.bindings(mode: mainModeId).first { $0.key == "alt-c" }?.commands, ["scratchpad \(name ?? "")"]) // Hides it too
+
+        doc.setPlacement(.float, of: cody, knownApps: knownApps)
+        assertEquals(doc.appShortcutKey(for: cody), "alt-c")
+        assertEquals(doc.focusAppKey(for: cody), "alt-c")
     }
 
     @Test func testPinByEveryWindowRule() {
