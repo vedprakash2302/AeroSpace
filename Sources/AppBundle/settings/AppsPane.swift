@@ -720,17 +720,11 @@ private struct ExceptionEditor: View {
         .onChange(of: rule.wrappedValue.windowTitleRegexSubstring) { _, newTitle in if newTitle != title && !title.isEmpty { title = newTitle } }
     }
 
-    /// A pinned window floats, so Pin is `sticky on` alone
     private var placementChoice: Binding<String> {
-        let options = ["layout floating", "layout tiling", "sticky on"]
-        return Binding(
-            get: {
-                let commands = rule.wrappedValue.commands
-                return commands.contains("sticky on") ? "sticky on" : commands.first { options.contains($0) } ?? ""
-            },
+        Binding(
+            get: { rule.wrappedValue.placementCommand },
             set: { newValue in
-                rule.wrappedValue.commands.removeAll { options.contains($0) }
-                if !newValue.isEmpty { rule.wrappedValue.commands.insert(newValue, at: 0) }
+                rule.wrappedValue.setPlacementCommand(newValue)
                 if rule.wrappedValue.commands.isEmpty { rule.wrappedValue.commands = ["layout floating"] }
             },
         )

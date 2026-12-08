@@ -14,8 +14,6 @@ expected_layout=$(cat <<EOF
 .release/Aeroman.app/Contents/Resources/default-config.toml
 .release/Aeroman.app/Contents/Resources/AppIcon.icns
 .release/Aeroman.app/Contents/Resources/Assets.car
-.release/Aeroman.app/Contents/Frameworks
-.release/Aeroman.app/Contents/Frameworks/libswiftCompatibilitySpan.dylib
 .release/Aeroman.app/Contents/Info.plist
 .release/Aeroman.app/Contents/PkgInfo
 EOF
@@ -30,7 +28,9 @@ check-equals() {
     fi
 }
 
-check-equals ".release/Aeroman.app layout" "$expected_layout" "$(find .release/Aeroman.app)"
+# Nothing is bundled in Contents/Frameworks since macOS 26: the system has the Swift libraries. Xcode may still create it
+check-equals ".release/Aeroman.app layout" "$expected_layout" \
+    "$(find .release/Aeroman.app -not \( -path .release/Aeroman.app/Contents/Frameworks -empty \))"
 
 check-universal-binary() {
     if ! file "$1" | grep --fixed-string -q "Mach-O universal binary with 2 architectures: [x86_64:Mach-O 64-bit executable x86_64] [arm64"; then
@@ -65,9 +65,7 @@ check-dylibs() {
         check-equals "$1 ($arch) dylibs" "$2" "$(xcrun objdump --macho --dylibs-used --no-leading-headers --arch "$arch" "$1" |
             sed -E 's/ \(compatibility version [^)]*, weak\)$/ (weak)/; s/ \(compatibility version [^)]*\)$//' |
             # Allow anything from /usr/lib/swift. Different Xcode versions link slightly different dylibs
-            sed -E '\|^./usr/lib/swift/|d' |
-            # Xcode 26 links it weak, Xcode 27 links it strong #macos27
-            sed -E 's|^(.@rpath/libswiftCompatibilitySpan\.dylib) \(weak\)$|\1|')"
+            sed -E '\|^./usr/lib/swift/|d')"
     done
 }
 
@@ -108,7 +106,6 @@ expected_app_dylibs=$(cat <<EOF
 	/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics
 	/System/Library/Frameworks/ServiceManagement.framework/Versions/A/ServiceManagement
 	/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI
-	@rpath/libswiftCompatibilitySpan.dylib
 EOF
 )
 check-dylibs "$app_bin" "$expected_app_dylibs"

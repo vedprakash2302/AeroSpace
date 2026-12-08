@@ -219,19 +219,10 @@ private struct RuleEditor: View {
         )
     }
 
-    /// A pinned window floats, so Pin is `sticky on` alone
     private var placementChoice: Binding<String> {
-        let options = ["layout floating", "layout tiling", "sticky on"]
-        return Binding(
-            get: {
-                let commands = rule.wrappedValue.commands
-                return commands.contains("sticky on") ? "sticky on" : commands.first { options.contains($0) } ?? ""
-            },
-            set: { newValue in
-                var commands = rule.wrappedValue.commands.filter { !options.contains($0) }
-                if !newValue.isEmpty { commands.insert(newValue, at: 0) }
-                rule.wrappedValue.commands = commands
-            },
+        Binding(
+            get: { rule.wrappedValue.placementCommand },
+            set: { rule.wrappedValue.setPlacementCommand($0) },
         )
     }
 

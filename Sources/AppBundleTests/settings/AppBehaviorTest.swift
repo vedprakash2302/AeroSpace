@@ -268,6 +268,41 @@ struct AppBehaviorTest {
         }
     }
 
+    @Test func testRulePlacementPicker() {
+        var rule = WindowRuleDraft()
+        rule.commands = ["layout floating", "sticky off", "move-node-to-workspace 2"]
+        assertEquals(rule.placementCommand, "layout floating")
+
+        rule.setPlacementCommand("sticky on")
+        assertEquals(rule.commands, ["sticky on", "move-node-to-workspace 2"])
+        assertEquals(rule.placementCommand, "sticky on")
+
+        rule.commands = ["sticky on", "sticky off"]
+        assertEquals(rule.placementCommand, "layout floating") // Runs in order: unpinned
+        rule.commands = ["sticky on", "layout tiling"]
+        assertEquals(rule.placementCommand, "layout tiling")
+        rule.commands = ["layout floating", "sticky off"]
+        rule.setPlacementCommand("layout floating") // Keeps unpinning windows that an earlier rule pins
+        assertEquals(rule.commands, ["layout floating", "sticky off"])
+        rule.setPlacementCommand("layout tiling")
+        assertEquals(rule.commands, ["layout tiling"])
+    }
+
+    @Test func testRulesPinByTitle() {
+        let doc = parse(
+            """
+            [[on-window-detected]]
+            if.app-id = 'us.zoom.xos'
+            if.window-title-regex-substring = 'meeting'
+            check-further-callbacks = true
+            run = 'sticky on'
+            """,
+        )
+        #expect(doc.rulesPin(zoom, title: "Zoom Meeting"))
+        #expect(!doc.rulesPin(zoom, title: "Zoom Workplace"))
+        #expect(!doc.rulesPin(mail, title: "Zoom Meeting"))
+    }
+
     @Test func testPinByEveryWindowRule() {
         var doc = parse(
             """

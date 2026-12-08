@@ -154,6 +154,8 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var isSticky = false
     @Published private(set) var isFullscreen = false
     @Published private(set) var isPopupApp = false
+    /// When the panel opened, so that remembering doesn't change what the checkbox says
+    @Published private(set) var appTiles = true
     /// It opened while the app already had a window. See: handleExtraWindow
     @Published private(set) var extraWindow: ExtraWindowKind? = nil
     /// Changes are also saved as a rule for every window of the app
@@ -171,6 +173,7 @@ final class WindowPanelState: ObservableObject {
         problem = nil
         workspaceNames = SettingsModel.shared.workspaceNames
         isPopupApp = !appId.isEmpty && SettingsModel.shared.doc.scratchpadName(appId: appId) != nil
+        appTiles = SettingsModel.shared.doc.behavior(of: app).layout == .tile
         refresh()
     }
 
@@ -192,9 +195,23 @@ final class WindowPanelState: ObservableObject {
         isSticky ? .pin : isFloating ? .float : .tile
     }
 
-    /// A pinned window that isn't the app's main window or a call: there's no setting for that. See: remember
-    var canRemember: Bool {
-        !(placement == .pin && extraWindow != nil && !isCallWindow)
+    var canRemember: Bool { canRemember(placement) }
+
+    /// For another window of the app, only a choice that its settings can give the next window. See: remember
+    func canRemember(_ placement: Placement) -> Bool {
+        guard extraWindow != nil else { return true }
+        switch placement {
+            // Other windows can't be pinned without the main window. Calls can
+            case .pin: return isCallWindow
+            // The app's rules would pin the next one again
+            case .float: return !SettingsModel.shared.doc.rulesPin(app, title: title)
+            case .tile, .popup: return true
+        }
+    }
+
+    /// Other windows of the app tile only along with its main window. See: remember
+    var remembersTileForEveryWindow: Bool {
+        extraWindow != nil && placement == .tile && !appTiles
     }
 
     func perform(_ action: Action) async {
@@ -204,6 +221,7 @@ final class WindowPanelState: ObservableObject {
         let remembers = remembers
         let isCallWindow = isCallWindow
         let isExtraWindow = extraWindow != nil
+        let canRememberAction = if case .placement(let placement) = action { canRemember(placement) } else { true }
         let command: String = switch action {
             case .placement(.tile): "layout tiling"
             case .placement(.float): isSticky ? "sticky off" : "layout floating"
@@ -214,7 +232,7 @@ final class WindowPanelState: ObservableObject {
         }
         if command.isEmpty { return }
         let problem = await SettingsModel.shared.run(command, windowId: windowId)
-        if remembers { remember(action, app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow) }
+        if remembers && canRememberAction { remember(action, app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow) }
         if windowId != self.windowId { return }
         self.problem = problem
         refresh()
@@ -239,8 +257,7 @@ final class WindowPanelState: ObservableObject {
                 case .placement(.popup): break
                 // Only about calls: a call floats because it's pinned, which says nothing about other windows of the app
                 case .placement(.pin) where isCallWindow: doc.setCallsFollow(true, of: app)
-                // Other windows can float or tile like the main window, but can't be pinned without the main window
-                case .placement(.pin) where isExtraWindow: break
+                case .placement(.pin) where isExtraWindow: break // See: canRemember
                 case .placement(let placement) where isExtraWindow:
                     if isCallWindow { doc.setCallsFollow(false, of: app) }
                     doc.setOtherWindowsTile(placement == .tile, of: app)
@@ -342,7 +359,7 @@ private struct WindowPanelView: View {
                 .toggleStyle(.checkbox)
                 .focusable(false)
                 .disabled(!state.canRemember)
-                .help(state.canRemember ? "" : "Other \(state.app.name) windows can float or tile, but can't be pinned without its main window")
+                .help(rememberHelp)
                 Spacer(minLength: 4)
                 if state.remembers {
                     Text("Saved")
@@ -374,8 +391,16 @@ private struct WindowPanelView: View {
         return [showsAppName ? state.app.name : nil, workspace].compactMap { $0 }.joined(separator: " · ")
     }
 
+    private var rememberHelp: String {
+        if state.canRemember { return "" }
+        return state.placement == .pin
+            ? "Other \(state.app.name) windows can't be pinned without its main window"
+            : "Other \(state.app.name) windows can't float on one workspace: the app's rules pin them"
+    }
+
     private var rememberTitle: String {
         if state.placement == .pin && state.isCallWindow { return "Always pin \(state.app.name) calls" }
+        if state.remembersTileForEveryWindow { return "Always tile every \(state.app.name) window" }
         return state.extraWindow != nil ? "Always do this for other \(state.app.name) windows" : "Always do this for \(state.app.name)"
     }
 }

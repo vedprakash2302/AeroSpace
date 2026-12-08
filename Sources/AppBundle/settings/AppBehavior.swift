@@ -105,6 +105,27 @@ extension WindowRuleDraft {
             workspace.isEmpty && duringAeroSpaceStartup == nil
     }
 
+    /// The placement that the rule's commands leave a window in, as the rule pickers show it: "layout tiling",
+    /// "layout floating", "sticky on" (a pinned window floats), or "" if they don't set one. The commands run in order
+    var placementCommand: String {
+        commands.reduce("") { result, command in
+            switch command {
+                case "layout tiling", "sticky on": command
+                case "layout floating": result == "sticky on" ? result : command // A pinned window floats already
+                case "sticky off": result == "sticky on" ? "layout floating" : result
+                default: result
+            }
+        }
+    }
+
+    /// Replaces the rule's placement commands. Float keeps a `sticky off`, which unpins windows that an earlier rule pins
+    mutating func setPlacementCommand(_ placement: String) {
+        let unpins = placement == "layout floating" && commands.contains("sticky off")
+        commands.removeAll(where: isPlacementCommand)
+        if unpins { commands.insert("sticky off", at: 0) }
+        if !placement.isEmpty { commands.insert(placement, at: 0) }
+    }
+
     /// Exceptions of an app: rules about some of its windows, by title
     @MainActor func isException(of app: AppIdentity) -> Bool {
         commandCondition == nil && !windowTitleRegexSubstring.isEmpty && workspace.isEmpty && duringAeroSpaceStartup == nil &&
@@ -185,10 +206,21 @@ extension ConfigDocument {
     }
 
     /// Commands that run for an ordinary window of the app, in order
-    @MainActor private func commandsThatRun(_ app: AppIdentity) -> [(index: Int, command: String)] {
-        let facts = WindowFacts(appId: app.appId, appName: app.name, title: "", workspace: "")
+    @MainActor private func commandsThatRun(_ app: AppIdentity, title: String = "") -> [(index: Int, command: String)] {
+        let facts = WindowFacts(appId: app.appId, appName: app.name, title: title, workspace: "")
         let verdicts = ruleVerdicts(rules, facts)
         return rules.indices.filter { verdicts[$0] == .runs }.flatMap { index in rules[index].commands.map { (index, $0) } }
+    }
+
+    /// The rules pin a window of the app with this title
+    @MainActor func rulesPin(_ app: AppIdentity, title: String) -> Bool {
+        commandsThatRun(app, title: title).reduce(false) { isPinned, command in
+            switch command.command {
+                case "sticky on": true
+                case "sticky off", "layout tiling": false
+                default: isPinned
+            }
+        }
     }
 
     @MainActor func behavior(of app: AppIdentity) -> AppBehavior {
