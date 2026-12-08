@@ -26,7 +26,7 @@ struct AppBehavior: Equatable {
     var callsFollow = false
     /// Other windows tile like the main window, instead of floating over the tiles
     var otherWindowsTile = false
-    /// Every window of the app is sticky
+    /// Every window of the app is sticky, by its own rule or another one
     var alwaysSticky = false
     /// The app has a rule of its own, a scratchpad or settings for its other windows
     var isConfigured = false
@@ -158,6 +158,11 @@ private func layoutOfCommand(_ command: String) -> AppBehavior.Layout? {
     }
 }
 
+/// A command that decides whether the window tiles, floats or is pinned
+private func isPlacementCommand(_ command: String) -> Bool {
+    layoutOfCommand(command) != nil || command == "sticky on" || command == "sticky off"
+}
+
 extension ConfigDocument {
     /// The first rule whose only condition is this app
     @MainActor func appRuleIndex(_ app: AppIdentity) -> Int? {
@@ -201,12 +206,14 @@ extension ConfigDocument {
             if let layout = layoutOfCommand(command) {
                 result.layout = layout
                 if index == ownRule { result.hasOwnLayout = true }
+                if layout == .tile { result.alwaysSticky = false } // Like LayoutCommand does
             }
             if let workspace = workspaceOfMoveCommand(command) { result.workspace = workspace }
             if command == "sticky on" {
                 result.layout = .float // Sticky windows always float, like StickyCommand does
-                if index == ownRule { result.alwaysSticky = true }
+                result.alwaysSticky = true
             }
+            if command == "sticky off" { result.alwaysSticky = false }
         }
         return result
     }
@@ -273,7 +280,7 @@ extension ConfigDocument {
     @MainActor private mutating func stopLayoutDefaultsAfterOwnRule(_ app: AppIdentity) {
         guard let index = ownRuleIndexIfAny(app), rules[index].checkFurtherCallbacks else { return }
         let later = rules.indices.filter { $0 > index && rules[$0].couldMatchSomeWindow(of: app) }
-        if later.allSatisfy({ rules[$0].isEveryWindowRule && rules[$0].commands.allSatisfy { layoutOfCommand($0) != nil } }) {
+        if later.allSatisfy({ rules[$0].isEveryWindowRule && rules[$0].commands.allSatisfy(isPlacementCommand) }) {
             var rules = rules
             rules[index].checkFurtherCallbacks = false
             self.rules = rules
@@ -298,18 +305,32 @@ extension ConfigDocument {
         }
     }
 
-    /// Pinned windows open where you are, so pinning drops the app's workspace
+    /// The placement is written as one change to the app's own rule, so that a rule shared with other apps is split off
+    /// only once. Pinned windows open where you are, so pinning drops the app's workspace
     @MainActor mutating func setPlacement(_ placement: Placement, of app: AppIdentity, knownApps: [AppIdentity]) {
-        switch placement {
-            case .tile: setLayout(.tile, of: app, knownApps: knownApps)
-            case .float:
-                setAlwaysSticky(false, of: app, knownApps: knownApps)
-                setLayout(.float, of: app, knownApps: knownApps)
-            case .pin:
-                setLayout(.float, of: app, knownApps: knownApps)
-                setWorkspace(nil, of: app, knownApps: knownApps)
-                setAlwaysSticky(true, of: app, knownApps: knownApps)
-            case .popup: setLayout(.popup, of: app, knownApps: knownApps)
+        if placement == .popup {
+            setLayout(.popup, of: app, knownApps: knownApps)
+            return
+        }
+        if let scratchpad = scratchpadName(appId: app.appId) { removeScratchpad(scratchpad) }
+        editOwnRule(app, knownApps: knownApps) { rule in
+            rule.commands.removeAll(where: isPlacementCommand)
+            switch placement {
+                case .tile: rule.commands.insert("layout tiling", at: 0)
+                case .float: rule.commands.insert("layout floating", at: 0)
+                case .pin:
+                    rule.commands.removeAll { workspaceOfMoveCommand($0) != nil }
+                    rule.commands.insert("layout floating", at: 0)
+                    rule.commands.append("sticky on")
+                case .popup: break
+            }
+        }
+        stopLayoutDefaultsAfterOwnRule(app)
+        // Pinned by a rule that runs before the app's own rule, e.g. one shared with other apps
+        if placement == .float && behavior(of: app).alwaysSticky {
+            let before = rules
+            editOwnRule(app, knownApps: knownApps) { $0.commands.append("sticky off") }
+            if behavior(of: app).alwaysSticky { rules = before } // Pinned by a rule after it: the Apps pane shows that
         }
     }
 

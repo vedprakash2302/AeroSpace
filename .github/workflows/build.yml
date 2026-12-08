@@ -24,14 +24,13 @@ jobs:
       fail-fast: false
       matrix:
         # https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories
-        # https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md (Max installed Xcode is 26.3)
-        # https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md (Max installed Xcode is 26.6)
         # https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md
+        # Only macOS 27 with the macOS 27 SDK: it's the minimum deployment target, see versions.sh
         #
         # Xcode versions:
         # - https://en.wikipedia.org/wiki/Xcode
         # - https://xcodereleases.com/?scope=release
-        os: [macos-15, macos-26, xcode-27]
+        os: [xcode-27]
     name: build-debug
     runs-on: ${{ matrix.os }}
     steps:
@@ -50,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        os: [xcode-27]
     name: build-release
     runs-on: ${{ matrix.os }}
     steps:

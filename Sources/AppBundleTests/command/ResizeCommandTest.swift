@@ -257,6 +257,21 @@ struct ResizeCommandTest {
         assertEquals(rect.size, CGSize(width: 300, height: 300))
     }
 
+    @Test func testFloating_appKeepsItsMinimumSize() async throws {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 500, topLeftY: 300, width: 600, height: 300))
+        window.minSizeForTests = CGSize(width: 600, height: 200)
+        _ = window.focusWindow()
+
+        for _ in 0 ..< 3 {
+            await parseCommand("resize width -100").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        }
+        let rect = try #require(try await window.getAxRect(.nonCancellable))
+        assertEquals(rect.topLeftCorner, Point(x: 500, y: 300)) // Doesn't walk across the screen
+        assertEquals(rect.size, CGSize(width: 600, height: 300))
+        assertEquals(window.lastFloatingSize, CGSize(width: 600, height: 300))
+    }
+
     @Test func testFloating_staysOnScreen() async throws {
         let workspace = Workspace.get(byName: name)
         let area = workspace.workspaceMonitorInfo.visibleRectPaddedByOuterGaps

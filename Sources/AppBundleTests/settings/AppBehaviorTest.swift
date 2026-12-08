@@ -250,6 +250,41 @@ struct AppBehaviorTest {
         assertEquals(doc.scratchpadName(appId: cody.appId), nil)
     }
 
+    @Test func testFloatUnpinsAppOfSharedPinRule() {
+        for checkFurther in [false, true] {
+            var doc = parse(
+                """
+                [[on-window-detected]]
+                if.app-name-regex-substring = 'Mail'
+                check-further-callbacks = \(checkFurther)
+                run = 'sticky on'
+                """,
+            )
+            assertEquals(doc.behavior(of: mail).placement, .pin)
+
+            doc.setPlacement(.float, of: mail, knownApps: knownApps)
+            assertEquals(doc.behavior(of: mail).placement, .float)
+            assertEquals(doc.behavior(of: mailspring).placement, .pin)
+        }
+    }
+
+    @Test func testPinByEveryWindowRule() {
+        var doc = parse(
+            """
+            [[on-window-detected]]
+            check-further-callbacks = true
+            run = 'sticky on'
+            """,
+        )
+        assertEquals(doc.behavior(of: mail).placement, .pin)
+
+        doc.setPlacement(.float, of: mail, knownApps: knownApps)
+        assertEquals(doc.behavior(of: mail).placement, .float)
+        doc.setPlacement(.tile, of: mail, knownApps: knownApps)
+        assertEquals(doc.behavior(of: mail).placement, .tile)
+        assertEquals(doc.behavior(of: safari).placement, .pin)
+    }
+
     @Test func testSharedExceptionIsDetected() {
         let doc = parse(
             """

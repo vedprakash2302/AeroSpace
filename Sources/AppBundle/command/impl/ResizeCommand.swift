@@ -68,19 +68,28 @@ struct ResizeCommand: Command {
     /// `smart-opposite` change both width and height. The window keeps its centre and stays inside the screen
     @MainActor private func resizeFloatingWindow(_ window: Window, _ io: CmdIo) async -> BinaryExitCode {
         guard let workspace = window.nodeWorkspace else { return .fail(io.err(bugPrompt())) }
-        guard let rect = try? await window.getAxRect(.nonCancellable) else {
+        let monitor = workspace.workspaceMonitorInfo
+        // A window of a workspace that isn't shown waits in a corner: it's resized around where it comes back to
+        let hiddenRect = (window as? MacWindow).flatMap { $0.isHiddenInCorner ? $0.floatingFrameAfterUnhide(monitorRect: monitor.rect) : nil }
+        let shownRect = hiddenRect == nil ? try? await window.getAxRect(.nonCancellable) : nil
+        guard let rect = hiddenRect ?? shownRect else {
             return .fail(io.err("Can't get the size of the window"))
         }
-        let area = workspace.workspaceMonitorInfo.visibleRectPaddedByOuterGaps
+        let area = monitor.visibleRectPaddedByOuterGaps
         let dimension = args.dimension.val
-        let width = dimension == .height ? rect.width : resized(rect.width, max: area.width)
-        let height = dimension == .width ? rect.height : resized(rect.height, max: area.height)
+        let wanted = CGSize(
+            width: dimension == .height ? rect.width : resized(rect.width, max: area.width),
+            height: dimension == .width ? rect.height : resized(rect.height, max: area.height),
+        )
+        window.setAxFrame(nil, wanted)
+        // The app may keep the window bigger than asked, e.g. at its minimum size: that size is centred, not the one asked for
+        let size = (try? await window.getAxSize(.nonCancellable)) ?? wanted
         let center = rect.center
         let frame = Rect(
-            topLeftX: (center.x - width / 2).coerce(in: area.minX ... max(area.minX, area.maxX - width)).rounded(),
-            topLeftY: (center.y - height / 2).coerce(in: area.minY ... max(area.minY, area.maxY - height)).rounded(),
-            width: width,
-            height: height,
+            topLeftX: (center.x - size.width / 2).coerce(in: area.minX ... max(area.minX, area.maxX - size.width)).rounded(),
+            topLeftY: (center.y - size.height / 2).coerce(in: area.minY ... max(area.minY, area.maxY - size.height)).rounded(),
+            width: size.width,
+            height: size.height,
         )
         if let window = window as? MacWindow {
             window.placeFloatingWindow(frame, on: workspace)
