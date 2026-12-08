@@ -85,6 +85,8 @@ func shortcutMeaning(_ commands: [String]) -> ShortcutMeaning? {
             return .init(group: .arrange, family: "fullscreen", familyTitle: "Fill the screen", title: "Fill the screen", order: 0)
         case ("sticky", 0):
             return .init(group: .arrange, family: "sticky", familyTitle: "Pin or unpin the window", title: "Pin or unpin the window", order: 0)
+        case ("center", 0):
+            return .init(group: .arrange, family: "center", familyTitle: "Center the window", title: "Center the window", order: 0)
         case ("resize", 2) where args.first == "smart":
             let grows = last.hasPrefix("+")
             return .init(group: .arrange, family: "resize", familyTitle: "Make the window bigger or smaller",
@@ -156,7 +158,7 @@ func shortcutRows(_ bindings: [KeyBindingDraft]) -> [ShortcutRow] {
             isCustom: false,
         )
     }
-    let groupOrder = ["focus", "workspace", "back", "move", "send", "join", "float", "sticky", "fullscreen", "resize", "tiles", "accordion"]
+    let groupOrder = ["focus", "workspace", "back", "move", "send", "join", "float", "sticky", "center", "fullscreen", "resize", "tiles", "accordion"]
     return (familyRows + custom).sorted { lhs, rhs in
         if lhs.group != rhs.group { return lhs.group < rhs.group }
         if lhs.isCustom != rhs.isCustom { return rhs.isCustom }

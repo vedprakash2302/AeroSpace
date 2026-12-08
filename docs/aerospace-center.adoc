@@ -1,0 +1,36 @@
+= aerospace-center(1)
+include::util/man-attributes.adoc[]
+:manname: aerospace-center
+// tag::purpose[]
+:manpurpose: Move the floating window to the middle of its monitor
+// end::purpose[]
+
+// =========================================================== Synopsis
+== Synopsis
+[verse]
+// tag::synopsis[]
+aerospace center [-h|--help] [--window-id <window-id>]
+
+// end::synopsis[]
+
+// =========================================================== Description
+== Description
+
+// tag::body[]
+{manpurpose}
+
+The window keeps its size, and it's centered in the part of the monitor that isn't taken by the menu bar and the Dock, where a pop-up is shown (see xref:commands.adoc#scratchpad[scratchpad]).
+It works for floating and pinned windows and for pop-ups. A tiled window is placed by the layout, so it can't be centered.
+
+// =========================================================== Options
+include::./util/conditional-options-header.adoc[]
+
+-h, --help:: Print help
+
+--window-id <window-id>::
+include::./util/window-id-flag-desc.adoc[]
+
+// end::body[]
+
+// =========================================================== Footer
+include::util/man-footer.adoc[]

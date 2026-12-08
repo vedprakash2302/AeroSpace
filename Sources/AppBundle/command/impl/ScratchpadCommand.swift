@@ -169,6 +169,9 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     popupSizesChosenByUser[name] = nil
 }
 
+/// A pop-up that's being resized with the mouse. See: centerPopupResizedWithMouse
+@MainActor private var popupResizedWithMouse: OpaqueWindowId? = nil
+
 /// The window was resized while the mouse button is down on it
 @MainActor func onWindowResizedWithMouse(_ window: Window) {
     // The mouse is on a size slider of the panel, which resizes the window. Clicking anywhere else closes the panel
@@ -176,7 +179,23 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     guard window.scratchpad != nil, let window = window as? MacWindow,
           let size = window.macApp.nativeWindowId(of: window.windowId).flatMap(windowServerRect)?.size
     else { return }
+    popupResizedWithMouse = window.windowId
     onWindowResizedByUser(window, to: size)
+}
+
+/// The mouse button went up. A pop-up that was resized with the mouse goes back to the middle at its new size, like it's
+/// summoned
+@MainActor func centerPopupResizedWithMouse() async {
+    guard let windowId = popupResizedWithMouse else { return }
+    popupResizedWithMouse = nil
+    // The app can be drawing the last step of the resize still
+    try? await Task.sleep(for: .milliseconds(80))
+    guard let window = Window.get(byId: windowId) as? MacWindow, window.isFloating, !window.isHiddenInCorner,
+          !window.macApp.nsApp.isHidden, let workspace = window.nodeWorkspace,
+          let size = window.macApp.nativeWindowId(of: windowId).flatMap(windowServerRect)?.size
+    else { return }
+    onWindowResizedByUser(window, to: size) // That last step comes after the mouse button went up
+    centerFloatingWindow(window, size: size, on: workspace)
 }
 
 /// Keeps the size that the user gave the pop-up of `appId`, with `resize` or the mouse, as its size in the config: it's

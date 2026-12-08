@@ -127,6 +127,7 @@ enum GlobalObserver {
             guard let token: RunSessionGuard = .isServerEnabled else { return }
             Task.startUnstructured { @MainActor in
                 let endedDrag = try await resetManipulatedWithMouseIfPossible()
+                Task.startUnstructured { await centerPopupResizedWithMouse() }
                 let mouseLocation = mouseLocation
                 let clickedMonitor = mouseLocation.monitorApproximation
                 let isDesktopClickOnAnotherMonitor =

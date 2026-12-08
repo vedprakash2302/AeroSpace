@@ -35,6 +35,7 @@ Hiding the app the macOS way (cmd-h) dismisses it.
 A pop-up keeps the size you give it with xref:commands.adoc#resize[resize] or the mouse: when it's hidden, the size is saved as its `width-percent` and `height-percent` in the config.
 Only a config that the Settings window writes is saved this way, as saving rewrites the whole file.
 With a config of your own, the size is kept until the config is reloaded.
+Once you let go of the mouse after resizing a pop-up, it goes back to the middle of the monitor at its new size.
 
 Scratchpads are defined in the config:
 
