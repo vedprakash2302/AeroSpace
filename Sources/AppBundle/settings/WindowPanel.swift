@@ -10,6 +10,8 @@ final class WindowPanel: NSObject, NSWindowDelegate {
     private var panel: KeyablePanel? = nil
     private var keyMonitor: Any? = nil
     private let state = WindowPanelState()
+    /// Tells a fade-out that the panel was shown again meanwhile
+    private var showCount = 0
 
     override private init() {}
 
@@ -20,6 +22,7 @@ final class WindowPanel: NSObject, NSWindowDelegate {
         }
         // The panel reads the app's settings, also before Settings has ever opened
         SettingsModel.shared.reloadIfFileChanged()
+        showCount += 1
         await state.load(window)
         let panel = panel ?? makePanel()
         self.panel = panel
@@ -38,14 +41,16 @@ final class WindowPanel: NSObject, NSWindowDelegate {
         guard let panel, panel.isVisible else { return }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+        let showCount = showCount
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.12
             panel.animator().alphaValue = 0
         } completionHandler: {
             MainActor.assumeIsolated {
+                guard self.showCount == showCount else { return } // Shown again
                 panel.orderOut(nil)
                 // Its views go away, e.g. a shortcut recorder, which resumes the hotkeys that it paused
-                if !panel.isVisible { panel.contentView = nil }
+                panel.contentView = nil
             }
         }
     }
@@ -66,6 +71,7 @@ final class WindowPanel: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.delegate = self
+        panel.contentView = makeContentView()
         return panel
     }
 
