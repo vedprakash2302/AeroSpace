@@ -423,7 +423,7 @@ private struct WindowPanelView: View {
             }
         }
         .padding(18)
-        .frame(width: 480)
+        .frame(width: 500)
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.placement)
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFullscreen)
         .animation(.easeOut(duration: 0.14), value: state.remembers)
