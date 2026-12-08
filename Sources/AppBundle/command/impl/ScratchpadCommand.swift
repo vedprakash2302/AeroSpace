@@ -198,7 +198,7 @@ struct PopupMouseGesture {
     mouseGestureNumber += 1
     popupMouseGesture = nil
     // The mouse is on the panel, e.g. on its size sliders, which resize the pop-up themselves
-    if WindowPanel.shared.isShown { return }
+    if WindowPanel.shared.isShown || !TrayMenuModel.shared.isEnabled { return }
     guard let window = shownPopup(globalFocus.windowOrNil), let startSize = size(window) else { return }
     popupMouseGesture = PopupMouseGesture(number: mouseGestureNumber, windowId: window.windowId, startSize: startSize)
 }
@@ -216,11 +216,13 @@ struct PopupMouseGesture {
 ) async {
     // The app can be drawing the last step of the resize still
     if delay > .zero { try? await Task.sleep(for: delay) }
-    // The user pressed the button again meanwhile, e.g. to drag the window: it's up to that gesture
-    guard gesture.number == mouseGestureNumber, let window = shownPopup(Window.get(byId: gesture.windowId)),
+    guard TrayMenuModel.shared.isEnabled, let window = shownPopup(Window.get(byId: gesture.windowId)),
           let workspace = window.nodeWorkspace, let size = size(window), size != gesture.startSize
     else { return } // E.g. the window was moved by its title bar, or clicked
-    onWindowResizedByUser(window, to: size)
+    // Only the sides that the user dragged. The other one can be at the app's minimum size, which isn't a choice
+    onWindowResizedByUser(window, to: size, width: size.width != gesture.startSize.width, height: size.height != gesture.startSize.height)
+    // The user pressed the button again meanwhile, e.g. to drag the window: where it goes is up to that gesture
+    if gesture.number != mouseGestureNumber { return }
     centerFloatingWindow(window, size: size, on: workspace)
 }
 

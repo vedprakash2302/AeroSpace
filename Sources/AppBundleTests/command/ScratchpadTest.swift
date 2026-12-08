@@ -121,6 +121,9 @@ struct ScratchpadTest {
         // The test monitor is 1920 x 1080
         assertEquals(try await window.getAxRect(.nonCancellable)?.topLeftCorner, Point(x: 580, y: 270))
         assertEquals(scratchpadWithChosenSize("notes"), Scratchpad(appId: appId, widthPercent: 40, heightPercent: 50))
+        // Only the width was dragged. The height is the config's, whatever size the app keeps the window at
+        config.scratchpads["notes"]?.heightPercent = 80
+        assertEquals(scratchpadWithChosenSize("notes")?.heightPercent, 80)
     }
 
     @Test func testPopupMovedWithTheMouseStaysWhereItIs() async throws {
@@ -145,6 +148,15 @@ struct ScratchpadTest {
         await finishPopupMouseGesture(gesture, size: { _ in size }, delay: .zero)
 
         assertEquals(try await window.getAxRect(.nonCancellable)?.topLeftCorner, Point(x: 100, y: 100))
+        assertEquals(scratchpadWithChosenSize("notes")?.widthPercent, 40) // The size is still the one chosen
+    }
+
+    @Test func testPopupsArentTouchedWhileAeroSpaceIsDisabled() {
+        _ = shownPopupForMouseTests()
+        TrayMenuModel.shared.isEnabled = false
+        defer { TrayMenuModel.shared.isEnabled = true }
+        onLeftMouseDown(size: { _ in CGSize(width: 960, height: 540) })
+        #expect(takePopupMouseGesture() == nil)
     }
 
     @Test func testMouseOnAnotherWindowIsntAboutPopups() {
