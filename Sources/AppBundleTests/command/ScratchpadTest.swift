@@ -92,9 +92,13 @@ struct ScratchpadTest {
         rememberScratchpadSize(appId: appId)
         assertEquals(config.scratchpads["notes"]?.widthPercent, 80)
 
-        // A summon starts over
+        // Another window of the app is summoned, e.g. a new one: the choice stays
         onWindowResizedByUser(window, to: CGSize(width: 960, height: 540))
-        summonScratchpadWindow(window, config.scratchpads["notes"]!, to: workspace)
+        summonScratchpadWindow(TestWindow.new(id: 2, parent: workspace.rootTilingContainer), config.scratchpads["notes"]!, to: workspace)
+        assertEquals(scratchpadWithChosenSize("notes"), Scratchpad(appId: appId!, widthPercent: 50, heightPercent: 50))
+
+        // The size is set in the config, e.g. in the window panel, from the size with the choice
+        forgetChosenScratchpadSize("notes")
         rememberScratchpadSize(appId: appId)
         assertEquals(config.scratchpads["notes"]?.widthPercent, 80)
     }

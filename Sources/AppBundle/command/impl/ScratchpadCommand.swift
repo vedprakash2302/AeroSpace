@@ -70,7 +70,6 @@ extension Window {
 }
 
 @MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace) {
-    if let (name, _) = window.namedScratchpad { popupSizesChosenByUser[name] = nil }
     moveScratchpadWindow(window, to: workspace)
     let monitor = workspace.workspaceMonitorInfo
     let frame = scratchpadFrame(scratchpad, monitorVisibleRect: monitor.visibleRect)
@@ -83,6 +82,8 @@ extension Window {
     summonScratchpadWindow(window, scratchpad, to: workspace)
     let nsApp = window.macApp.nsApp
     guard nsApp.isHidden else { return }
+    // Shown anew, at its size from the config. A size chosen before it was hidden that wasn't remembered is stale
+    if let (name, _) = window.namedScratchpad { popupSizesChosenByUser[name] = nil }
     await MacApp.waitForFrames(of: [window], timeout: .milliseconds(250))
     nsApp.unhide()
 }
@@ -145,6 +146,21 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     if width { entry.widthPercent = chosen.widthPercent }
     if height { entry.heightPercent = chosen.heightPercent }
     popupSizesChosenByUser[name] = entry
+}
+
+/// The pop-up's size from the config, with the size that the user resized it to since it was summoned
+@MainActor func scratchpadWithChosenSize(_ name: String) -> Scratchpad? {
+    guard var pad = config.scratchpads[name] else { return nil }
+    if let chosen = popupSizesChosenByUser[name] {
+        pad.widthPercent = chosen.widthPercent ?? pad.widthPercent
+        pad.heightPercent = chosen.heightPercent ?? pad.heightPercent
+    }
+    return pad
+}
+
+/// The user set the pop-up's size in the config. The size that it was resized to is part of it. See: scratchpadWithChosenSize
+@MainActor func forgetChosenScratchpadSize(_ name: String) {
+    popupSizesChosenByUser[name] = nil
 }
 
 /// The window was resized while the mouse button is down on it
