@@ -102,7 +102,7 @@ struct ResizeCommand: Command {
             window.lastFloatingSize = frame.size
             window.setAxFrame(frame.topLeftCorner, frame.size)
         }
-        onWindowResizedByUser(window)
+        onWindowResizedByUser(window, to: frame.size, width: dimension != .height, height: dimension != .width)
         return .succ
     }
 

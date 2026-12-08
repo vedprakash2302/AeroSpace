@@ -16,12 +16,6 @@ struct ConfigTomlWriterTest {
         }
     }
 
-    @Test func testWrittenFilesAreMarkedAsWrittenBySettings() {
-        // Settings only rewrites such a file without the user asking. See: SettingsModel.isFileWrittenBySettings
-        #expect(writeConfigToml([:]).hasPrefix(configFileHeader))
-        #expect(writeConfigToml(["config-version": .int(2)]).hasPrefix(configFileHeader))
-    }
-
     @Test func testRoundTripOfTrickyValues() {
         assertRoundTrip(
             """

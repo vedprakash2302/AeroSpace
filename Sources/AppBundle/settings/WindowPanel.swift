@@ -496,13 +496,19 @@ private struct PopupSizeControls: View {
         }
     }
 
+    /// The size in effect, which can be one that the pop-up was resized to and isn't saved. See: rememberScratchpadSize
+    private var pad: Scratchpad? {
+        config.scratchpads[name] ?? model.doc.scratchpads.first { $0.name == name }?.scratchpad
+    }
+
     private func binding(_ keyPath: WritableKeyPath<Scratchpad, Int>) -> Binding<Double> {
         Binding(
-            get: { Double(model.doc.scratchpads.first { $0.name == name }?.scratchpad[keyPath: keyPath] ?? 70) },
+            get: { Double(pad?[keyPath: keyPath] ?? 70) },
             set: { value in
-                guard var pad = model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
+                guard let current = pad else { return }
+                var pad = current
                 pad[keyPath: keyPath] = Int(value.rounded())
-                if pad == model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad { return }
+                if pad == current { return }
                 model.edit { $0.setScratchpad(name, pad) }
                 config.scratchpads[name] = pad // Until the saved config is reloaded
                 if let window = Window.get(byId: windowId), let workspace = window.nodeWorkspace {

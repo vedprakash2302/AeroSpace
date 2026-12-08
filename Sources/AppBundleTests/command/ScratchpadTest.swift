@@ -77,6 +77,28 @@ struct ScratchpadTest {
         assertEquals(tiny.heightPercent, 100)
     }
 
+    @Test func testOnlyTheSizeThatTheUserChoseIsRemembered() {
+        let appId = TestApp.shared.rawAppBundleId
+        config.scratchpads["notes"] = Scratchpad(appId: appId!, widthPercent: 80, heightPercent: 80)
+        let workspace = Workspace.get(byName: "a")
+        let window = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        // The test monitor is 1920 x 1080. The app keeps the window taller than asked, at 972, which isn't a choice
+        onWindowResizedByUser(window, to: CGSize(width: 960, height: 972), height: false)
+        rememberScratchpadSize(appId: appId)
+        assertEquals(config.scratchpads["notes"], Scratchpad(appId: appId!, widthPercent: 50, heightPercent: 80))
+
+        // Remembered once
+        config.scratchpads["notes"] = Scratchpad(appId: appId!, widthPercent: 80, heightPercent: 80)
+        rememberScratchpadSize(appId: appId)
+        assertEquals(config.scratchpads["notes"]?.widthPercent, 80)
+
+        // A summon starts over
+        onWindowResizedByUser(window, to: CGSize(width: 960, height: 540))
+        summonScratchpadWindow(window, config.scratchpads["notes"]!, to: workspace)
+        rememberScratchpadSize(appId: appId)
+        assertEquals(config.scratchpads["notes"]?.widthPercent, 80)
+    }
+
     @Test func testScratchpadWindowLeavesTilingAndItsWorkspace() {
         let workspaceA = Workspace.get(byName: "a")
         let workspaceB = Workspace.get(byName: "b")

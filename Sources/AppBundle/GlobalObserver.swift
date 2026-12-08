@@ -59,14 +59,13 @@ enum GlobalObserver {
         let name = notification.name
         MainActor.assumeIsolated { trackApp(name, nsApp) }
         let pid = nsApp?.processIdentifier
+        let appId = nsApp?.bundleIdentifier
         Task.startUnstructured { @MainActor in
             guard let token: RunSessionGuard = .isServerEnabled else { return }
             try await runLightSession(.globalObserver(notifName), token) {
-                if let pid {
-                    // Also when the app hid itself, e.g. cmd-h. A pop-up that AeroSpace hid was remembered already
-                    for window in MacWindow.allWindows where window.app.pid == pid { rememberScratchpadSize(window) }
-                    try await syncWindowsOfApp(pid: pid, isHidden: true)
-                }
+                // Also when the app hid itself, e.g. cmd-h. A pop-up that AeroSpace hid was remembered already
+                rememberScratchpadSize(appId: appId)
+                if let pid { try await syncWindowsOfApp(pid: pid, isHidden: true) }
                 if config.automaticallyUnhideMacosHiddenApps {
                     let hiddenNormalApps = MacApp.allAppsMap.values.filter { $0.nsApp.isHidden && !$0.isScratchpadApp }
                     if let w = prevFocus?.windowOrNil,

@@ -13,7 +13,7 @@ func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _ refcon: Unsaf
         guard let token: RunSessionGuard = .isServerEnabled else { return }
         let window: Window? = if let nativeWindowId, let pid { Window.get(byNativeId: nativeWindowId, pid: pid) } else { nil }
         guard let window = try await onWindowFrameChanged(window, notif: notif) else { return }
-        onWindowResizedByUser(window)
+        onWindowResizedWithMouse(window)
         resizeWithMouseTask?.cancel()
         resizeWithMouseTask = Task.startUnstructured {
             try checkCancellation(.cancellable)
