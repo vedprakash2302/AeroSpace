@@ -23,6 +23,7 @@ final class WindowPanel: NSObject, NSWindowDelegate {
         await state.load(window)
         let panel = panel ?? makePanel()
         self.panel = panel
+        if panel.contentView == nil { panel.contentView = makeContentView() }
         await place(panel, animated: false)
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
@@ -41,7 +42,11 @@ final class WindowPanel: NSObject, NSWindowDelegate {
             context.duration = 0.12
             panel.animator().alphaValue = 0
         } completionHandler: {
-            MainActor.assumeIsolated { panel.orderOut(nil) }
+            MainActor.assumeIsolated {
+                panel.orderOut(nil)
+                // Its views go away, e.g. a shortcut recorder, which resumes the hotkeys that it paused
+                if !panel.isVisible { panel.contentView = nil }
+            }
         }
     }
 
@@ -61,10 +66,13 @@ final class WindowPanel: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.delegate = self
+        return panel
+    }
+
+    private func makeContentView() -> NSView {
         let hostingView = NSHostingView(rootView: WindowPanelView(state: state, panel: self))
         hostingView.sizingOptions = [.intrinsicContentSize]
-        panel.contentView = hostingView
-        return panel
+        return hostingView
     }
 
     /// Centered on the window, inside its screen
