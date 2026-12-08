@@ -135,14 +135,20 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
 
 /// The size that the user resized each pop-up to since it was summoned, in percents, by scratchpad name. Only that size is
 /// remembered. A pop-up's size can differ from the config without the user choosing it, e.g. when the app keeps a minimum
-/// size, or after "Fill screen". An axis is nil if the user didn't change it
-@MainActor private var popupSizesChosenByUser: [String: (widthPercent: Int?, heightPercent: Int?)] = [:]
+/// size, or after "Fill screen". An axis is nil if the user didn't change it. `appId`: the app that the pop-up was
+@MainActor private var popupSizesChosenByUser: [String: (appId: String, widthPercent: Int?, heightPercent: Int?)] = [:]
+
+/// The size chosen for the pop-up, unless the pop-up is another app's now
+@MainActor private func chosenSize(_ name: String) -> (appId: String, widthPercent: Int?, heightPercent: Int?)? {
+    guard let entry = popupSizesChosenByUser[name], entry.appId == config.scratchpads[name]?.appId else { return nil }
+    return entry
+}
 
 /// The user resized `window` to `size`, with `resize` (only along `width` or `height`, maybe) or the mouse
 @MainActor func onWindowResizedByUser(_ window: Window, to size: CGSize, width: Bool = true, height: Bool = true) {
     guard let (name, pad) = window.namedScratchpad, let workspace = window.nodeWorkspace else { return }
     let chosen = pad.withSize(size, monitorVisibleRect: workspace.workspaceMonitorInfo.visibleRect)
-    var entry = popupSizesChosenByUser[name] ?? (nil, nil)
+    var entry = chosenSize(name) ?? (pad.appId, nil, nil)
     if width { entry.widthPercent = chosen.widthPercent }
     if height { entry.heightPercent = chosen.heightPercent }
     popupSizesChosenByUser[name] = entry
@@ -151,7 +157,7 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
 /// The pop-up's size from the config, with the size that the user resized it to since it was summoned
 @MainActor func scratchpadWithChosenSize(_ name: String) -> Scratchpad? {
     guard var pad = config.scratchpads[name] else { return nil }
-    if let chosen = popupSizesChosenByUser[name] {
+    if let chosen = chosenSize(name) {
         pad.widthPercent = chosen.widthPercent ?? pad.widthPercent
         pad.heightPercent = chosen.heightPercent ?? pad.heightPercent
     }
@@ -165,6 +171,8 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
 
 /// The window was resized while the mouse button is down on it
 @MainActor func onWindowResizedWithMouse(_ window: Window) {
+    // The mouse is on a size slider of the panel, which resizes the window. Clicking anywhere else closes the panel
+    if WindowPanel.shared.isShown { return }
     guard window.scratchpad != nil, let window = window as? MacWindow,
           let size = window.macApp.nativeWindowId(of: window.windowId).flatMap(windowServerRect)?.size
     else { return }
@@ -175,8 +183,9 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
 /// summoned at that size. Called when the pop-up is hidden, also by the app itself (cmd-h)
 @MainActor func rememberScratchpadSize(appId: String?) {
     guard let (name, scratchpad) = config.scratchpads.first(where: { $0.value.appId == appId }),
-          let chosen = popupSizesChosenByUser.removeValue(forKey: name)
+          let chosen = chosenSize(name)
     else { return }
+    popupSizesChosenByUser[name] = nil
     var resized = scratchpad
     resized.widthPercent = chosen.widthPercent ?? scratchpad.widthPercent
     resized.heightPercent = chosen.heightPercent ?? scratchpad.heightPercent

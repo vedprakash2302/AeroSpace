@@ -101,6 +101,11 @@ struct ScratchpadTest {
         forgetChosenScratchpadSize("notes")
         rememberScratchpadSize(appId: appId)
         assertEquals(config.scratchpads["notes"]?.widthPercent, 80)
+
+        // The pop-up is another app's now
+        onWindowResizedByUser(window, to: CGSize(width: 960, height: 540))
+        config.scratchpads["notes"] = Scratchpad(appId: "other", widthPercent: 80, heightPercent: 80)
+        assertEquals(scratchpadWithChosenSize("notes")?.widthPercent, 80)
     }
 
     @Test func testScratchpadWindowLeavesTilingAndItsWorkspace() {

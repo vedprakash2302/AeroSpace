@@ -15,6 +15,8 @@ final class WindowPanel: NSObject, NSWindowDelegate {
 
     override private init() {}
 
+    var isShown: Bool { panel?.isVisible == true }
+
     func toggle(for window: Window) async {
         if let panel, panel.isVisible, state.windowId == window.windowId {
             close()
@@ -301,7 +303,10 @@ final class WindowPanelState: ObservableObject {
             if let window = Window.get(byId: windowId) { summonScratchpadWindow(window, pad, to: globalFocus.workspace) }
             problem = nil
         } else {
-            for (name, pad) in config.scratchpads where pad.appId == app.appId { config.scratchpads[name] = nil }
+            for (name, pad) in config.scratchpads where pad.appId == app.appId {
+                config.scratchpads[name] = nil
+                forgetChosenScratchpadSize(name)
+            }
             let problem = await model.run(command(for: placement), windowId: windowId)
             if windowId != self.windowId { return } // The panel was opened for another window meanwhile
             self.problem = problem
