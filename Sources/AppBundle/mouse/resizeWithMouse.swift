@@ -45,9 +45,12 @@ private func resizeWithMouse(_ window: Window) async throws { // todo cover with
     resetClosedWindowsCache()
     switch window.windowParentCases {
         case nil: return
-        case .floatingWindowsContainer, .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer,
-             .macosPopupWindowsContainer, .macosHiddenAppsWindowsContainer:
-            return // Nothing to do for floating, or unconventional windows
+        case .floatingWindowsContainer:
+            // Nothing to do. Known to be dragged, the app isn't asked about the focus for every step of the resize: e.g.
+            // WhatsApp is slow to answer while its window is resized, and resizes in jumps meanwhile
+            if isLeftMouseButtonDown { currentlyManipulatedWithMouseWindowId = window.windowId }
+        case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer, .macosPopupWindowsContainer, .macosHiddenAppsWindowsContainer:
+            return // Nothing to do for unconventional windows
         case .tilingContainer:
             // The mouse button went up meanwhile. currentlyManipulatedWithMouseWindowId would stay set otherwise
             guard isLeftMouseButtonDown, let rect = try await window.getQuickRect(.cancellable) else { return }

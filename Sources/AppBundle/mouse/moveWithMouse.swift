@@ -53,6 +53,8 @@ private func isGrabbedByEdge(_ window: Window) -> Bool {
 
 @MainActor
 private func moveFloatingWindow(_ window: Window) async throws {
+    // Known to be dragged: the app isn't asked about the focus for every step. See: resizeWithMouse
+    if isLeftMouseButtonDown { currentlyManipulatedWithMouseWindowId = window.windowId }
     guard let targetWorkspace = try await window.getQuickRect(.cancellable)?.center.monitorApproximation.visibleWorkspace else { return }
     guard let parent = window.parent else { return }
     if targetWorkspace != parent {
