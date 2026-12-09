@@ -139,8 +139,9 @@ private var minimumSizesFileUrl: URL {
     minimumSizeCheck = Task.startUnstructured { @MainActor in
         try await Task.sleep(for: .milliseconds(350))
         // While displays change, macOS resizes windows to fit, which says nothing about the apps' limits
+        // In Mission Control, the window server tells the sizes of the windows' thumbnails
         guard TrayMenuModel.shared.isEnabled, currentlyManipulatedWithMouseWindowId == nil, !isLeftMouseButtonDown,
-              !displaysChangedRecently else { return }
+              !displaysChangedRecently, !isMissionControlShown() else { return }
         let windows = globalUnsortedMonitorInfos.flatMap { monitor in
             monitor.visibleWorkspace.rootTilingContainer.allLeafWindowsRecursive
                 .filter { $0.lifeStatus == .alive && !$0.isFullscreen && $0.lastAppliedLayoutPhysicalRect != nil }
@@ -150,6 +151,7 @@ private var minimumSizesFileUrl: URL {
         let first = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.window.getQuickRect(.cancellable)?.size }
         try await Task.sleep(for: .milliseconds(150))
         let second = try await windows.mapConcurrentlyOnMain(.cancellable) { try await $0.window.getQuickRect(.cancellable)?.size }
+        if isMissionControlShown() { return }
         var isChanged = false
         for (index, (window, area)) in windows.enumerated() {
             // Only sizes that settled. A window that is still being resized would teach a wrong minimum

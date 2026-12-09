@@ -62,7 +62,8 @@ open class Window: TreeNode, Hashable {
     func getAxRect(_ cm: CancellationMode) async throws -> Rect? { die("Not implemented") }
     func getCenter(_ cm: CancellationMode) async throws -> Point? { try await getAxRect(cm)?.center }
     /// Same as getAxRect, but without waiting for the app if possible. See: MacWindow.getQuickRect
-    @MainActor func getQuickRect(_ cm: CancellationMode) async throws -> Rect? { try await getAxRect(cm) }
+    /// `toKeep`: the frame is kept, e.g. as the window's size or as where it was. See: windowServerRectsOfUnscaledWindows
+    @MainActor func getQuickRect(_ cm: CancellationMode, toKeep: Bool = false) async throws -> Rect? { try await getAxRect(cm) }
 
     func setAxFrame(_ topLeft: Point?, _ size: CGSize?) { die("Not implemented") }
 }

@@ -151,7 +151,7 @@ final class MacWindow: Window {
             let rect: Rect? = if let prefetchedRect, !macApp.hasPendingFrameChange(windowId) {
                 prefetchedRect
             } else {
-                try await getQuickRect(.cancellable)
+                try await getQuickRect(.cancellable, toKeep: true)
             }
             guard let windowRect = rect else { return }
             knownRect = windowRect
@@ -176,7 +176,7 @@ final class MacWindow: Window {
                 } else if let prefetchedRect, !macApp.hasPendingFrameChange(windowId) {
                     prefetchedRect.size
                 } else {
-                    try await getQuickRect(.cancellable)?.size
+                    try await getQuickRect(.cancellable, toKeep: true)?.size
                 }
                 guard let s = size else { fallthrough }
                 // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
@@ -301,9 +301,9 @@ final class MacWindow: Window {
 
     /// The rect from the window server, which doesn't wait for the app: an app can be slow to answer, e.g. while its window
     /// is resized. From the app if a frame change is queued for the window: the app answers after it applies it
-    @MainActor override func getQuickRect(_ cm: CancellationMode) async throws -> Rect? {
+    @MainActor override func getQuickRect(_ cm: CancellationMode, toKeep: Bool = false) async throws -> Rect? {
         if !macApp.hasPendingFrameChange(windowId), let nativeWindowId = macApp.nativeWindowId(of: windowId),
-           let rect = windowServerRectsOfUnscaledWindows([nativeWindowId])[nativeWindowId]
+           let rect = toKeep ? windowServerRectsOfUnscaledWindows([nativeWindowId])[nativeWindowId] : windowServerRect(nativeWindowId)
         {
             return rect
         }

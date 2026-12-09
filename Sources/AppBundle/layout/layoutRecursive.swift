@@ -44,7 +44,7 @@ extension TreeNode {
                     try await windows.mapConcurrentlyOnMain(cm) { window -> Rect? in
                         // A window that was just asked to move would make getQuickRect wait for its app
                         if let rect = knownRects[window.windowId] { return rect }
-                        return try await window.getQuickRect(cm) // Probably not idempotent
+                        return try await window.getQuickRect(cm, toKeep: true) // Probably not idempotent
                     }
                 }
                 for (window, windowRect) in zip(windows, rects) {

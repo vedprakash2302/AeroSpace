@@ -3,22 +3,27 @@ import Common
 import os
 
 /// Mission Control or App Exposé is shown. The window server tells the frames of the windows' thumbnails then, until they're
-/// back in place: they aren't frames to keep. Asked at most every 100 ms, as it takes the list of all the windows
+/// back in place: they aren't frames to keep. It takes the list of all the windows, so that it's shown is remembered for a
+/// moment. That it isn't is never remembered: it can be shown any moment
 func isMissionControlShown() -> Bool {
     if isUnitTest { return false }
     let now = ContinuousClock.now
-    if let cached = missionControlState.withLock({ $0 }), now - cached.checkedAt < .milliseconds(100) { return cached.isShown }
-    let isShown = isMissionControlCoverOnScreen()
-    missionControlState.withLock { $0 = (now, isShown) }
-    return isShown
+    if let shownAt = missionControlShownAt.withLock({ $0 }), now - shownAt < .milliseconds(100) { return true }
+    if !isMissionControlCoverOnScreen() { return false }
+    missionControlShownAt.withLock { $0 = max($0 ?? now, now) }
+    return true
 }
 
-/// Same as ``windowServerRects``, but nothing while Mission Control is shown. Callers ask the apps instead then
+/// Same as ``windowServerRects``, for frames to keep: nothing while Mission Control is shown. Callers ask the apps instead
+/// then. Mission Control is checked before and after: its cover is on the screen for as long as the windows are scaled, so
+/// frames that are taken between two checks that don't see it are the windows' own
 func windowServerRectsOfUnscaledWindows(_ windowIds: [CGWindowID]) -> [CGWindowID: Rect] {
-    isMissionControlShown() ? [:] : windowServerRects(windowIds)
+    if windowIds.isEmpty || isMissionControlShown() { return [:] }
+    let rects = windowServerRects(windowIds)
+    return isMissionControlShown() ? [:] : rects
 }
 
-private let missionControlState = OSAllocatedUnfairLock<(checkedAt: ContinuousClock.Instant, isShown: Bool)?>(initialState: nil)
+private let missionControlShownAt = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
 
 /// The Dock covers every display with a window at the Dock's level while Mission Control is shown, also while it's going
 /// away. The Dock itself is at that level too, but it's never as big as a display
