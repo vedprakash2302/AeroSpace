@@ -25,10 +25,10 @@ struct CenterCommand: Command {
     return try? await window.getAxRect(.nonCancellable)
 }
 
-/// Moves the floating window to `rect`, also if its workspace isn't shown
-@MainActor func placeFloating(_ window: Window, _ rect: Rect, on workspace: Workspace) {
+/// Moves the floating window to `rect`, also if its workspace isn't shown. `from`: where it is, if it's known
+@MainActor func placeFloating(_ window: Window, _ rect: Rect, on workspace: Workspace, from: Rect? = nil) {
     if let window = window as? MacWindow {
-        window.placeFloatingWindow(rect, on: workspace)
+        window.placeFloatingWindow(rect, on: workspace, from: from)
     } else {
         window.lastFloatingSize = rect.size
         window.setAxFrame(rect.topLeftCorner, rect.size)

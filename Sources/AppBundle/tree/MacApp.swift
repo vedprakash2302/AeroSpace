@@ -390,7 +390,11 @@ final class MacApp: AbstractApp {
         let rects = try await fetchWindowServerRectsAsync(checks.compactMap(\.check.nativeWindowId), .cancellable)
         try checkCancellation(.cancellable)
         for (app, windowId, check) in checks {
-            _ = app.windowFrameChanged(windowId, rect: check.nativeWindowId.flatMap { rects[$0] }, check)
+            if app.windowFrameChanged(windowId, rect: check.nativeWindowId.flatMap { rects[$0] }, check) == .changed,
+               let window = Window.get(byId: windowId)
+            {
+                forgetFloatingFillChangedElsewhere(window)
+            }
         }
     }
 

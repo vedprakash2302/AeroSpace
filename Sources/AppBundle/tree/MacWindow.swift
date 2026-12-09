@@ -246,7 +246,7 @@ final class MacWindow: Window {
 
     /// Moves a floating window to `rect`. If the window is hidden in the corner, the frame is applied once it's unhidden
     @MainActor
-    func restoreFloatingFrame(_ rect: Rect, monitorRect: Rect) {
+    func restoreFloatingFrame(_ rect: Rect, monitorRect: Rect, from: Rect? = nil) {
         lastFloatingSize = rect.size
         if isHiddenInCorner {
             prevUnhiddenProportionalPositionInsideWorkspaceRect = Point(
@@ -255,7 +255,7 @@ final class MacWindow: Window {
             )
         } else {
             lastObservedFloatingRect = rect
-            setAxFrame(rect.topLeftCorner, rect.size)
+            macApp.setAxFrame(windowId, rect.topLeftCorner, rect.size, previousRect: from)
         }
     }
 
@@ -276,10 +276,11 @@ final class MacWindow: Window {
     /// Moves a floating window to `rect` on `workspace`. If the workspace isn't visible, the window gets there once it's
     /// shown
     @MainActor
-    func placeFloatingWindow(_ rect: Rect, on workspace: Workspace) {
+    /// `from`: where the window is, if it's known. See: FrameState.previousRect
+    func placeFloatingWindow(_ rect: Rect, on workspace: Workspace, from: Rect? = nil) {
         let monitorRect = workspace.workspaceMonitorInfo.rect
         if workspace.isVisible {
-            restoreFloatingFrame(rect, monitorRect: monitorRect)
+            restoreFloatingFrame(rect, monitorRect: monitorRect, from: isHiddenInCorner ? nil : from)
             return
         }
         lastFloatingSize = rect.size

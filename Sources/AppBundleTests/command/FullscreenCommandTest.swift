@@ -60,6 +60,27 @@ struct FullscreenCommandTest {
         assertEquals(rect.topLeftCorner, Point(x: 100, y: 120))
     }
 
+    @Test func testFillIsntForgottenForItsOwnFrameChanges() async {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 100, topLeftY: 120, width: 400, height: 300))
+        _ = window.focusWindow()
+        await parseCommand("fullscreen").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        let filledAt = try! #require(window.floatingFill).filledAt
+        forgetFloatingFillChangedElsewhere(window, now: filledAt + .milliseconds(300)) // The fill itself
+        #expect(window.floatingFill != nil)
+        forgetFloatingFillChangedElsewhere(window, now: filledAt + .seconds(5)) // E.g. a keyboard shortcut of macOS
+        #expect(window.floatingFill == nil)
+    }
+
+    @Test func testResizingAFilledWindowFurtherKeepsTheFill() async {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 100, topLeftY: 120, width: 400, height: 300))
+        _ = window.focusWindow()
+        await parseCommand("fullscreen --no-outer-gaps").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        await parseCommand("resize smart +100").cmdOrDie.run(.defaultEnv, .emptyStdin) // Already as big as it gets
+        #expect(window.floatingFill != nil)
+    }
+
     @Test func testFloatingWindowThatIsntFilledIsAlreadyNotFullscreen() async {
         let workspace = Workspace.get(byName: name)
         let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 100, topLeftY: 120, width: 400, height: 300))

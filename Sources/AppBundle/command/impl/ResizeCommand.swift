@@ -103,7 +103,8 @@ struct ResizeCommand: Command {
             window.setAxFrame(frame.topLeftCorner, frame.size)
         }
         onWindowResizedByUser(window, to: frame.size, width: dimension != .height, height: dimension != .width)
-        forgetFloatingFill(window)
+        // Unless it's already as big or small as it gets
+        if frame.topLeftCorner != rect.topLeftCorner || frame.size != rect.size { forgetFloatingFill(window) }
         return .succ
     }
 

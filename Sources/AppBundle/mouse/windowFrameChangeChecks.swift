@@ -47,7 +47,7 @@ enum WindowFrameChangeChecks {
         let state = signposter.beginInterval("windowFrameChangedBatch", "windows: \(pending.count)")
         let outcomes = await MacApp.windowFramesChangedAsync(pending.map { ($0.window.macApp, $0.window.windowId) })
         signposter.endInterval("windowFrameChangedBatch", state)
-        for (check, outcome) in zip(pending, outcomes) where outcome == .changed { forgetFloatingFill(check.window) }
+        for (check, outcome) in zip(pending, outcomes) where outcome == .changed { forgetFloatingFillChangedElsewhere(check.window) }
         if let notif = refreshNotif(notifs: pending.map(\.notif), outcomes: outcomes) {
             scheduleCancellableCompleteRefreshSession(.ax(notif))
         }
@@ -138,7 +138,7 @@ func onWindowFrameChanged(_ window: Window?, notif: String) async throws -> Wind
         frameOutcome = .changed
     }
     // Something else than AeroSpace moved or resized it, e.g. the user with the mouse or a keyboard shortcut
-    if frameOutcome == .changed { forgetFloatingFill(window) }
+    if frameOutcome == .changed { forgetFloatingFillChangedElsewhere(window) }
     guard mayBeDragged, try await isManipulatedWithMouse(window) else {
         // Every window that AeroSpace moves tells about it. A refresh for that would only cancel the one that is
         // running, e.g. halfway through a workspace switch
