@@ -11,6 +11,8 @@ open class Window: TreeNode, Hashable {
     var lastObservedFloatingRect: Rect?
     var isFullscreen: Bool = false
     var noOuterGapsInFullscreen: Bool = false
+    /// See: FloatingFill
+    var floatingFill: FloatingFill? = nil
     var layoutReason: LayoutReason = .standard
     /// Where the window was tiled before macOS hid, minimized or fullscreened it. See ``PrevTilingSlot``
     var prevTilingSlot: PrevTilingSlot? = nil

@@ -23,6 +23,9 @@ aerospace fullscreen [-h|--help] off [--window-id <window-id>] [--fail-if-noop]
 
 Switching to a different tiling window within the same workspace while the current focused window is in fullscreen mode results in the fullscreen window exiting fullscreen mode.
 
+A floating window (also a pinned window or a pop-up) doesn't stay in fullscreen mode: it fills the screen, and it can be moved and resized like before.
+While it still fills the screen, running the command again puts it back where it was, at its old size.
+
 // =========================================================== Options
 include::./util/conditional-options-header.adoc[]
 

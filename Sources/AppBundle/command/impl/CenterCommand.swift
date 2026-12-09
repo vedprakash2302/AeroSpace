@@ -11,26 +11,33 @@ struct CenterCommand: Command {
         guard window.parent is FloatingWindowsContainer, let workspace = window.nodeWorkspace else {
             return .fail(io.err("Only a floating window can be centered. A tiled window is placed by the layout"))
         }
-        // A window of a workspace that isn't shown waits in a corner: it's centered where it comes back to
-        let hiddenRect = (window as? MacWindow).flatMap {
-            $0.isHiddenInCorner ? $0.floatingFrameAfterUnhide(monitorRect: workspace.workspaceMonitorInfo.rect) : nil
-        }
-        let shownRect = hiddenRect == nil ? try? await window.getAxRect(.nonCancellable) : nil
-        guard let rect = hiddenRect ?? shownRect else { return .fail(io.err("Can't get the size of the window")) }
+        guard let rect = await floatingFrame(window, on: workspace) else { return .fail(io.err("Can't get the size of the window")) }
         centerFloatingWindow(window, size: rect.size, on: workspace)
         return .succ
     }
 }
 
+/// Where the floating window is. A window of a workspace that isn't shown waits in a corner: where it comes back to
+@MainActor func floatingFrame(_ window: Window, on workspace: Workspace) async -> Rect? {
+    if let window = window as? MacWindow, window.isHiddenInCorner {
+        return window.floatingFrameAfterUnhide(monitorRect: workspace.workspaceMonitorInfo.rect)
+    }
+    return try? await window.getAxRect(.nonCancellable)
+}
+
+/// Moves the floating window to `rect`, also if its workspace isn't shown
+@MainActor func placeFloating(_ window: Window, _ rect: Rect, on workspace: Workspace) {
+    if let window = window as? MacWindow {
+        window.placeFloatingWindow(rect, on: workspace)
+    } else {
+        window.lastFloatingSize = rect.size
+        window.setAxFrame(rect.topLeftCorner, rect.size)
+    }
+}
+
 /// Puts the floating window in the middle of its monitor, where a pop-up is shown. See: scratchpadFrame
 @MainActor func centerFloatingWindow(_ window: Window, size: CGSize, on workspace: Workspace) {
-    let frame = centeredFrame(size, in: workspace.workspaceMonitorInfo.visibleRect)
-    if let window = window as? MacWindow {
-        window.placeFloatingWindow(frame, on: workspace)
-    } else {
-        window.lastFloatingSize = frame.size
-        window.setAxFrame(frame.topLeftCorner, frame.size)
-    }
+    placeFloating(window, centeredFrame(size, in: workspace.workspaceMonitorInfo.visibleRect), on: workspace)
 }
 
 /// A window that's bigger than `area` starts at its top left corner

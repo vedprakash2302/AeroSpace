@@ -5,17 +5,20 @@ struct FullscreenCommand: Command {
     let args: FullscreenCmdArgs
     /*conforms*/ let shouldResetClosedWindowsCache = false
 
-    func run(_ env: CmdEnv, _ io: CmdIo) -> BinaryExitCode {
+    func run(_ env: CmdEnv, _ io: CmdIo) async -> BinaryExitCode {
         guard let target = args.resolveTargetOrReportError(env, io) else { return .fail }
         guard let window = target.windowOrNil else {
             return .fail(io.err(noWindowIsFocused))
         }
+        // A floating window only fills the screen once. The next time, it goes back to where it was. See: FloatingFill
+        let floatingWorkspace = window.parent is FloatingWindowsContainer && !window.isFullscreen ? window.nodeWorkspace : nil
+        let isFullscreen = if floatingWorkspace != nil { await isFilledFloatingWindow(window) } else { window.isFullscreen }
         let newState: Bool = switch args.toggle {
             case .on: true
             case .off: false
-            case .toggle: !window.isFullscreen
+            case .toggle: !isFullscreen
         }
-        if newState == window.isFullscreen {
+        if newState == isFullscreen {
             switch args.failIfNoop {
                 case true: return .fail
                 case false:
@@ -25,8 +28,14 @@ struct FullscreenCommand: Command {
                     return .succ(io.err(msg))
             }
         }
-        window.isFullscreen = newState
-        window.noOuterGapsInFullscreen = args.noOuterGaps
+        if let floatingWorkspace {
+            guard await fillFloatingWindow(window, newState, on: floatingWorkspace, noOuterGaps: args.noOuterGaps) else {
+                return .fail(io.err("Can't get the size of the window"))
+            }
+        } else {
+            window.isFullscreen = newState
+            window.noOuterGapsInFullscreen = args.noOuterGaps
+        }
 
         // Focus on its own workspace
         window.markAsMostRecentChild()
