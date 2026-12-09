@@ -197,6 +197,22 @@ struct PrevTilingSlotTest {
         assertEquals(workspaceAfterMinimized(pinned), workspaceB)
     }
 
+    @Test func testPinnedWindowMinimizedByTheCommandStaysPinned() async throws {
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let pinned = TestWindow.new(id: 1, parent: workspaceA.floatingWindowsContainer)
+        pinned.isSticky = true
+        // What macos-native-minimize command does
+        enterMacOsNativeUnconventionalState(window: pinned, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        guard case .macos(let prevParentKind) = pinned.layoutReason else { Issue.record("Not minimized"); return }
+        try await exitMacOsNativeUnconventionalState(window: pinned, prevParentKind: prevParentKind, workspace: workspaceAfterMinimized(pinned), .nonCancellable)
+        #expect(pinned.isFloating)
+        // Follows a workspace switch
+        _ = workspaceB.focusWorkspace()
+        moveStickyWindowsToVisibleWorkspaces()
+        assertEquals(pinned.nodeWorkspace, workspaceB)
+    }
+
     @Test func testWindowMovedByMinimizeCommandReturnsToItsSlot() async throws {
         let workspace = Workspace.get(byName: name)
         var window1: Window!
@@ -206,13 +222,12 @@ struct PrevTilingSlotTest {
         }
 
         // What macos-native-minimize command does
-        window1.prevTilingSlot = PrevTilingSlot(window1)
-        window1.bind(to: macosMinimizedWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
-        // What normalizeLayoutReason does once macOS reports the window as minimized
         enterMacOsNativeUnconventionalState(window: window1, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
-        assertEquals(window1.layoutReason, .macos(prevParentKind: .macosMinimizedWindowsContainer))
+        // What normalizeLayoutReason does once macOS reports the window as minimized: it's in that state already
+        enterMacOsNativeUnconventionalState(window: window1, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        assertEquals(window1.layoutReason, .macos(prevParentKind: .tilingContainer))
 
-        try await exitMacOsNativeUnconventionalState(window: window1, prevParentKind: .macosMinimizedWindowsContainer, workspace: workspace, .nonCancellable)
+        try await exitMacOsNativeUnconventionalState(window: window1, prevParentKind: .tilingContainer, workspace: workspace, .nonCancellable)
         assertEquals(root.layoutDescription, .h_tiles([.window(1), .window(2)]))
         assertEquals(window1.getWeight(.h) / root.children.sumOfDouble { $0.getWeight(.h) }, 2.0 / 3)
     }

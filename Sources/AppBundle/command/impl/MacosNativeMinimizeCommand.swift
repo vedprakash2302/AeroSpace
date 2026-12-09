@@ -16,9 +16,8 @@ struct MacosNativeMinimizeCommand: Command {
         guard let newState: Bool = try? await !window.isMacosMinimized(.nonCancellable) else { return .fail(io.err(bugPrompt())) }
         window.asMacWindow().setNativeMinimized(newState)
         if newState { // minimize
-            window.prevTilingSlot = PrevTilingSlot(window)
-            window.workspaceBeforeMinimized = window.nodeWorkspace?.name
-            window.bind(to: macosMinimizedWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
+            // Remembers where it was, e.g. floating for a pinned window. See: exitMacOsNativeUnconventionalState
+            enterMacOsNativeUnconventionalState(window: window, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
             return .succ
         } else { // unminimize
             return .fail(io.err("The command is uncapable of unminimizing windows yet. Sorry")) // dead code. should never be possible, see the comment above
