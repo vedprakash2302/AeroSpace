@@ -13,6 +13,7 @@ func movedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _ refcon: UnsafeM
         guard let token: RunSessionGuard = .isServerEnabled else { return }
         let window: Window? = if let nativeWindowId, let pid { Window.get(byNativeId: nativeWindowId, pid: pid) } else { nil }
         guard let window = try await onWindowFrameChanged(window, notif: notif) else { return }
+        forgetFloatingFill(window) // Moved with the mouse
         moveWithMouseTask?.cancel()
         moveWithMouseTask = Task.startUnstructured {
             try checkCancellation(.cancellable)

@@ -37,6 +37,7 @@ struct CenterCommand: Command {
 
 /// Puts the floating window in the middle of its monitor, where a pop-up is shown. See: scratchpadFrame
 @MainActor func centerFloatingWindow(_ window: Window, size: CGSize, on workspace: Workspace) {
+    forgetFloatingFill(window)
     placeFloating(window, centeredFrame(size, in: workspace.workspaceMonitorInfo.visibleRect), on: workspace)
 }
 

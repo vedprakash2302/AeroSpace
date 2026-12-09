@@ -206,7 +206,7 @@ final class WindowPanelState: ObservableObject {
         isPopupApp = !appId.isEmpty && SettingsModel.shared.doc.scratchpadName(appId: appId) != nil
         appTiles = SettingsModel.shared.doc.behavior(of: app).layout == .tile
         isDialog = await isDialogWindow(window)
-        isFilledFloating = await isFilledFloatingWindow(window)
+        isFilledFloating = isFilledFloatingWindow(window)
         refresh()
     }
 

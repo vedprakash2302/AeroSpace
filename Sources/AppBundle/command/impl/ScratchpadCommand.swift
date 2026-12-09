@@ -95,6 +95,7 @@ extension Workspace {
 }
 
 @MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace) {
+    forgetFloatingFill(window) // At its size again
     moveScratchpadWindow(window, to: workspace)
     let monitor = workspace.workspaceMonitorInfo
     let frame = scratchpadFrame(scratchpad, monitorVisibleRect: monitor.visibleRect)

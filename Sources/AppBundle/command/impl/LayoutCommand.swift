@@ -73,6 +73,7 @@ struct LayoutCommand: Command {
                         return .succ // Nothing to do
                     case .floatingWindowsContainer(let container):
                         window.isSticky = false // Sticky windows are always floating
+                        forgetFloatingFill(window)
                         window.lastFloatingSize = (try? await window.getAxSize(.nonCancellable)) ?? window.lastFloatingSize
                         guard let workspace = container.nodeWorkspace else { return .fail(io.err(bugPrompt())) }
                         do {
