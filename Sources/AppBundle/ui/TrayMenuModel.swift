@@ -47,7 +47,7 @@ enum AxPermissionStatus: Equatable {
         }
         .joined(separator: " │ ")
     let workspaces = Workspace.all.map {
-        let apps = $0.allLeafWindowsRecursive.map { $0.app.name?.takeIf { !$0.isEmpty } }.filterNotNil().toSet()
+        let apps = $0.windowsForUser.map { $0.app.name?.takeIf { !$0.isEmpty } }.filterNotNil().toSet()
         let dash = " - "
         let suffix = switch true {
             case !apps.isEmpty: dash + apps.sorted().joinTruncating(separator: ", ", length: 25)
@@ -59,7 +59,7 @@ enum AxPermissionStatus: Equatable {
             name: $0.name,
             suffix: suffix,
             isFocused: focus.workspace == $0,
-            isEffectivelyEmpty: $0.isEffectivelyEmpty,
+            isEffectivelyEmpty: $0.isEmptyForUser,
             isVisible: $0.isVisible,
             hasFullscreenWindows: hasFullscreenWindows,
         )

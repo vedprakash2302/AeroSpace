@@ -16,7 +16,7 @@ struct ListWorkspacesCommand: Command {
             result = result.filter { monitors.contains($0.workspaceMonitorInfo.rect.topLeftCorner) }
         }
         if let empty = args.filteringFlags.empty {
-            result = result.filter { $0.isEffectivelyEmpty == empty }
+            result = result.filter { $0.isEmptyForUser == empty }
         }
 
         lazy var list = result.map() { AeroObj.workspace($0) }

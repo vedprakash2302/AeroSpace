@@ -59,6 +59,25 @@ extension Window {
         guard let appId = app.rawAppBundleId else { return nil }
         return config.scratchpads.first { $0.value.appId == appId }.map { ($0.key, $0.value) }
     }
+
+    /// A hidden pop-up stays in the workspace where it was last shown, but it isn't on that workspace for the user: it's
+    /// shown over whichever workspace is focused when it's summoned
+    @MainActor var isHiddenPopup: Bool {
+        parent is MacosHiddenAppsWindowsContainer && scratchpad != nil
+    }
+}
+
+extension Workspace {
+    /// The windows that are on the workspace for the user. See: isHiddenPopup
+    @MainActor var windowsForUser: [Window] {
+        allLeafWindowsRecursive.filter { !$0.isHiddenPopup }
+    }
+
+    /// No windows, or only hidden pop-ups. A workspace that isn't effectively empty keeps its windows, though. See:
+    /// garbageCollectUnusedWorkspaces
+    @MainActor var isEmptyForUser: Bool {
+        allLeafWindowsRecursive.allSatisfy(\.isHiddenPopup)
+    }
 }
 
 /// Takes the window out of wherever it was (a workspace, or the hidden apps container) and puts it floating over `workspace`

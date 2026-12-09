@@ -42,6 +42,7 @@ Several workspaces can be visible in multi-monitor setup
 
 --empty [no]::
 Filter results to only print empty workspaces.
+A workspace with only hidden pop-ups is empty: they're shown over whichever workspace is focused (see xref:commands.adoc#scratchpad[scratchpad]).
 `[no]` inverts the condition.
 
 --format <output-format>::

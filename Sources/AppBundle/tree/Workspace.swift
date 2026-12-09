@@ -66,11 +66,15 @@ final class Workspace: TreeNode, NonLeafTreeNodeObject, Hashable, Comparable {
         let focus = globalFocus
         let garbage = workspaceNameToWorkspace.values.filter { workspace in
             !config.persistentWorkspaces.contains(workspace.name) &&
-                workspace.isEffectivelyEmpty &&
+                workspace.isEmptyForUser &&
                 !workspace.isVisible &&
                 workspace.name != focus.workspace.name
         }
         for workspace in garbage {
+            // Hidden pop-ups don't keep the workspace. They wait with the focused workspace, which they're shown over anyway
+            for window in workspace.allLeafWindowsRecursive {
+                window.bind(to: focus.workspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
+            }
             workspaceNameToWorkspace.removeValue(forKey: workspace.name)
             workspace.unbindFromParent()
         }

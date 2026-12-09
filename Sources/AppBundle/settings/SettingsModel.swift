@@ -483,7 +483,7 @@ final class SettingsModel: ObservableObject {
         let focusedWorkspace = globalFocus.workspace.name
         workspaces = Workspace.all.map { workspace in
             var appIds: [String] = []
-            for window in workspace.allLeafWindowsRecursive {
+            for window in workspace.windowsForUser {
                 if let appId = window.app.rawAppBundleId, !appIds.contains(appId) { appIds.append(appId) }
             }
             return WorkspaceInfo(
