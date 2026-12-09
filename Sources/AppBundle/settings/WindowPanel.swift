@@ -178,8 +178,6 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var isFloating = false
     @Published private(set) var isSticky = false
     @Published private(set) var isFullscreen = false
-    /// A floating window fills the screen. See: FloatingFill
-    private var isFilledFloating = false
     @Published private(set) var isPopupApp = false
     /// The app's pop-up in the config. See: isPopupApp
     var popupName: String? { SettingsModel.shared.doc.scratchpadName(appId: app.appId) }
@@ -206,7 +204,6 @@ final class WindowPanelState: ObservableObject {
         isPopupApp = !appId.isEmpty && SettingsModel.shared.doc.scratchpadName(appId: appId) != nil
         appTiles = SettingsModel.shared.doc.behavior(of: app).layout == .tile
         isDialog = await isDialogWindow(window)
-        isFilledFloating = isFilledFloatingWindow(window)
         refresh()
     }
 
@@ -215,7 +212,7 @@ final class WindowPanelState: ObservableObject {
         workspace = window.nodeWorkspace?.name ?? ""
         isFloating = window.isFloating
         isSticky = window.isSticky
-        isFullscreen = window.isFullscreen || (isFilledFloating && window.isFloating)
+        isFullscreen = window.isFullscreen || isFilledFloatingWindow(window)
         extraWindow = window.extraWindow
     }
 
@@ -278,8 +275,6 @@ final class WindowPanelState: ObservableObject {
         if remembers && canRememberAction { remember(action, app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow) }
         if windowId != self.windowId { return }
         self.problem = problem
-        // The window may not be in its new place yet
-        if case .fullscreen = action { isFilledFloating = Window.get(byId: windowId)?.floatingFill != nil }
         refresh()
         if !canRemember { self.remembers = false }
     }
