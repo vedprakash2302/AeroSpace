@@ -204,6 +204,19 @@ struct PopupMouseGesture {
 
 @MainActor private var mouseGestureNumber = 0
 @MainActor private var popupMouseGesture: PopupMouseGesture? = nil
+/// The gesture during which the app last said that its window was resized. A size from the window server isn't enough to
+/// tell: e.g. in Mission Control it's the size of the window's thumbnail
+@MainActor private var lastResizeNotification: [OpaqueWindowId: Int] = [:]
+
+/// The app says that the window was resized, by anyone
+@MainActor func onWindowResizeNotification(_ window: Window) {
+    lastResizeNotification[window.windowId] = mouseGestureNumber
+}
+
+/// The window's size as the app has it
+@MainActor func popupAxSize(_ window: Window) async -> CGSize? {
+    try? await window.getAxSize(.nonCancellable)
+}
 
 /// The size of the pop-up's window as the window server has it, right away
 @MainActor func popupWindowServerSize(_ window: Window) -> CGSize? {
@@ -222,6 +235,8 @@ struct PopupMouseGesture {
 @MainActor func onLeftMouseDown(size: @MainActor (Window) -> CGSize? = popupWindowServerSize) {
     mouseGestureNumber += 1
     popupMouseGesture = nil
+    // The previous gesture can be finishing still
+    lastResizeNotification = lastResizeNotification.filter { $0.value >= mouseGestureNumber - 1 }
     // The mouse is on the panel, e.g. on its size sliders, which resize the pop-up themselves
     if WindowPanel.shared.isShown || !TrayMenuModel.shared.isEnabled { return }
     guard let window = shownPopup(globalFocus.windowOrNil), let startSize = size(window) else { return }
@@ -236,13 +251,16 @@ struct PopupMouseGesture {
 
 @MainActor func finishPopupMouseGesture(
     _ gesture: PopupMouseGesture,
-    size: @MainActor (Window) -> CGSize? = popupWindowServerSize,
+    size: @MainActor (Window) async -> CGSize? = popupAxSize,
     delay: Duration = .milliseconds(80),
 ) async {
     // The app can be drawing the last step of the resize still
     if delay > .zero { try? await Task.sleep(for: delay) }
+    // The app said that the window was resized since the button went down. Clicking a window in Mission Control doesn't
+    // resize it, though the window server tells another size until Mission Control is gone
+    guard let resizedDuring = lastResizeNotification[gesture.windowId], resizedDuring >= gesture.number else { return }
     guard TrayMenuModel.shared.isEnabled, let window = shownPopup(Window.get(byId: gesture.windowId)),
-          let workspace = window.nodeWorkspace, let size = size(window), size != gesture.startSize
+          let workspace = window.nodeWorkspace, let size = await size(window), size != gesture.startSize
     else { return } // E.g. the window was moved by its title bar, or clicked
     // Only the sides that the user dragged. The other one can be at the app's minimum size, which isn't a choice
     onWindowResizedByUser(window, to: size, width: size.width != gesture.startSize.width, height: size.height != gesture.startSize.height)

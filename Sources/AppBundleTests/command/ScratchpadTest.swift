@@ -115,6 +115,7 @@ struct ScratchpadTest {
         onLeftMouseDown(size: { _ in size })
         size = CGSize(width: 760, height: 540) // The right edge is dragged
         window.setAxFrame(nil, size)
+        onWindowResizeNotification(window)
         let gesture = try #require(takePopupMouseGesture())
         await finishPopupMouseGesture(gesture, size: { _ in size }, delay: .zero)
 
@@ -143,12 +144,26 @@ struct ScratchpadTest {
         onLeftMouseDown(size: { _ in size })
         size = CGSize(width: 760, height: 540)
         window.setAxFrame(Point(x: 100, y: 100), size)
+        onWindowResizeNotification(window)
         let gesture = try #require(takePopupMouseGesture())
         onLeftMouseDown(size: { _ in size }) // Grabbed again before the end of the resize is handled
         await finishPopupMouseGesture(gesture, size: { _ in size }, delay: .zero)
 
         assertEquals(try await window.getAxRect(.nonCancellable)?.topLeftCorner, Point(x: 100, y: 100))
         assertEquals(scratchpadWithChosenSize("notes")?.widthPercent, 40) // The size is still the one chosen
+    }
+
+    @Test func testClickInMissionControlIsntAResize() async throws {
+        let (window, _) = shownPopupForMouseTests()
+        // The window server tells the size of the window's thumbnail, but the app doesn't say that the window was resized
+        onLeftMouseDown(size: { _ in CGSize(width: 242, height: 173) })
+        let gesture = try #require(takePopupMouseGesture())
+        await finishPopupMouseGesture(gesture, size: { _ in CGSize(width: 960, height: 540) }, delay: .zero)
+
+        let rect = try #require(try await window.getAxRect(.nonCancellable))
+        assertEquals(rect.topLeftCorner, Point(x: 480, y: 270))
+        assertEquals(rect.size, CGSize(width: 960, height: 540))
+        assertEquals(scratchpadWithChosenSize("notes")?.widthPercent, 50)
     }
 
     @Test func testPopupsArentTouchedWhileAeroSpaceIsDisabled() {
