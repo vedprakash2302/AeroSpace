@@ -107,6 +107,8 @@ enum PopupFrame {
 /// Takes the pop-up's window to the focused workspace, see: PopupFrame. A window whose frame isn't known goes to the middle
 /// at its size from the config
 @MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace, frame: PopupFrame = .kept) {
+    let frame = frame == .kept && popupSizeIsChanged(window.namedScratchpad?.name, scratchpad) ? .resized : frame
+    if let name = window.namedScratchpad?.name { popupConfigSizes[name] = (scratchpad.widthPercent, scratchpad.heightPercent) }
     // Read before the window leaves its workspace: a window that waits in a corner comes back relative to its monitor
     let current = frame == .configured ? nil : (window as? MacWindow).flatMap(currentPopupFrame)
     let area = workspace.workspaceMonitorInfo.visibleRect
@@ -120,6 +122,15 @@ enum PopupFrame {
     if frame != .kept || current == nil { forgetFloatingFill(window) }
     moveScratchpadWindow(window, to: workspace)
     (window as? MacWindow)?.placeOnVisibleWorkspace(rect)
+}
+
+/// The size from the config that each pop-up was last shown at, by scratchpad name
+@MainActor private var popupConfigSizes: [String: (width: Int, height: Int)] = [:]
+
+/// The size of the pop-up was set since it was last shown, e.g. in Settings or in the config file: it's shown at that size
+@MainActor func popupSizeIsChanged(_ name: String?, _ scratchpad: Scratchpad) -> Bool {
+    guard let name, let last = popupConfigSizes[name] else { return false }
+    return last != (scratchpad.widthPercent, scratchpad.heightPercent)
 }
 
 /// Where the pop-up's window is now, or comes back to from the corner, and the visible area of its monitor. Nil for a window
@@ -341,6 +352,8 @@ struct PopupMouseGesture {
     resized.widthPercent = chosen.widthPercent ?? scratchpad.widthPercent
     resized.heightPercent = chosen.heightPercent ?? scratchpad.heightPercent
     if resized == scratchpad { return }
+    // The pop-up is at that size already
+    popupConfigSizes[name] = (resized.widthPercent, resized.heightPercent)
     config.scratchpads[name] = resized // Until the config is reloaded
     if isUnitTest { return }
     // Saving rewrites the whole file. That's only done unasked to a file that Settings wrote, as it is
