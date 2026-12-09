@@ -6,7 +6,10 @@ import Testing
 @MainActor
 @Suite(.serializedGlobally)
 struct ScratchpadTest {
-    init() { setUpWorkspacesForTests() }
+    init() {
+        setUpWorkspacesForTests()
+        forgetStalePopupWindows() // Of the windows of other tests
+    }
 
     @Test func testParseConfig() {
         let result = parseConfig(
