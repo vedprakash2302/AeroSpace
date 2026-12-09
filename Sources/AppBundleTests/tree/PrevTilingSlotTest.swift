@@ -156,6 +156,25 @@ struct PrevTilingSlotTest {
         assertEquals(workspace.rootTilingContainer.layoutDescription, .h_tiles([.window(1)]))
     }
 
+    @Test func testMinimizedWindowComesBackToItsWorkspace() async throws {
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer)
+        let window2 = TestWindow.new(id: 2, parent: workspaceA.rootTilingContainer)
+        let window3 = TestWindow.new(id: 3, parent: workspaceB.rootTilingContainer)
+        _ = window3.focusWindow()
+
+        // Minimized on workspace a, e.g. by the app, while the user is on workspace b
+        enterMacOsNativeUnconventionalState(window: window2, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        assertEquals(workspaceA.rootTilingContainer.layoutDescription, .h_tiles([.window(1)]))
+        // macOS tells that it isn't minimized anymore. See: normalizeLayoutReason
+        assertEquals(workspaceAfterMinimized(window2), workspaceA)
+        try await exitMacOsNativeUnconventionalState(window: window2, prevParentKind: .tilingContainer, workspace: workspaceAfterMinimized(window2), .nonCancellable)
+        assertEquals(workspaceA.rootTilingContainer.layoutDescription, .h_tiles([.window(1), .window(2)]))
+        assertEquals(workspaceB.rootTilingContainer.layoutDescription, .h_tiles([.window(3)]))
+        #expect(window2.workspaceBeforeMinimized == nil)
+    }
+
     @Test func testWindowMovedByMinimizeCommandReturnsToItsSlot() async throws {
         let workspace = Workspace.get(byName: name)
         var window1: Window!

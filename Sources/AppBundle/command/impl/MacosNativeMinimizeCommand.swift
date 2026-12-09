@@ -17,6 +17,7 @@ struct MacosNativeMinimizeCommand: Command {
         window.asMacWindow().setNativeMinimized(newState)
         if newState { // minimize
             window.prevTilingSlot = PrevTilingSlot(window)
+            window.workspaceBeforeMinimized = window.nodeWorkspace?.name
             window.bind(to: macosMinimizedWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
             return .succ
         } else { // unminimize

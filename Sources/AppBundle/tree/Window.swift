@@ -16,6 +16,9 @@ open class Window: TreeNode, Hashable {
     var layoutReason: LayoutReason = .standard
     /// Where the window was tiled before macOS hid, minimized or fullscreened it. See ``PrevTilingSlot``
     var prevTilingSlot: PrevTilingSlot? = nil
+    /// The workspace that a minimized window was on: it comes back there, rather than to the focused workspace, so that it
+    /// stays where the user and their rules put it. See: normalizeLayoutReason
+    var workspaceBeforeMinimized: String? = nil
     var lifeStatus: WindowLifeStatus = .alive
     /// The smallest size the app lets the window have. macOS doesn't tell, so it's learned when the window stays bigger
     /// than its tiling slot. See: checkMinimumSizesAfterLayout

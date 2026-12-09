@@ -18,8 +18,15 @@ import Common
     for (workspace, windows) in workspaces {
         try await _normalizeLayoutReason(workspace: workspace, windows: windows, windowStates, hiddenApps)
     }
-    try await _normalizeLayoutReason(workspace: globalFocus.workspace, windows: minimized, windowStates, hiddenApps)
+    for window in minimized {
+        try await _normalizeLayoutReason(workspace: workspaceAfterMinimized(window), windows: [window], windowStates, hiddenApps)
+    }
     try await validateStillPopups()
+}
+
+/// A minimized window comes back to the workspace it was on. Focusing it, e.g. from the Dock, goes there
+@MainActor func workspaceAfterMinimized(_ window: Window) -> Workspace {
+    window.workspaceBeforeMinimized.flatMap { name in Workspace.all.first { $0.name == name } } ?? globalFocus.workspace
 }
 
 @MainActor private func validateStillPopups() async throws {
@@ -93,6 +100,9 @@ import Common
 /// minimized, native fullscreen), remembering where it was so that ``exitMacOsNativeUnconventionalState`` can put it back
 @MainActor func enterMacOsNativeUnconventionalState(window: Window, container: NonLeafTreeNodeObject, adaptiveWeight: CGFloat) {
     guard let parent = window.windowParentCases else { return }
+    if container === macosMinimizedWindowsContainer, let workspace = window.nodeWorkspace {
+        window.workspaceBeforeMinimized = workspace.name
+    }
     switch parent.kind {
         case .tilingContainer, .floatingWindowsContainer, .macosPopupWindowsContainer:
             window.layoutReason = .macos(prevParentKind: parent.kind)
@@ -113,6 +123,7 @@ import Common
     _ cm: CancellationMode,
 ) async throws {
     window.layoutReason = .standard
+    window.workspaceBeforeMinimized = nil
     let prevTilingSlot = window.prevTilingSlot
     window.prevTilingSlot = nil
     switch prevParentKind {
