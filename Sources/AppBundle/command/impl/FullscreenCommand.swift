@@ -12,6 +12,7 @@ struct FullscreenCommand: Command {
         }
         // A floating window only fills the screen once. The next time, it goes back to where it was. See: FloatingFill
         let floatingWorkspace = window.parent is FloatingWindowsContainer && !window.isFullscreen ? window.nodeWorkspace : nil
+        if floatingWorkspace != nil { checkFloatingFill(window) }
         let isFullscreen = floatingWorkspace != nil ? isFilledFloatingWindow(window) : window.isFullscreen
         let newState: Bool = switch args.toggle {
             case .on: true

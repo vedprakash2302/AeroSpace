@@ -23,6 +23,15 @@ struct FloatingFill {
     window.floatingFill = nil
 }
 
+/// Asks the window server whether something else moved or resized the window since the fill. A notification about it can
+/// be checked too early to tell: before the window server commits the frame
+@MainActor func checkFloatingFill(_ window: Window) {
+    guard window.floatingFill != nil, let window = window as? MacWindow, !window.isHiddenInCorner,
+          window.macApp.needsWindowServerRectCheck(window.windowId), !isMissionControlShown()
+    else { return }
+    if window.macApp.windowFrameChanged(window.windowId) == .changed { forgetFloatingFillChangedElsewhere(window) }
+}
+
 /// The floating window fills the screen, as `fullscreen` left it
 @MainActor func isFilledFloatingWindow(_ window: Window) -> Bool {
     window.parent is FloatingWindowsContainer && window.floatingFill != nil
