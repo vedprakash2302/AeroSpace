@@ -145,26 +145,41 @@ struct ScratchpadTest {
         assertEquals(off.size, CGSize(width: 800, height: 1055))
     }
 
-    @Test func testPopupTakesASizeSetSinceItWasShown() {
+    @Test func testWhereAPopupIsShown() {
         let appId = TestApp.shared.rawAppBundleId!
         config.scratchpads["notes"] = Scratchpad(appId: appId, widthPercent: 50, heightPercent: 50)
         forgetChosenScratchpadSize("notes")
         let workspace = Workspace.get(byName: name)
         let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer)
-        summonScratchpadWindow(window, config.scratchpads["notes"]!, to: workspace)
-        #expect(!popupSizeIsChanged("notes", config.scratchpads["notes"]!))
+        func frame(_ window: Window) -> PopupFrame { popupFrameToShow(window, "notes", config.scratchpads["notes"]!, asked: .kept) }
 
-        // Set in Settings, or in the config file
-        config.scratchpads["notes"]?.widthPercent = 80
-        #expect(popupSizeIsChanged("notes", config.scratchpads["notes"]!))
+        // Not shown as a pop-up yet, e.g. the app was just made one in Settings: in the middle, at its size from the config
+        assertEquals(frame(window), .configured)
         summonScratchpadWindow(window, config.scratchpads["notes"]!, to: workspace)
-        #expect(!popupSizeIsChanged("notes", config.scratchpads["notes"]!))
+        // Where it was, at the size it had
+        assertEquals(frame(window), .kept)
+
+        // The size is set in Settings, or in the config file: at that size
+        config.scratchpads["notes"]?.widthPercent = 80
+        assertEquals(frame(window), .resized)
+        let other = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer)
+        summonScratchpadWindow(other, config.scratchpads["notes"]!, to: workspace)
+        assertEquals(frame(window), .resized) // Another window of the app doesn't take the change for it
+        summonScratchpadWindow(window, config.scratchpads["notes"]!, to: workspace)
+        assertEquals(frame(window), .kept)
 
         // Resized by the user, and saved when hidden: it's at that size already. The test monitor is 1920 x 1080
         onWindowResizedByUser(window, to: CGSize(width: 960, height: 540))
         rememberScratchpadSize(appId: appId)
         assertEquals(config.scratchpads["notes"]?.widthPercent, 50)
-        #expect(!popupSizeIsChanged("notes", config.scratchpads["notes"]!))
+        assertEquals(frame(window), .kept)
+
+        // The app stops being a pop-up, and is made one again
+        let pad = config.scratchpads["notes"]!
+        config.scratchpads["notes"] = nil
+        forgetStalePopupWindows()
+        config.scratchpads["notes"] = pad
+        assertEquals(frame(window), .configured)
     }
 
     @Test func testPopupResizedInThePanelKeepsItsMiddle() {

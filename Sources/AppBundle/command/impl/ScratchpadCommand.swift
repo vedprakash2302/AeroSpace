@@ -107,8 +107,9 @@ enum PopupFrame {
 /// Takes the pop-up's window to the focused workspace, see: PopupFrame. A window whose frame isn't known goes to the middle
 /// at its size from the config
 @MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace, frame: PopupFrame = .kept) {
-    let frame = frame == .kept && popupSizeIsChanged(window.namedScratchpad?.name, scratchpad) ? .resized : frame
-    if let name = window.namedScratchpad?.name { popupConfigSizes[name] = (scratchpad.widthPercent, scratchpad.heightPercent) }
+    let name = window.namedScratchpad?.name
+    let frame = popupFrameToShow(window, name, scratchpad, asked: frame)
+    if let name { popupConfigSizes[window.windowId] = (name, scratchpad.appId, scratchpad.widthPercent, scratchpad.heightPercent) }
     // Read before the window leaves its workspace: a window that waits in a corner comes back relative to its monitor
     let current = frame == .configured ? nil : (window as? MacWindow).flatMap(currentPopupFrame)
     let area = workspace.workspaceMonitorInfo.visibleRect
@@ -124,13 +125,23 @@ enum PopupFrame {
     (window as? MacWindow)?.placeOnVisibleWorkspace(rect)
 }
 
-/// The size from the config that each pop-up was last shown at, by scratchpad name
-@MainActor private var popupConfigSizes: [String: (width: Int, height: Int)] = [:]
+/// The pop-up that each window was last shown as, and its size from the config then, by window
+@MainActor private var popupConfigSizes: [OpaqueWindowId: (name: String, appId: String, width: Int, height: Int)] = [:]
 
-/// The size of the pop-up was set since it was last shown, e.g. in Settings or in the config file: it's shown at that size
-@MainActor func popupSizeIsChanged(_ name: String?, _ scratchpad: Scratchpad) -> Bool {
-    guard let name, let last = popupConfigSizes[name] else { return false }
-    return last != (scratchpad.widthPercent, scratchpad.heightPercent)
+/// Where the window is shown, when `asked` to keep its frame. A window that wasn't shown as this pop-up yet, e.g. of an app
+/// that was just made a pop-up in Settings, goes to the middle at its size from the config. If the size was set since it
+/// was last shown, e.g. in Settings or in the config file, it's shown at that size
+@MainActor func popupFrameToShow(_ window: Window, _ name: String?, _ scratchpad: Scratchpad, asked: PopupFrame) -> PopupFrame {
+    guard asked == .kept, let name else { return asked }
+    guard let last = popupConfigSizes[window.windowId], last.name == name, last.appId == scratchpad.appId else { return .configured }
+    return (last.width, last.height) == (scratchpad.widthPercent, scratchpad.heightPercent) ? .kept : .resized
+}
+
+/// Forgets the windows of apps that aren't pop-ups anymore, and windows that are gone
+@MainActor func forgetStalePopupWindows() {
+    popupConfigSizes = popupConfigSizes.filter { windowId, last in
+        Window.get(byId: windowId) != nil && config.scratchpads[last.name]?.appId == last.appId
+    }
 }
 
 /// Where the pop-up's window is now, or comes back to from the corner, and the visible area of its monitor. Nil for a window
@@ -200,6 +211,7 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
 
 /// Takes windows of apps that just became scratchpads out of their workspaces. Apps that aren't in front are hidden
 @MainActor func syncScratchpadsAfterConfigReload() {
+    forgetStalePopupWindows()
     if isUnitTest || config.scratchpads.isEmpty { return }
     for window in MacWindow.allWindows {
         guard window.scratchpad != nil, window.lifeStatus == .alive, let workspace = window.nodeWorkspace else { continue }
@@ -353,7 +365,9 @@ struct PopupMouseGesture {
     resized.heightPercent = chosen.heightPercent ?? scratchpad.heightPercent
     if resized == scratchpad { return }
     // The pop-up is at that size already
-    popupConfigSizes[name] = (resized.widthPercent, resized.heightPercent)
+    for (windowId, last) in popupConfigSizes where last.name == name {
+        popupConfigSizes[windowId] = (name, last.appId, resized.widthPercent, resized.heightPercent)
+    }
     config.scratchpads[name] = resized // Until the config is reloaded
     if isUnitTest { return }
     // Saving rewrites the whole file. That's only done unasked to a file that Settings wrote, as it is
