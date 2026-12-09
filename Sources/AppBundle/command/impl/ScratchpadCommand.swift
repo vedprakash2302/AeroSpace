@@ -29,11 +29,12 @@ struct ScratchpadCommand: Command {
             MacApp.activateNow(nsApp) // Let the app open a window
             return .succ
         }
+        let wasHidden = nsApp.isHidden
         await showScratchpadWindow(window, scratchpad, to: focus.workspace, activating: true)
         _ = window.focusWindow()
         window.nativeFocus()
-        // If this app was shown already. See: showScratchpadWindow
-        hidePopups(otherThan: app)
+        // Done already for an app that was hidden. See: showScratchpadWindow
+        if !wasHidden { hidePopups(otherThan: app) }
         return .succ
     }
 }
@@ -205,8 +206,7 @@ func resizedPopupFrame(_ rect: Rect, to size: CGSize, in area: Rect) -> Rect {
         // after: macOS would activate yet another app meanwhile otherwise. This app is shown first, so that the screen
         // doesn't show what's behind them for a moment
         nsApp.unhide()
-        hidePopups(otherThan: window.macApp)
-        MacApp.activateNow(nsApp)
+        if hidePopups(otherThan: window.macApp) { MacApp.activateNow(nsApp) }
     } else {
         nsApp.unhide()
     }
@@ -238,12 +238,15 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     }
 }
 
-/// Hides the pop-ups that are shown, other than `app`'s. See: onNativeFocusChangedForScratchpads
-@MainActor func hidePopups(otherThan app: MacApp) {
+/// Hides the pop-ups that are shown, other than `app`'s. Returns whether there were any. See: onNativeFocusChangedForScratchpads
+@MainActor @discardableResult func hidePopups(otherThan app: MacApp) -> Bool {
+    var hidesAny = false
     for other in MacApp.allAppsMap.values where other !== app && other.isScratchpadApp && !other.nsApp.isHidden {
         rememberScratchpadSize(appId: other.rawAppBundleId)
         other.nsApp.hide()
+        hidesAny = true
     }
+    return hidesAny
 }
 
 /// Called when macOS focus moves to `nativeFocused`, before AeroSpace adopts the focus. Implements two scratchpad rules:
