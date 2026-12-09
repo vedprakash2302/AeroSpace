@@ -175,6 +175,18 @@ struct PrevTilingSlotTest {
         #expect(window2.workspaceBeforeMinimized == nil)
     }
 
+    @Test func testMinimizedWindowComesBackToItsWorkspaceAlsoOnceItWasRemoved() async throws {
+        let mail = Workspace.get(byName: "mail")
+        let window = TestWindow.new(id: 1, parent: mail.rootTilingContainer)
+        enterMacOsNativeUnconventionalState(window: window, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        _ = Workspace.get(byName: name).focusWorkspace()
+        Workspace.garbageCollectUnusedWorkspaces() // Empty now
+        let workspace = workspaceAfterMinimized(window)
+        assertEquals(workspace.name, "mail")
+        try await exitMacOsNativeUnconventionalState(window: window, prevParentKind: .tilingContainer, workspace: workspace, .nonCancellable)
+        assertEquals(window.nodeWorkspace?.name, "mail")
+    }
+
     @Test func testMinimizedPinnedWindowComesBackToTheWorkspaceItsMonitorShows() async throws {
         let workspaceA = Workspace.get(byName: "a")
         let workspaceB = Workspace.get(byName: "b")

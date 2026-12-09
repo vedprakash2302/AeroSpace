@@ -160,6 +160,7 @@ func runHeavyCompleteRefreshSession(
             try await normalizeLayoutReason()
             // A window that came back from minimized can take the focus. See: normalizeLayoutReason
             if globalFocus.windowOrNil != focusBeforeNormalizing {
+                moveStickyWindowsToVisibleWorkspaces()
                 await checkOnFocusChangedCallbacks_nonCancellable()
                 updateTrayText()
             }
