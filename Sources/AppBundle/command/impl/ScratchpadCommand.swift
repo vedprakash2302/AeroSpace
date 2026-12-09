@@ -221,7 +221,8 @@ struct PopupMouseGesture {
 /// The size of the pop-up's window as the window server has it, right away
 @MainActor func popupWindowServerSize(_ window: Window) -> CGSize? {
     guard let window = window as? MacWindow else { return nil }
-    return window.macApp.nativeWindowId(of: window.windowId).flatMap(windowServerRect)?.size
+    guard let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId) else { return nil }
+    return windowServerRectsOfUnscaledWindows([nativeWindowId])[nativeWindowId]?.size
 }
 
 /// The pop-up as it's shown over the workspace, if `window` is one

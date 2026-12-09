@@ -497,7 +497,8 @@ private func hideWindowsOfInvisibleWorkspaces(_ monitorToOptimalHideCorner: [Poi
             nativeWindowIdsToAskFor.append(nativeWindowId)
         }
     }
-    let rects = windowServerRects(nativeWindowIdsToAskFor)
+    // The windows' sizes are kept for when they're shown again
+    let rects = windowServerRectsOfUnscaledWindows(nativeWindowIdsToAskFor)
     for (window, corner) in toHide {
         let prefetchedRect = knownRects[window.windowId] ?? window.macApp.nativeWindowId(of: window.windowId).flatMap { rects[$0] }
         try await window.hideInCorner(corner, prefetchedRect: prefetchedRect)

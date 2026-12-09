@@ -231,7 +231,8 @@ private func prefetchFloatingRects(_ windows: [Window], known: [OpaqueWindowId: 
         return (window.windowId, nativeWindowId)
     }
     if toAsk.isEmpty { return [:] }
-    let rects = try await fetchWindowServerRectsAsync(toAsk.map(\.nativeWindowId), cm)
+    // The frames are kept, e.g. for the desk to restore
+    let rects = try await fetchWindowServerRectsAsync(toAsk.map(\.nativeWindowId), cm, fetch: windowServerRectsOfUnscaledWindows)
     try checkCancellation(cm)
     var result: [OpaqueWindowId: Rect] = [:]
     for (windowId, nativeWindowId) in toAsk {

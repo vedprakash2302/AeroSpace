@@ -303,7 +303,7 @@ final class MacWindow: Window {
     /// is resized. From the app if a frame change is queued for the window: the app answers after it applies it
     @MainActor override func getQuickRect(_ cm: CancellationMode) async throws -> Rect? {
         if !macApp.hasPendingFrameChange(windowId), let nativeWindowId = macApp.nativeWindowId(of: windowId),
-           let rect = windowServerRect(nativeWindowId)
+           let rect = windowServerRectsOfUnscaledWindows([nativeWindowId])[nativeWindowId]
         {
             return rect
         }
