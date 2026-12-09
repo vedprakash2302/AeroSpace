@@ -493,7 +493,7 @@ private struct PopupSizePopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("\(appName) Pop-up Size").font(.headline)
-            Text("Summons centered over your current workspace without switching rooms. Press its shortcut again or click away to hide.")
+            Text("Summons over your current workspace, where you left it, without switching rooms. Press its shortcut again or click away to hide.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

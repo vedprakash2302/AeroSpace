@@ -109,7 +109,7 @@ struct ScratchpadTest {
         assertEquals(scratchpadWithChosenSize("notes")?.widthPercent, 80)
     }
 
-    @Test func testPopupResizedWithTheMouseGoesBackToTheMiddle() async throws {
+    @Test func testPopupResizedWithTheMouseStaysWhereItIs() async throws {
         let (window, appId) = shownPopupForMouseTests()
         var size = CGSize(width: 960, height: 540)
         onLeftMouseDown(size: { _ in size })
@@ -119,12 +119,37 @@ struct ScratchpadTest {
         let gesture = try #require(takePopupMouseGesture())
         await finishPopupMouseGesture(gesture, size: { _ in size }, delay: .zero)
 
-        // The test monitor is 1920 x 1080
-        assertEquals(try await window.getAxRect(.nonCancellable)?.topLeftCorner, Point(x: 580, y: 270))
+        // Not centered: the user can center it, e.g. with `center`
+        assertEquals(try await window.getAxRect(.nonCancellable)?.topLeftCorner, Point(x: 480, y: 270))
         assertEquals(scratchpadWithChosenSize("notes"), Scratchpad(appId: appId, widthPercent: 40, heightPercent: 50))
         // Only the width was dragged. The height is the config's, whatever size the app keeps the window at
         config.scratchpads["notes"]?.heightPercent = 80
         assertEquals(scratchpadWithChosenSize("notes")?.heightPercent, 80)
+    }
+
+    @Test func testPopupComesBackWhereItWas() {
+        let area = Rect(topLeftX: 0, topLeftY: 25, width: 1920, height: 1055)
+        let rect = Rect(topLeftX: 100, topLeftY: 200, width: 800, height: 600)
+        // On the same monitor: as it was
+        let kept = keptPopupFrame(rect, from: area, in: area)
+        assertEquals(kept.topLeftCorner, rect.topLeftCorner)
+        assertEquals(kept.size, rect.size)
+        // On another monitor: at the same place relative to it
+        let other = Rect(topLeftX: 1920, topLeftY: 0, width: 3840, height: 2110)
+        let moved = keptPopupFrame(rect, from: area, in: other)
+        assertEquals(moved.topLeftCorner, Point(x: 2120, y: 350))
+        assertEquals(moved.size, CGSize(width: 1600, height: 1200))
+        // Partly off the screen: inside it
+        let off = keptPopupFrame(Rect(topLeftX: 1500, topLeftY: -50, width: 800, height: 2000), from: area, in: area)
+        assertEquals(off.topLeftCorner, Point(x: 1120, y: 25))
+        assertEquals(off.size, CGSize(width: 800, height: 1055))
+    }
+
+    @Test func testPopupResizedInThePanelKeepsItsMiddle() {
+        let area = Rect(topLeftX: 0, topLeftY: 0, width: 1920, height: 1080)
+        let resized = resizedPopupFrame(Rect(topLeftX: 100, topLeftY: 200, width: 800, height: 600), to: CGSize(width: 1000, height: 400), in: area)
+        assertEquals(resized.topLeftCorner, Point(x: 0, y: 300))
+        assertEquals(resized.size, CGSize(width: 1000, height: 400))
     }
 
     @Test func testPopupMovedWithTheMouseStaysWhereItIs() async throws {

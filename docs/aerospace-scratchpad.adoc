@@ -21,7 +21,8 @@ aerospace scratchpad [-h|--help] <name>
 
 A scratchpad app lives only in the scratchpad.
 It's never tiled into a workspace and it doesn't participate in `on-window-detected` callbacks.
-It's hidden until summoned, then shown floating and centered over the focused workspace.
+It's hidden until summoned, then shown floating over the focused workspace, where it was when it was hidden, at the size it had.
+A new window of the app is shown in the middle of the monitor, at its size from the config.
 It's hidden again as soon as another app is focused, or when the command is run again.
 
 * If the app isn't running, the command launches it
@@ -33,10 +34,10 @@ It never switches workspaces.
 While it's hidden, it isn't on any workspace for you: the menu bar and Settings don't list it, and `list-workspaces --empty` treats a workspace with only hidden pop-ups as empty.
 Hiding the app the macOS way (cmd-h) dismisses it.
 
-A pop-up keeps the size you give it with xref:commands.adoc#resize[resize] or the mouse: when it's hidden, the size is saved as its `width-percent` and `height-percent` in the config.
+A pop-up keeps the size you give it with xref:commands.adoc#resize[resize] or the mouse: when it's hidden, the size is saved as its `width-percent` and `height-percent` in the config, for its new windows.
 Only a config that the Settings window writes is saved this way, as saving rewrites the whole file.
 With a config of your own, the size is kept until the config is reloaded.
-Once you let go of the mouse after resizing a pop-up, it goes back to the middle of the monitor at its new size.
+To put a pop-up back in the middle of the monitor, use xref:commands.adoc#center[center].
 
 Scratchpads are defined in the config:
 

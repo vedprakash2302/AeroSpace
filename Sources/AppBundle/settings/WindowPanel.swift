@@ -300,7 +300,7 @@ final class WindowPanelState: ObservableObject {
         if placement == .popup {
             guard let name = popupName, let pad = model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
             config.scratchpads[name] = pad
-            if let window = Window.get(byId: windowId) { summonScratchpadWindow(window, pad, to: globalFocus.workspace) }
+            if let window = Window.get(byId: windowId) { summonScratchpadWindow(window, pad, to: globalFocus.workspace, frame: .configured) }
             problem = nil
         } else {
             for (name, pad) in config.scratchpads where pad.appId == app.appId {
@@ -518,7 +518,7 @@ private struct PopupSizeControls: View {
                 model.edit { $0.setScratchpad(name, pad) }
                 config.scratchpads[name] = pad // Until the saved config is reloaded
                 if let window = Window.get(byId: windowId), let workspace = window.nodeWorkspace {
-                    summonScratchpadWindow(window, pad, to: workspace)
+                    summonScratchpadWindow(window, pad, to: workspace, frame: .resized)
                 }
             },
         )

@@ -2,7 +2,7 @@ import AppKit
 import Common
 
 /// A scratchpad app lives only in the scratchpad: it's hidden (macOS native hide) until summoned, then shown floating
-/// and centered over the focused workspace, and hidden again once something else is focused. See: ScratchpadCommand
+/// over the focused workspace, where it was (see: PopupFrame), and hidden again once something else is focused. See: ScratchpadCommand
 struct Scratchpad: Withable, Equatable {
     var appId: String = ""
     var widthPercent: Int = 70

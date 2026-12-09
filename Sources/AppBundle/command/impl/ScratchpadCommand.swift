@@ -94,12 +94,74 @@ extension Workspace {
     window.bindAsFloatingWindow(to: workspace)
 }
 
-@MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace) {
-    forgetFloatingFill(window) // At its size again
+/// Where a summoned pop-up goes
+enum PopupFrame {
+    /// Where it was when it was hidden, at the size it had: the user may have moved or resized it
+    case kept
+    /// In the middle of the monitor, at its size from the config, e.g. a new window
+    case configured
+    /// Where it was, at its size from the config, around its middle, e.g. once the size is changed in the window panel
+    case resized
+}
+
+/// Takes the pop-up's window to the focused workspace, see: PopupFrame. A window whose frame isn't known goes to the middle
+/// at its size from the config
+@MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace, frame: PopupFrame = .kept) {
+    // Read before the window leaves its workspace: a window that waits in a corner comes back relative to its monitor
+    let current = frame == .configured ? nil : (window as? MacWindow).flatMap(currentPopupFrame)
+    let area = workspace.workspaceMonitorInfo.visibleRect
+    let configured = scratchpadFrame(scratchpad, monitorVisibleRect: area)
+    let rect: Rect = switch (frame, current) {
+        case (.kept, let current?): keptPopupFrame(current.rect, from: current.area, in: area)
+        case (.resized, let current?): resizedPopupFrame(keptPopupFrame(current.rect, from: current.area, in: area), to: configured.size, in: area)
+        default: configured
+    }
+    // Back at the size it had, a pop-up that filled the screen still does
+    if frame != .kept || current == nil { forgetFloatingFill(window) }
     moveScratchpadWindow(window, to: workspace)
-    let monitor = workspace.workspaceMonitorInfo
-    let frame = scratchpadFrame(scratchpad, monitorVisibleRect: monitor.visibleRect)
-    (window as? MacWindow)?.placeOnVisibleWorkspace(frame)
+    (window as? MacWindow)?.placeOnVisibleWorkspace(rect)
+}
+
+/// Where the pop-up's window is now, or comes back to from the corner, and the visible area of its monitor. Nil for a window
+/// that isn't floating, e.g. a tiled window of an app that just became a pop-up
+@MainActor private func currentPopupFrame(_ window: MacWindow) -> (rect: Rect, area: Rect)? {
+    if window.parent is TilingContainer { return nil }
+    if window.isHiddenInCorner {
+        guard let monitor = window.nodeWorkspace?.workspaceMonitorInfo,
+              let rect = window.floatingFrameAfterUnhide(monitorRect: monitor.rect)
+        else { return nil }
+        return (rect, monitor.visibleRect)
+    }
+    // Also while its app is hidden. Not while Mission Control shows thumbnails
+    guard let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId),
+          let rect = windowServerRectsOfUnscaledWindows([nativeWindowId])[nativeWindowId]
+    else { return nil }
+    return (rect, rect.center.monitorApproximation.visibleRect)
+}
+
+/// `rect` on a monitor whose visible area is `source`, at the same place relative to `area`, and inside it
+func keptPopupFrame(_ rect: Rect, from source: Rect, in area: Rect) -> Rect {
+    let moved = source.topLeftCorner == area.topLeftCorner && source.size == area.size
+        ? rect
+        : RelativeRect(rect, in: source).toAbsolute(in: area)
+    let width = min(moved.width.rounded(), area.width)
+    let height = min(moved.height.rounded(), area.height)
+    return Rect(
+        topLeftX: moved.topLeftX.coerce(in: area.minX ... max(area.minX, area.maxX - width)).rounded(),
+        topLeftY: moved.topLeftY.coerce(in: area.minY ... max(area.minY, area.maxY - height)).rounded(),
+        width: width,
+        height: height,
+    )
+}
+
+/// `rect` at `size`, around its middle, inside `area`
+func resizedPopupFrame(_ rect: Rect, to size: CGSize, in area: Rect) -> Rect {
+    let center = rect.center
+    return keptPopupFrame(
+        Rect(topLeftX: center.x - size.width / 2, topLeftY: center.y - size.height / 2, width: size.width, height: size.height),
+        from: area,
+        in: area,
+    )
 }
 
 /// Summons the window, and shows its app if it's hidden. The app is shown only once the window is in place: macOS slides a
@@ -196,7 +258,7 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
 }
 
 /// A press of the left mouse button while a pop-up is shown. If the pop-up has another size once the button goes up, the
-/// user resized it: it goes back to the middle at its new size, like it's summoned
+/// user resized it: that size is remembered. See: rememberScratchpadSize
 struct PopupMouseGesture {
     let number: Int
     let windowId: OpaqueWindowId
@@ -262,13 +324,10 @@ struct PopupMouseGesture {
     // resize it, though the window server tells another size until Mission Control is gone
     guard let resizedDuring = lastResizeNotification[gesture.windowId], resizedDuring >= gesture.number else { return }
     guard TrayMenuModel.shared.isEnabled, let window = shownPopup(Window.get(byId: gesture.windowId)),
-          let workspace = window.nodeWorkspace, let size = await size(window), size != gesture.startSize
+          let size = await size(window), size != gesture.startSize
     else { return } // E.g. the window was moved by its title bar, or clicked
     // Only the sides that the user dragged. The other one can be at the app's minimum size, which isn't a choice
     onWindowResizedByUser(window, to: size, width: size.width != gesture.startSize.width, height: size.height != gesture.startSize.height)
-    // The user pressed the button again meanwhile, e.g. to drag the window: where it goes is up to that gesture
-    if gesture.number != mouseGestureNumber { return }
-    centerFloatingWindow(window, size: size, on: workspace)
 }
 
 /// Keeps the size that the user gave the pop-up of `appId`, with `resize` or the mouse, as its size in the config: it's

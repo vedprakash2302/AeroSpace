@@ -260,7 +260,7 @@ private struct AppShortcutRowView: View {
     }
 
     private func subtitle(behavior: AppBehavior) -> String {
-        if item.isPopup { return "Summons centered over current workspace" }
+        if item.isPopup { return "Summons over current workspace" }
         if behavior.placement == .pin { return "Pinned · on every workspace" }
         if let ws = behavior.workspace { return "Workspace \(ws) · launches if closed" }
         return "Launches if closed"
