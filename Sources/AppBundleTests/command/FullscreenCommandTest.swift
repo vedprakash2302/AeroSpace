@@ -44,6 +44,20 @@ struct FullscreenCommandTest {
         assertEquals(rect.topLeftCorner, Point(x: 300, y: 300)) // Where it was most recently
     }
 
+    @Test func testWindowThatKeepsItsSizeGoesBackToo() async throws {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 100, topLeftY: 120, width: 400, height: 300))
+        window.maxSizeForTests = CGSize(width: 400, height: 300) // E.g. a dialog: it can be moved, but not resized
+        _ = window.focusWindow()
+
+        await parseCommand("fullscreen").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        var rect = try #require(try await window.getAxRect(.nonCancellable))
+        assertEquals(rect.topLeftCorner, Point(x: 0, y: 0))
+        await parseCommand("fullscreen").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        rect = try #require(try await window.getAxRect(.nonCancellable))
+        assertEquals(rect.topLeftCorner, Point(x: 100, y: 120))
+    }
+
     @Test func testAppCanKeepAFilledWindowABitSmaller() {
         let filled = Rect(topLeftX: 0, topLeftY: 0, width: 1920, height: 1080)
         #expect(isStillFilled(Rect(topLeftX: 0, topLeftY: 0, width: 1912, height: 1066), filled: filled))

@@ -8,6 +8,7 @@ final class TestWindow: Window, CustomStringConvertible {
     var titleForTests: String? = nil
     /// Like an app that keeps its window at least this big
     var minSizeForTests: CGSize? = nil
+    var maxSizeForTests: CGSize? = nil
 
     @MainActor
     private init(_ id: OpaqueWindowId, _ parent: NonLeafTreeNodeObject, _ adaptiveWeight: CGFloat, _ rect: Rect?, _ app: TestApp) {
@@ -57,7 +58,13 @@ final class TestWindow: Window, CustomStringConvertible {
         let topLeft = topLeft ?? old.topLeftCorner
         let size = size ?? CGSize(width: old.width, height: old.height)
         let minSize = minSizeForTests ?? .zero
-        _rect = Rect(topLeftX: topLeft.x, topLeftY: topLeft.y, width: max(size.width, minSize.width), height: max(size.height, minSize.height))
+        let maxSize = maxSizeForTests ?? CGSize(width: CGFloat.infinity, height: CGFloat.infinity)
+        _rect = Rect(
+            topLeftX: topLeft.x,
+            topLeftY: topLeft.y,
+            width: min(max(size.width, minSize.width), maxSize.width),
+            height: min(max(size.height, minSize.height), maxSize.height),
+        )
     }
 
     override func isMacosFullscreen(_ cm: CancellationMode) async throws -> Bool { isMacosFullscreenForTest }

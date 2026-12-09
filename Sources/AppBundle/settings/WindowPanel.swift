@@ -215,7 +215,7 @@ final class WindowPanelState: ObservableObject {
         workspace = window.nodeWorkspace?.name ?? ""
         isFloating = window.isFloating
         isSticky = window.isSticky
-        isFullscreen = window.isFullscreen || isFilledFloating
+        isFullscreen = window.isFullscreen || (isFilledFloating && window.isFloating)
         extraWindow = window.extraWindow
     }
 
