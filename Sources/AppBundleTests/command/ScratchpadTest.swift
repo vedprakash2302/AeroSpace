@@ -182,6 +182,22 @@ struct ScratchpadTest {
         assertEquals(frame(window), .configured)
     }
 
+    @Test func testPopupActivatedOnItsWorkspaceIsPlacedTheFirstTime() {
+        let appId = TestApp.shared.rawAppBundleId!
+        config.scratchpads["notes"] = Scratchpad(appId: appId, widthPercent: 50, heightPercent: 50)
+        forgetChosenScratchpadSize("notes")
+        // E.g. the app was just made a pop-up in Settings, and its icon in the Dock is clicked
+        let window = TestWindow.new(id: 1, parent: Workspace.get(byName: name).floatingWindowsContainer)
+        _ = window.focusWindow()
+        onNativeFocusChangedForScratchpads(from: nil, to: window)
+        assertEquals(popupFrameToShow(window, "notes", config.scratchpads["notes"]!, asked: .kept), .kept) // It was placed
+
+        // Its size is set in Settings meanwhile
+        config.scratchpads["notes"]?.widthPercent = 80
+        onNativeFocusChangedForScratchpads(from: nil, to: window)
+        assertEquals(popupFrameToShow(window, "notes", config.scratchpads["notes"]!, asked: .kept), .kept)
+    }
+
     @Test func testPopupResizedInThePanelKeepsItsMiddle() {
         let area = Rect(topLeftX: 0, topLeftY: 0, width: 1920, height: 1080)
         let resized = resizedPopupFrame(Rect(topLeftX: 100, topLeftY: 200, width: 800, height: 600), to: CGSize(width: 1000, height: 400), in: area)

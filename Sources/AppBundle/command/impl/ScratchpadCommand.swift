@@ -109,6 +109,7 @@ enum PopupFrame {
 @MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace, frame: PopupFrame = .kept) {
     let name = window.namedScratchpad?.name
     let frame = popupFrameToShow(window, name, scratchpad, asked: frame)
+    forgetStalePopupWindows()
     if let name { popupConfigSizes[window.windowId] = (name, scratchpad.appId, scratchpad.widthPercent, scratchpad.heightPercent) }
     // Read before the window leaves its workspace: a window that waits in a corner comes back relative to its monitor
     let current = frame == .configured ? nil : (window as? MacWindow).flatMap(currentPopupFrame)
@@ -231,7 +232,10 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
 @MainActor func onNativeFocusChangedForScratchpads(from prevNativeFocused: Window?, to nativeFocused: Window?) {
     if let nativeFocused, let scratchpad = nativeFocused.scratchpad {
         let workspace = globalFocus.workspace
-        if !(nativeFocused.isFloating && nativeFocused.nodeWorkspace == workspace) {
+        // Already shown here, where it stays. Unless it wasn't shown as the pop-up yet, or its size was set since
+        let isInPlace = nativeFocused.isFloating && nativeFocused.nodeWorkspace == workspace &&
+            popupFrameToShow(nativeFocused, nativeFocused.namedScratchpad?.name, scratchpad, asked: .kept) == .kept
+        if !isInPlace {
             summonScratchpadWindow(nativeFocused, scratchpad, to: workspace)
         }
     }
