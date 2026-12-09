@@ -29,9 +29,13 @@ import Common
     try await validateStillPopups()
 }
 
-/// A minimized window comes back to the workspace it was on. Focusing it, e.g. from the Dock, goes there
+/// A minimized window comes back to the workspace it was on. Focusing it, e.g. from the Dock, goes there. A pinned window
+/// follows its monitor: it comes back to the workspace that the monitor shows
 @MainActor func workspaceAfterMinimized(_ window: Window) -> Workspace {
-    window.workspaceBeforeMinimized.flatMap { name in Workspace.all.first { $0.name == name } } ?? globalFocus.workspace
+    guard let workspace = window.workspaceBeforeMinimized.flatMap({ name in Workspace.all.first { $0.name == name } }) else {
+        return globalFocus.workspace
+    }
+    return window.isSticky ? workspace.workspaceMonitorInfo.visibleWorkspace : workspace
 }
 
 @MainActor private func validateStillPopups() async throws {

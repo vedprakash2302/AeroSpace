@@ -175,6 +175,16 @@ struct PrevTilingSlotTest {
         #expect(window2.workspaceBeforeMinimized == nil)
     }
 
+    @Test func testMinimizedPinnedWindowComesBackToTheWorkspaceItsMonitorShows() async throws {
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let pinned = TestWindow.new(id: 1, parent: workspaceA.floatingWindowsContainer)
+        pinned.isSticky = true
+        enterMacOsNativeUnconventionalState(window: pinned, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        _ = workspaceB.focusWorkspace() // The test monitor shows workspace b now
+        assertEquals(workspaceAfterMinimized(pinned), workspaceB)
+    }
+
     @Test func testWindowMovedByMinimizeCommandReturnsToItsSlot() async throws {
         let workspace = Workspace.get(byName: name)
         var window1: Window!

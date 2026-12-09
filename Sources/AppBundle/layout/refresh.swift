@@ -156,7 +156,13 @@ func runHeavyCompleteRefreshSession(
 
             updateTrayText()
             SecureInputPanel.shared.refresh()
+            let focusBeforeNormalizing = globalFocus.windowOrNil
             try await normalizeLayoutReason()
+            // A window that came back from minimized can take the focus. See: normalizeLayoutReason
+            if globalFocus.windowOrNil != focusBeforeNormalizing {
+                await checkOnFocusChangedCallbacks_nonCancellable()
+                updateTrayText()
+            }
             try await restoreDeskIfDisplaysChanged()
             if shouldLayoutWorkspaces {
                 do {
