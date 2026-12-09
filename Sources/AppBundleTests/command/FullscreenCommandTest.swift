@@ -58,6 +58,28 @@ struct FullscreenCommandTest {
         assertEquals(rect.topLeftCorner, Point(x: 100, y: 120))
     }
 
+    @Test func testWindowThatKeepsItsSizeIsStillFilledOnAnotherMonitor() {
+        // Filled on a 1920 x 1080 monitor, where the app kept it at 1440 x 900
+        let big = Rect(topLeftX: 0, topLeftY: 0, width: 1920, height: 1080)
+        let filled = Rect(topLeftX: 0, topLeftY: 0, width: 1440, height: 900)
+        let fill = FloatingFill(
+            number: 1,
+            previous: RelativeRect(Rect(topLeftX: 100, topLeftY: 100, width: 800, height: 600), in: big),
+            filled: RelativeRect(filled, in: big),
+            filledSize: filled.size,
+            noOuterGaps: true,
+        )
+        #expect(isStillFilled(filled, fill, area: big, target: big))
+        // Moved to a monitor whose visible area is just as big as the window, at its size
+        let small = Rect(topLeftX: 1920, topLeftY: 100, width: 1440, height: 900)
+        #expect(isStillFilled(small, fill, area: small, target: small))
+        // Moved to a bigger monitor, at its size
+        let wide = Rect(topLeftX: -2560, topLeftY: 0, width: 2560, height: 1440)
+        #expect(isStillFilled(Rect(topLeftX: -2560, topLeftY: 0, width: 1440, height: 900), fill, area: wide, target: wide))
+        // Made small by the user
+        #expect(!isStillFilled(Rect(topLeftX: 1920 + 300, topLeftY: 400, width: 600, height: 400), fill, area: small, target: small))
+    }
+
     @Test func testAppCanKeepAFilledWindowABitSmaller() {
         let filled = Rect(topLeftX: 0, topLeftY: 0, width: 1920, height: 1080)
         #expect(isStillFilled(Rect(topLeftX: 0, topLeftY: 0, width: 1912, height: 1066), filled: filled))
