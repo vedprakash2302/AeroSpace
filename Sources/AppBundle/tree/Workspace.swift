@@ -73,7 +73,11 @@ final class Workspace: TreeNode, NonLeafTreeNodeObject, Hashable, Comparable {
         for workspace in garbage {
             // Hidden pop-ups don't keep the workspace. They wait with the focused workspace, which they're shown over anyway
             for window in workspace.allLeafWindowsRecursive {
-                window.bind(to: focus.workspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
+                if window.parent is MacosHiddenAppsWindowsContainer {
+                    window.bind(to: focus.workspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
+                } else {
+                    window.bindAsFloatingWindow(to: focus.workspace)
+                }
             }
             workspaceNameToWorkspace.removeValue(forKey: workspace.name)
             workspace.unbindFromParent()

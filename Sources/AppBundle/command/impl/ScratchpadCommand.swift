@@ -63,7 +63,13 @@ extension Window {
     /// A hidden pop-up stays in the workspace where it was last shown, but it isn't on that workspace for the user: it's
     /// shown over whichever workspace is focused when it's summoned
     @MainActor var isHiddenPopup: Bool {
-        parent is MacosHiddenAppsWindowsContainer && scratchpad != nil
+        guard scratchpad != nil else { return false }
+        return switch parent {
+            case is MacosHiddenAppsWindowsContainer: true
+            // With automatically-unhide-macos-hidden-apps, windows of hidden apps stay where they are
+            case is FloatingWindowsContainer: (app as? MacApp)?.nsApp.isHidden == true
+            default: false
+        }
     }
 }
 
