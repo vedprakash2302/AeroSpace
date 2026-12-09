@@ -30,7 +30,7 @@ It's hidden again as soon as another app is focused, or when the command is run 
 
 Activating the app in any other way (cmd-tab, Dock, a launcher's app hotkey) summons it in the same way.
 It never switches workspaces.
-While it's hidden, it isn't on any workspace for you: the menu bar and Settings don't list it, and it doesn't keep a workspace from being empty.
+While it's hidden, it isn't on any workspace for you: the menu bar and Settings don't list it, and `list-workspaces --empty` treats a workspace with only hidden pop-ups as empty.
 Hiding the app the macOS way (cmd-h) dismisses it.
 
 A pop-up keeps the size you give it with xref:commands.adoc#resize[resize] or the mouse: when it's hidden, the size is saved as its `width-percent` and `height-percent` in the config.

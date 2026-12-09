@@ -79,8 +79,8 @@ extension Workspace {
         allLeafWindowsRecursive.filter { !$0.isHiddenPopup }
     }
 
-    /// No windows, or only hidden pop-ups. A workspace that isn't effectively empty keeps its windows, though. See:
-    /// garbageCollectUnusedWorkspaces
+    /// No windows, or only hidden pop-ups, as the user sees it. The workspace isn't removed while it has them, though: they
+    /// would have to go to another workspace, where they'd be focused or closed along with its windows
     @MainActor var isEmptyForUser: Bool {
         allLeafWindowsRecursive.allSatisfy(\.isHiddenPopup)
     }
