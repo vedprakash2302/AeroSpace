@@ -22,8 +22,10 @@ private let deskMemorySaveDelay: Duration = .seconds(2)
     monitors.map { "\($0.displayId) \($0.rect.logDescription)" }.sorted().joined(separator: ", ")
 }
 
+/// macOS may move windows while the displays wake up, without telling that the displays changed
 @MainActor func onDisplaysWoke() {
     displaysChangedSinceRestore = true
+    scheduleRefreshOnceDisplaysSettle()
 }
 
 private var deskMemoryFileUrl: URL {
@@ -53,9 +55,13 @@ private var deskMemoryFileUrl: URL {
 }
 
 @MainActor func onDisplayConfigurationChanged() {
-    lastDisplayChange = .now
     if displaysSignature(globalUnsortedMonitorInfos) != restoredDisplays { displaysChangedSinceRestore = true }
     eventLog("Displays changed: \(monitorsLogDescription)")
+    scheduleRefreshOnceDisplaysSettle()
+}
+
+@MainActor private func scheduleRefreshOnceDisplaysSettle() {
+    lastDisplayChange = .now
     Task.startUnstructured { @MainActor in
         try await Task.sleep(for: deskSettleDelay)
         if isDisplayConfigurationSettled {
@@ -152,7 +158,8 @@ struct RememberedDesk {
 /// Records the arrangement of the current desk. Must be called after the layout, so that floating window frames are fresh
 @MainActor func recordDeskState() {
     if isUnitTest { return }
-    guard let currentDeskKey, isDisplayConfigurationSettled else { return }
+    // Windows that macOS may have moved aren't recorded before they're put back
+    guard let currentDeskKey, isDisplayConfigurationSettled, !displaysChangedSinceRestore else { return }
     let monitors = globalUnsortedMonitorInfos
     guard computeDeskKey(monitors) == currentDeskKey else { return } // Displays changed, but not yet restored
 

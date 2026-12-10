@@ -47,9 +47,10 @@ private func openEventLogFile(day: String) -> (day: String, handle: FileHandle)?
 }
 
 private func deleteOldEventLogs(now: Date) {
-    let urls = (try? FileManager.default.contentsOfDirectory(at: eventLogDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+    let urls = (try? FileManager.default.contentsOfDirectory(at: eventLogDir, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])) ?? []
     for url in urls where url.lastPathComponent.hasPrefix(eventLogFilePrefix) && url.pathExtension == "log" {
-        guard let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { continue }
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+              values.isRegularFile == true, let modified = values.contentModificationDate else { continue }
         if now.timeIntervalSince(modified) > eventLogRetention {
             try? FileManager.default.removeItem(at: url)
         }
