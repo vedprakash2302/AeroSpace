@@ -15,19 +15,22 @@ func unlockedSession() -> Bool {
         session["CGSSessionScreenIsLocked"] as? Bool != true
 }
 
+let launchArguments: [String] = {
+    let environment = ProcessInfo.processInfo.environment
+    var arguments = environment["AEROMAN_RELAUNCH_CONFIG"].map { ["--config-path", $0] } ?? []
+    if environment["AEROMAN_RELAUNCH_READ_ONLY"] == "1" { arguments.append("--read-only") }
+    return arguments
+}()
+
 func launchApp(_ url: URL) async throws {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = false
     configuration.createsNewApplicationInstance = true
-    if let config = ProcessInfo.processInfo.environment["AEROMAN_RELAUNCH_CONFIG"] {
-        configuration.arguments = ["--config-path", config]
-    }
-    if ProcessInfo.processInfo.environment["AEROMAN_RELAUNCH_READ_ONLY"] == "1" {
-        configuration.arguments.append("--read-only")
-    }
+    configuration.arguments = launchArguments
     // Aeroman gets this process's environment, and passes it on to the apps that it launches. So it starts with what it gets
-    // at login, rather than e.g. the variables of a terminal in an Electron app, or the ones that `swift` sets for this script
-    let kept: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"]
+    // at login, rather than e.g. the variables of a terminal in an Electron app, or the ones that `swift` sets for this script.
+    // XDG_CONFIG_HOME is kept: it tells where the config is
+    let kept: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING", "XDG_CONFIG_HOME"]
     for name in ProcessInfo.processInfo.environment.keys where !kept.contains(name) { unsetenv(name) }
     setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 1)
     let _: NSRunningApplication = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
