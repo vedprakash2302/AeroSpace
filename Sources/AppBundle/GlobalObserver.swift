@@ -120,7 +120,13 @@ enum GlobalObserver {
             (NSWorkspace.screensDidSleepNotification, "The displays went to sleep"),
             (NSWorkspace.screensDidWakeNotification, "The displays woke up"),
         ] {
-            nc.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { eventLog(event) } }
+            let isDisplaysWake = name == NSWorkspace.screensDidWakeNotification
+            nc.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    eventLog(event)
+                    if isDisplaysWake { onDisplaysWoke() }
+                }
+            }
         }
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,

@@ -11,9 +11,20 @@ private let deskMemorySaveDelay: Duration = .seconds(2)
 @MainActor private var currentDeskKey: String? = nil
 @MainActor private var lastDisplayChange: ContinuousClock.Instant? = nil
 @MainActor private var saveDeskMemoryJob: Task<(), any Error>? = nil
-/// The displays changed since the desk was last restored. macOS may have moved windows meanwhile, also when the same
-/// displays come back, e.g. once the lid is closed and opened again
+/// The displays changed since the desk was last restored, or woke up. macOS may have moved windows meanwhile, also when the
+/// same displays come back, e.g. once the lid is closed and opened again. Not when only the visible area changed, e.g. the
+/// menu bar was set to hide
 @MainActor private var displaysChangedSinceRestore = false
+/// The displays and their frames when the desk was last restored
+@MainActor private var restoredDisplays: String? = nil
+
+@MainActor private func displaysSignature(_ monitors: [MonitorInfo]) -> String {
+    monitors.map { "\($0.displayId) \($0.rect.logDescription)" }.sorted().joined(separator: ", ")
+}
+
+@MainActor func onDisplaysWoke() {
+    displaysChangedSinceRestore = true
+}
 
 private var deskMemoryFileUrl: URL {
     appStateDir.appending(path: "desk-memory.json")
@@ -43,7 +54,7 @@ private var deskMemoryFileUrl: URL {
 
 @MainActor func onDisplayConfigurationChanged() {
     lastDisplayChange = .now
-    displaysChangedSinceRestore = true
+    if displaysSignature(globalUnsortedMonitorInfos) != restoredDisplays { displaysChangedSinceRestore = true }
     eventLog("Displays changed: \(monitorsLogDescription)")
     Task.startUnstructured { @MainActor in
         try await Task.sleep(for: deskSettleDelay)
@@ -98,6 +109,7 @@ struct RememberedDesk {
     let isSameDesk = key == currentDeskKey
     if isSameDesk && !displaysChangedSinceRestore { return }
     displaysChangedSinceRestore = false
+    restoredDisplays = displaysSignature(monitors)
     forgetRequestedFramesOfAllWindows()
     if isSameDesk {
         // The same displays came back. Floating windows go back to where they were, the layout puts the tiled ones back
