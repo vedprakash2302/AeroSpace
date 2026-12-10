@@ -25,6 +25,11 @@ func launchApp(_ url: URL) async throws {
     if ProcessInfo.processInfo.environment["AEROMAN_RELAUNCH_READ_ONLY"] == "1" {
         configuration.arguments.append("--read-only")
     }
+    // Aeroman gets this process's environment, and passes it on to the apps that it launches. So it starts with what it gets
+    // at login, rather than e.g. the variables of a terminal in an Electron app, or the ones that `swift` sets for this script
+    let kept: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"]
+    for name in ProcessInfo.processInfo.environment.keys where !kept.contains(name) { unsetenv(name) }
+    setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 1)
     let _: NSRunningApplication = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
 }
 
