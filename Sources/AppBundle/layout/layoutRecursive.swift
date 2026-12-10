@@ -115,6 +115,7 @@ extension Window {
 
             setAxFrame(Point(x: newX, y: newY), nil)
             lastObservedFloatingRect = Rect(topLeftX: newX, topLeftY: newY, width: windowWidth, height: windowHeight)
+            eventLog("\(logDescription) was on another display at \(windowRect.logDescription), moved to workspace \(workspace.name)'s at \(lastObservedFloatingRect?.logDescription ?? "")")
         }
         if isFullscreen {
             layoutFullscreen(context)

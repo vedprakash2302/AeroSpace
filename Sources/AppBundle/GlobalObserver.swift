@@ -114,6 +114,14 @@ enum GlobalObserver {
         nc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: onNotif)
         nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main, using: onNotif)
         nc.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main, using: onSessionDidBecomeActive)
+        for (name, event) in [
+            (NSWorkspace.willSleepNotification, "The Mac goes to sleep"),
+            (NSWorkspace.didWakeNotification, "The Mac woke up"),
+            (NSWorkspace.screensDidSleepNotification, "The displays went to sleep"),
+            (NSWorkspace.screensDidWakeNotification, "The displays woke up"),
+        ] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { eventLog(event) } }
+        }
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,

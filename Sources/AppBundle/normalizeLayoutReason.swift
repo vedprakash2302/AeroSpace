@@ -21,6 +21,9 @@ import Common
     for window in minimized {
         // Only once it comes back: a workspace that was removed is created again for it
         let workspace = windowStates[window.windowId] == .nativeMinimized ? globalFocus.workspace : workspaceAfterMinimized(window)
+        if windowStates[window.windowId] != .nativeMinimized {
+            eventLog("\(window.logDescription) is no longer minimized, back to workspace \(workspace.name)")
+        }
         try await _normalizeLayoutReason(workspace: workspace, windows: [window], windowStates, hiddenApps)
         // Brought back by the user, e.g. from the Dock: macOS focused it while it was minimized, which AeroSpace couldn't
         // follow then. See: updateFocusCache

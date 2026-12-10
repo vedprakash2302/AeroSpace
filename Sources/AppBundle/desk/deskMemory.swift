@@ -11,6 +11,9 @@ private let deskMemorySaveDelay: Duration = .seconds(2)
 @MainActor private var currentDeskKey: String? = nil
 @MainActor private var lastDisplayChange: ContinuousClock.Instant? = nil
 @MainActor private var saveDeskMemoryJob: Task<(), any Error>? = nil
+/// The displays changed since the desk was last restored. macOS may have moved windows meanwhile, also when the same
+/// displays come back, e.g. once the lid is closed and opened again
+@MainActor private var displaysChangedSinceRestore = false
 
 private var deskMemoryFileUrl: URL {
     appStateDir.appending(path: "desk-memory.json")
@@ -40,6 +43,8 @@ private var deskMemoryFileUrl: URL {
 
 @MainActor func onDisplayConfigurationChanged() {
     lastDisplayChange = .now
+    displaysChangedSinceRestore = true
+    eventLog("Displays changed: \(monitorsLogDescription)")
     Task.startUnstructured { @MainActor in
         try await Task.sleep(for: deskSettleDelay)
         if isDisplayConfigurationSettled {
@@ -89,7 +94,19 @@ struct RememberedDesk {
     if isUnitTest { return }
     let monitors = globalUnsortedMonitorInfos
     let key = computeDeskKey(monitors)
-    if key == currentDeskKey || !isDisplayConfigurationSettled { return }
+    if !isDisplayConfigurationSettled { return }
+    let isSameDesk = key == currentDeskKey
+    if isSameDesk && !displaysChangedSinceRestore { return }
+    displaysChangedSinceRestore = false
+    forgetRequestedFramesOfAllWindows()
+    if isSameDesk {
+        // The same displays came back. Floating windows go back to where they were, the layout puts the tiled ones back
+        eventLog("Displays came back the same: \(monitorsLogDescription). Putting the floating windows back")
+        let restored = deskMemory[key].map { restoreFloatingWindows($0.floatingWindows) } ?? []
+        try await bringOffscreenFloatingWindowsBack(except: restored)
+        return
+    }
+    eventLog("Restoring the desk of \(monitorsLogDescription)\(deskMemory[key] == nil ? ", not seen before" : "")")
     currentDeskKey = key
 
     let monitorsById = Dictionary(monitors.map { ($0.displayId, $0) }, uniquingKeysWith: { first, _ in first })
@@ -189,7 +206,9 @@ struct RememberedDesk {
             guard let window = window as? MacWindow, let key = window.deskWindowKey, let savedWindow = saved[key],
                   savedWindow.workspace == workspace.name || window.isSticky,
                   savedWindow.monitor == monitor.displayId else { continue }
-            window.restoreFloatingFrame(savedWindow.rect.toAbsolute(in: monitor.visibleRect), monitorRect: monitor.rect)
+            let rect = savedWindow.rect.toAbsolute(in: monitor.visibleRect)
+            eventLog("  \(window.logDescription) on workspace \(workspace.name) back to \(rect.logDescription)")
+            window.restoreFloatingFrame(rect, monitorRect: monitor.rect)
             restored.insert(key)
         }
     }
@@ -207,9 +226,18 @@ struct RememberedDesk {
     for (window, rect) in zip(windows, rects) {
         guard let rect, let workspace = window.nodeWorkspace else { continue }
         if let clamped = clampedIntoContainerIfOffscreen(rect, workspace.workspaceMonitorInfo.visibleRect) {
+            eventLog("  \(window.logDescription) was off the screen at \(rect.logDescription), moved to \(clamped.logDescription)")
             window.setAxFrame(clamped.topLeftCorner, clamped.size)
             window.lastObservedFloatingRect = clamped
         }
+    }
+}
+
+/// macOS may have moved windows while the displays changed, without AeroSpace noticing. Their frames are set again, also
+/// the ones that AeroSpace asked for last
+@MainActor private func forgetRequestedFramesOfAllWindows() {
+    for window in MacWindow.allWindows {
+        window.macApp.forgetRequestedFrame(window.windowId)
     }
 }
 

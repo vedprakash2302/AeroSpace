@@ -123,6 +123,7 @@ enum PopupFrame {
         case (.resized, let current?): resizedPopupFrame(keptPopupFrame(current.rect, from: current.area, in: area), to: configured.size, in: area)
         default: configured
     }
+    eventLog("Pop-up \(window.logDescription) shown \(frame) at \(rect.logDescription), was at \(current?.rect.logDescription ?? "an unknown place")")
     // Back at the size it had, a pop-up that filled the screen still does
     if frame != .kept || current == nil { forgetFloatingFill(window) }
     moveScratchpadWindow(window, to: workspace)

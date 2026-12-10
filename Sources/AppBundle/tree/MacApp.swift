@@ -320,6 +320,13 @@ final class MacApp: AbstractApp {
         currentFrame(windowId)?.settled
     }
 
+    /// Something may have moved the window without AeroSpace noticing, e.g. macOS while the displays changed. The next frame
+    /// is set even if it's the one that was asked for last. A change that is still pending is kept
+    func forgetRequestedFrame(_ windowId: OpaqueWindowId) {
+        if hasPendingFrameChange(windowId) { return }
+        dropFrameChangedBySomethingElse(windowId, frames: &frames, jobs: &setFrameJobs)
+    }
+
     /// The window was moved or resized: by AeroSpace, the user, the app or macOS. Unless it's still where AeroSpace put
     /// it, or is about to be, the next layout sets its frame again
     @MainActor @discardableResult func windowFrameChanged(_ windowId: OpaqueWindowId) -> FrameChangeOutcome {
