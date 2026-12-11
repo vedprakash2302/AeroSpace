@@ -10,15 +10,20 @@ struct FocusAppCommand: Command {
         guard let nsApp = findRunningAppForFocusApp(query) else {
             if args.noLaunch { return .fail(io.err("App '\(query)' is not running")) }
             guard let url = findAppUrlForFocusApp(query) else { return .fail(io.err("Can't find app '\(query)'")) }
+            if let bundleId = Bundle(url: url)?.bundleIdentifier, isScratchpadBundleId(bundleId, in: config.scratchpads) {
+                markScratchpadAppLaunched(bundleId)
+            }
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
             return .succ
         }
         let pid = nsApp.processIdentifier
         if let scratchpad = config.scratchpads.values.first(where: { $0.appId == nsApp.bundleIdentifier }) {
             guard let window = (try? await MacApp.getOrRegister(nsApp))?.scratchpadWindowCandidate else {
+                markScratchpadAppLaunched(scratchpad.appId)
                 MacApp.activateNow(nsApp) // Let the app open a window
                 return .succ
             }
+            clearSuppressedFallbackAfterPopupHide()
             resetClosedWindowsCache()
             await showScratchpadWindow(window, scratchpad, to: globalFocus.workspace)
             let focusBefore = globalFocus.windowOrNil

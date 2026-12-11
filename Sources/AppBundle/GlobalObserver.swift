@@ -134,6 +134,16 @@ enum GlobalObserver {
             queue: .main,
             using: onScreenParametersChanged,
         )
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main,
+        ) { _ in
+            MainActor.assumeIsolated {
+                if !TrayMenuModel.shared.isEnabled { return }
+                onScreenUnlocked()
+            }
+        }
 
         startResizeLimitTap()
 

@@ -16,19 +16,23 @@ struct ScratchpadCommand: Command {
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: scratchpad.appId) else {
                 return .fail(io.err("Can't find app with bundle id '\(scratchpad.appId)'"))
             }
+            markScratchpadAppLaunched(scratchpad.appId)
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
             return .succ
         }
         let focus = globalFocus
         if focus.windowOrNil?.app.pid == app.pid && !nsApp.isHidden { // Shown and focused => dismiss
             rememberScratchpadSize(appId: scratchpad.appId)
+            eventLog("Pop-up \(app.name ?? scratchpad.appId) hidden (dismissed)")
             nsApp.hide()
             return .succ
         }
         guard let window = app.scratchpadWindowCandidate else {
+            markScratchpadAppLaunched(scratchpad.appId)
             MacApp.activateNow(nsApp) // Let the app open a window
             return .succ
         }
+        clearSuppressedFallbackAfterPopupHide()
         let wasHidden = nsApp.isHidden
         await showScratchpadWindow(window, scratchpad, to: focus.workspace, activating: true)
         _ = window.focusWindow()
@@ -239,37 +243,70 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     }
 }
 
+/// Pop-up apps that the user just asked AeroSpace to launch, so their first window isn't hidden if it appears a moment
+/// before macOS marks the app active. See: runOnWindowDetected
+@MainActor private var recentlyLaunchedScratchpadApps: [String: ContinuousClock.Instant] = [:]
+
+@MainActor func markScratchpadAppLaunched(_ appId: String, now: ContinuousClock.Instant = .now) {
+    recentlyLaunchedScratchpadApps[appId] = now
+}
+
+@MainActor func consumeRecentlyLaunchedScratchpadApp(_ appId: String?, now: ContinuousClock.Instant = .now) -> Bool {
+    guard let appId, let launchedAt = recentlyLaunchedScratchpadApps.removeValue(forKey: appId) else { return false }
+    return launchedAt.duration(to: now) < .seconds(10)
+}
+
+/// Whether a newly detected pop-up window should be hidden right away: e.g. at startup, or when the app auto-updated
+/// and relaunched in the background while the user was working in another app
+func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: Bool) -> Bool {
+    !isActive && (isStartup || !wasJustLaunched)
+}
+
 /// Hides the pop-ups that are shown, other than `app`'s. Returns whether there were any. See: onNativeFocusChangedForScratchpads
 @MainActor @discardableResult func hidePopups(otherThan app: MacApp) -> Bool {
-    var hidesAny = false
+    !hidePopupsReturningPids(otherThan: app).isEmpty
+}
+
+/// Hides the pop-ups that are shown, other than `app`'s. Returns the pids of the ones that were active when hidden
+@MainActor func hidePopupsReturningActivePids(otherThan app: MacApp) -> Set<pid_t> {
+    var activePids: Set<pid_t> = []
+    for other in MacApp.allAppsMap.values where other !== app && other.isScratchpadApp && !other.nsApp.isHidden {
+        if other.nsApp.isActive { activePids.insert(other.pid) }
+        rememberScratchpadSize(appId: other.rawAppBundleId)
+        eventLog("Pop-up \(other.name ?? other.rawAppBundleId ?? "?") hidden (focus moved to \(app.name ?? app.rawAppBundleId ?? "?"))")
+        other.nsApp.hide()
+    }
+    return activePids
+}
+
+@MainActor private func hidePopupsReturningPids(otherThan app: MacApp) -> [pid_t] {
+    var pids: [pid_t] = []
     for other in MacApp.allAppsMap.values where other !== app && other.isScratchpadApp && !other.nsApp.isHidden {
         rememberScratchpadSize(appId: other.rawAppBundleId)
+        eventLog("Pop-up \(other.name ?? other.rawAppBundleId ?? "?") hidden (focus moved to \(app.name ?? app.rawAppBundleId ?? "?"))")
         other.nsApp.hide()
-        hidesAny = true
+        pids.append(other.pid)
     }
-    return hidesAny
+    return pids
 }
 
 /// Called when macOS focus moves to `nativeFocused`, before AeroSpace adopts the focus. Implements two scratchpad rules:
 /// 1. Activating a scratchpad app in any way (app hotkey, cmd-tab, Dock) brings its window to the focused workspace,
 ///    instead of switching to the workspace where the window happens to be
-/// 2. Focusing another app hides the scratchpad app ("click away")
+/// 2. Focusing another app hides any unhidden scratchpad apps ("click away")
 @MainActor func onNativeFocusChangedForScratchpads(from prevNativeFocused: Window?, to nativeFocused: Window?) {
     if let nativeFocused, let scratchpad = nativeFocused.scratchpad {
         let workspace = globalFocus.workspace
-        // Already shown here, where it stays. Unless it wasn't shown as the pop-up yet, or its size was set since
+        // Already shown here, where it stays. Unless it wasn't shown as the pop-up yet, its size was set since, or it's in the corner
         let isInPlace = nativeFocused.isFloating && nativeFocused.nodeWorkspace == workspace &&
+            (nativeFocused as? MacWindow)?.isHiddenInCorner != true &&
             popupFrameToShow(nativeFocused, nativeFocused.namedScratchpad?.name, scratchpad, asked: .kept) == .kept
         if !isInPlace {
             summonScratchpadWindow(nativeFocused, scratchpad, to: workspace)
         }
     }
-    if let prevNativeFocused, prevNativeFocused.scratchpad != nil,
-       let nativeFocused, nativeFocused.app.pid != prevNativeFocused.app.pid,
-       let prevApp = prevNativeFocused.app as? MacApp, !prevApp.nsApp.isHidden
-    {
-        rememberScratchpadSize(appId: prevApp.rawAppBundleId)
-        prevApp.nsApp.hide()
+    if let nativeFocused, let focusedApp = nativeFocused.app as? MacApp {
+        hidePopups(otherThan: focusedApp)
     }
 }
 

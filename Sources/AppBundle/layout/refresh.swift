@@ -267,7 +267,7 @@ func refreshModel_nonCancellable() async {
 private func refresh() async throws {
     // Garbage collect terminated apps and windows before working with all windows
     let mapping = try await MacApp
-        .refreshAllAndGetAliveWindowIds(frontmostAppBundleId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        .refreshAllAndGetAliveWindowIds(isScreenLocked: isScreenLocked())
     let aliveWindowIds = mapping.values.flatMap(\.keys).toSet()
 
     for window in MacWindow.allWindows {
@@ -315,6 +315,12 @@ final class PendingNativeFocus {
         // Another session may have moved the focus while this one waited for the windows. The stale one must not take
         // the macOS focus back
         if let window, window == globalFocus.windowOrNil {
+            if let macWindow = window as? MacWindow {
+                let hiddenActivePids = hidePopupsReturningActivePids(otherThan: macWindow.macApp)
+                if !hiddenActivePids.isEmpty {
+                    suppressFallbackActivationAfterPopupHide(hiddenPids: hiddenActivePids, expectedFocusWindowId: window.windowId)
+                }
+            }
             window.nativeFocus() // syncFocusToMacOs
         }
         window = nil
@@ -398,7 +404,9 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
         shownWindows += windows
     }
     let isHidingWindows = Workspace.all.contains { workspace in
-        !workspace.isVisible && workspace.allLeafWindowsRecursive.contains { !$0.isHiddenInCorner && !($0.parent is MacosHiddenAppsWindowsContainer) }
+        !workspace.isVisible && workspace.allLeafWindowsRecursive.contains {
+            !$0.isHiddenInCorner && !($0.parent is MacosHiddenAppsWindowsContainer) && ($0.app as? MacApp)?.nsApp.isHidden != true
+        }
     }
     // When another incoming window overlaps the focused one (e.g. an accordion or floating window), raise the focused
     // window on its AX thread before hiding outgoing windows so the other window doesn't flash in front of it while
@@ -431,7 +439,10 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
                 signposter.endInterval("waitForShownWindows", s)
             case .hideWindows:
                 let s = signposter.beginInterval("hideWindows")
-                try await hideWindowsOfInvisibleWorkspaces(monitorToOptimalHideCorner)
+                try await hideWindowsOfInvisibleWorkspaces(
+                    monitorToOptimalHideCorner,
+                    expectedFocusWindowId: pendingFocus?.window?.windowId ?? globalFocus.windowOrNil?.windowId,
+                )
                 signposter.endInterval("hideWindows", s)
         }
     }
@@ -472,15 +483,63 @@ private func expectedLayoutRect(of window: Window) -> Rect? {
     return window.lastObservedFloatingRect
 }
 
+/// What AeroSpace does to a window on an invisible workspace. See: hideWindowsOfInvisibleWorkspaces
+enum InvisibleWorkspaceWindowAction: Equatable {
+    /// Already hidden by macOS (including a hidden pop-up when automatically-unhide-macos-hidden-apps is on): leave its
+    /// frame alone, e.g. Chromium clamps corner coordinates back into the screen
+    case skip
+    /// A pop-up app that is still shown, with no window on any visible workspace: hide the app instead of corner-hiding
+    case hidePopupApp
+    /// Move the window into a corner of its monitor
+    case hideInCorner
+}
+
+func actionForWindowOnInvisibleWorkspace(
+    isInHiddenAppsContainer: Bool,
+    isAppHidden: Bool,
+    isScratchpad: Bool,
+    hasWindowOnVisibleWorkspace: Bool,
+    isFocusedApp: Bool,
+) -> InvisibleWorkspaceWindowAction {
+    if isInHiddenAppsContainer || isAppHidden { return .skip }
+    if isScratchpad && !hasWindowOnVisibleWorkspace && !isFocusedApp { return .hidePopupApp }
+    return .hideInCorner
+}
+
 @MainActor
-private func hideWindowsOfInvisibleWorkspaces(_ monitorToOptimalHideCorner: [Point: OptimalHideCorner]) async throws {
-    let toHide: [(window: MacWindow, corner: OptimalHideCorner)] = Workspace.all.filter { !$0.isVisible }.flatMap { workspace in
+private func hideWindowsOfInvisibleWorkspaces(
+    _ monitorToOptimalHideCorner: [Point: OptimalHideCorner],
+    expectedFocusWindowId: OpaqueWindowId?,
+) async throws {
+    let visibleWorkspacePids: Set<pid_t> = Workspace.all
+        .filter(\.isVisible)
+        .flatMap(\.allLeafWindowsRecursive)
+        .map(\.app.pid)
+        .toSet()
+    let focusedAppPid = globalFocus.windowOrNil?.app.pid
+    var toHide: [(window: MacWindow, corner: OptimalHideCorner)] = []
+    var popupsToHide: [(window: MacWindow, workspaceName: String)] = []
+    var seenPopupPids: Set<pid_t> = []
+    for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
-        return workspace.allLeafWindowsRecursive
-            // A hidden app's windows can't be seen anyway. In the corner, macOS would slide them back into view with an
-            // animation when the app is shown again, before AeroSpace switches to their workspace
-            .filter { !($0.parent is MacosHiddenAppsWindowsContainer) }
-            .map { ($0 as! MacWindow, corner) } // todo as!
+        for node in workspace.allLeafWindowsRecursive {
+            let window = node as! MacWindow // todo as!
+            switch actionForWindowOnInvisibleWorkspace(
+                isInHiddenAppsContainer: window.parent is MacosHiddenAppsWindowsContainer,
+                isAppHidden: window.macApp.nsApp.isHidden,
+                isScratchpad: window.scratchpad != nil,
+                hasWindowOnVisibleWorkspace: visibleWorkspacePids.contains(window.app.pid),
+                isFocusedApp: focusedAppPid == window.app.pid,
+            ) {
+                case .skip: break
+                case .hidePopupApp:
+                    if seenPopupPids.insert(window.app.pid).inserted {
+                        popupsToHide.append((window, workspace.name))
+                    }
+                case .hideInCorner:
+                    toHide.append((window, corner))
+            }
+        }
     }
     // The frames of the windows that are yet to be hidden. Asking the window server takes a while, so only the windows
     // whose frames aren't known are asked for, all in one request
@@ -509,6 +568,19 @@ private func hideWindowsOfInvisibleWorkspaces(_ monitorToOptimalHideCorner: [Poi
     for (window, corner) in toHide {
         let prefetchedRect = knownRects[window.windowId] ?? window.macApp.nativeWindowId(of: window.windowId).flatMap { rects[$0] }
         try await window.hideInCorner(corner, prefetchedRect: prefetchedRect)
+    }
+    // Hide unhidden pop-ups right before `.nativeFocus` activates the incoming window, so active pop-ups hide instantly
+    var hiddenActivePopupPids: Set<pid_t> = []
+    for (window, workspaceName) in popupsToHide {
+        let app = window.macApp
+        if app.nsApp.isHidden { continue }
+        if app.nsApp.isActive { hiddenActivePopupPids.insert(app.pid) }
+        rememberScratchpadSize(appId: app.rawAppBundleId)
+        eventLog("Pop-up \(window.logDescription) hidden (workspace \(workspaceName) is not visible)")
+        app.nsApp.hide()
+    }
+    if !hiddenActivePopupPids.isEmpty {
+        suppressFallbackActivationAfterPopupHide(hiddenPids: hiddenActivePopupPids, expectedFocusWindowId: expectedFocusWindowId)
     }
 }
 

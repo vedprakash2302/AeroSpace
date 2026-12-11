@@ -306,4 +306,127 @@ struct ScratchpadTest {
         #expect(!isScratchpadBundleId("com.apple.Safari", in: pads))
         #expect(!isScratchpadBundleId(nil, in: pads))
     }
+
+    @Test func testActionForWindowOnInvisibleWorkspace() {
+        // Hidden app under automatically-unhide-macos-hidden-apps = true stays out of MacosHiddenAppsWindowsContainer:
+        // must still be skipped so Chromium isn't sent corner coordinates that it clamps onto the screen
+        assertEquals(
+            actionForWindowOnInvisibleWorkspace(
+                isInHiddenAppsContainer: false,
+                isAppHidden: true,
+                isScratchpad: true,
+                hasWindowOnVisibleWorkspace: false,
+                isFocusedApp: false,
+            ),
+            .skip,
+        )
+        assertEquals(
+            actionForWindowOnInvisibleWorkspace(
+                isInHiddenAppsContainer: true,
+                isAppHidden: false,
+                isScratchpad: false,
+                hasWindowOnVisibleWorkspace: false,
+                isFocusedApp: false,
+            ),
+            .skip,
+        )
+        // Unhidden pop-up on an invisible workspace is hidden via nsApp.hide(), never corner-hidden
+        assertEquals(
+            actionForWindowOnInvisibleWorkspace(
+                isInHiddenAppsContainer: false,
+                isAppHidden: false,
+                isScratchpad: true,
+                hasWindowOnVisibleWorkspace: false,
+                isFocusedApp: false,
+            ),
+            .hidePopupApp,
+        )
+        // Pop-up app with another window on a visible workspace must not have the whole app hidden
+        assertEquals(
+            actionForWindowOnInvisibleWorkspace(
+                isInHiddenAppsContainer: false,
+                isAppHidden: false,
+                isScratchpad: true,
+                hasWindowOnVisibleWorkspace: true,
+                isFocusedApp: false,
+            ),
+            .hideInCorner,
+        )
+        // Normal window on an invisible workspace is corner-hidden
+        assertEquals(
+            actionForWindowOnInvisibleWorkspace(
+                isInHiddenAppsContainer: false,
+                isAppHidden: false,
+                isScratchpad: false,
+                hasWindowOnVisibleWorkspace: false,
+                isFocusedApp: false,
+            ),
+            .hideInCorner,
+        )
+    }
+
+    @Test func testBackgroundDetectedPopupIsHiddenUnlessJustLaunched() {
+        #expect(shouldHideDetectedPopup(isStartup: false, isActive: false, wasJustLaunched: false))
+        #expect(!shouldHideDetectedPopup(isStartup: false, isActive: true, wasJustLaunched: false))
+        #expect(!shouldHideDetectedPopup(isStartup: false, isActive: false, wasJustLaunched: true))
+        #expect(shouldHideDetectedPopup(isStartup: true, isActive: false, wasJustLaunched: true))
+
+        let t0 = ContinuousClock.now
+        markScratchpadAppLaunched("com.example.pad", now: t0)
+        #expect(consumeRecentlyLaunchedScratchpadApp("com.example.pad", now: t0 + .seconds(2)))
+        #expect(!consumeRecentlyLaunchedScratchpadApp("com.example.pad", now: t0 + .seconds(3))) // Consumed once
+
+        markScratchpadAppLaunched("com.example.pad", now: t0)
+        #expect(!consumeRecentlyLaunchedScratchpadApp("com.example.pad", now: t0 + .seconds(11))) // Expired
+    }
+
+    @Test func testFallbackFocusAfterHidingActivePopupOnEmptyWorkspaceIsIgnored() {
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let window1 = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer)
+        let window2 = TestWindow.new(id: 2, parent: workspaceA.rootTilingContainer)
+        _ = workspaceB.focusWorkspace() // Empty workspace B is focused
+        assertEquals(globalFocus.workspace, workspaceB)
+
+        let t0 = ContinuousClock.now
+        suppressFallbackActivationAfterPopupHide(hiddenPids: [9999], expectedFocusWindowId: nil, now: t0)
+        defer { clearSuppressedFallbackAfterPopupHide() }
+
+        // macOS automatically activates window1 on workspace A when the active pop-up hides
+        updateFocusCache(window1, now: t0 + .milliseconds(20))
+        assertEquals(globalFocus.workspace, workspaceB)
+        #expect(isKnownNativeFocused(window1))
+
+        // Later explicit activation of another window works normally (one-shot was consumed)
+        updateFocusCache(window2, now: t0 + .milliseconds(40))
+        assertEquals(globalFocus.workspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, window2)
+    }
+
+    @Test func testTransientInvisibleWorkspaceFallbackDuringWorkspaceSwitchIsIgnored() {
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let window1 = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer)
+        let window2 = TestWindow.new(id: 2, parent: workspaceB.rootTilingContainer)
+        _ = window2.focusWindow() // Workspace B is visible and focused, A is invisible
+        assertEquals(globalFocus.workspace, workspaceB)
+
+        let t0 = ContinuousClock.now
+        suppressFallbackActivationAfterPopupHide(hiddenPids: [9999], expectedFocusWindowId: window2.windowId, now: t0)
+        defer { clearSuppressedFallbackAfterPopupHide() }
+
+        // Transient macOS fallback to window1 on invisible workspace A while window2's activation is in flight
+        updateFocusCache(window1, now: t0 + .milliseconds(20))
+        assertEquals(globalFocus.workspace, workspaceB)
+
+        // Expected window2 activates and clears suppression
+        updateFocusCache(window2, now: t0 + .milliseconds(40))
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(globalFocus.windowOrNil, window2)
+
+        // Subsequent explicit activation of window1 switches to workspace A
+        updateFocusCache(window1, now: t0 + .milliseconds(60))
+        assertEquals(globalFocus.workspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, window1)
+    }
 }

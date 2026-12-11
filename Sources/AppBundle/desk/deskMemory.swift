@@ -28,6 +28,23 @@ private let deskMemorySaveDelay: Duration = .seconds(2)
     scheduleRefreshOnceDisplaysSettle()
 }
 
+/// Displays may have changed or woken while the screen was locked, when AX isn't usable. Restore once unlocked
+@MainActor func onScreenUnlocked() {
+    eventLog("The screen was unlocked")
+    guard displaysChangedSinceRestore || currentDeskKey == nil else { return }
+    if isDisplayConfigurationSettled {
+        scheduleCancellableCompleteRefreshSession(.globalObserver("screenIsUnlocked"))
+        if isScreenLocked() {
+            Task.startUnstructured { @MainActor in
+                try await Task.sleep(for: .milliseconds(300))
+                if (displaysChangedSinceRestore || currentDeskKey == nil) && isDisplayConfigurationSettled && !isScreenLocked() {
+                    scheduleCancellableCompleteRefreshSession(.globalObserver("screenIsUnlocked"))
+                }
+            }
+        }
+    }
+}
+
 private var deskMemoryFileUrl: URL {
     appStateDir.appending(path: "desk-memory.json")
 }
@@ -108,7 +125,7 @@ struct RememberedDesk {
 
 /// Restores the remembered arrangement once the set of connected displays changes (and on startup)
 @MainActor func restoreDeskIfDisplaysChanged() async throws {
-    if isUnitTest { return }
+    if isUnitTest || isScreenLocked() { return }
     let monitors = globalUnsortedMonitorInfos
     let key = computeDeskKey(monitors)
     if !isDisplayConfigurationSettled { return }
@@ -157,7 +174,7 @@ struct RememberedDesk {
 
 /// Records the arrangement of the current desk. Must be called after the layout, so that floating window frames are fresh
 @MainActor func recordDeskState() {
-    if isUnitTest { return }
+    if isUnitTest || isScreenLocked() { return }
     // Windows that macOS may have moved aren't recorded before they're put back
     guard let currentDeskKey, isDisplayConfigurationSettled, !displaysChangedSinceRestore else { return }
     let monitors = globalUnsortedMonitorInfos

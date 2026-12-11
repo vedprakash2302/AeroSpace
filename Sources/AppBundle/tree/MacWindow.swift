@@ -355,7 +355,17 @@ func runOnWindowDetected(ifConventional window: Window) async {
              .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer:
             if let scratchpad = window.scratchpad { // Scratchpad apps don't participate in on-window-detected callbacks
                 summonScratchpadWindow(window, scratchpad, to: globalFocus.workspace, frame: .configured)
-                if isStartup, let app = window.app as? MacApp, !app.nsApp.isActive { app.nsApp.hide() }
+                if let app = window.app as? MacApp,
+                   shouldHideDetectedPopup(
+                       isStartup: isStartup,
+                       isActive: app.nsApp.isActive,
+                       wasJustLaunched: consumeRecentlyLaunchedScratchpadApp(app.rawAppBundleId),
+                   ),
+                   !app.nsApp.isHidden
+                {
+                    eventLog("Pop-up \(window.logDescription) opened in the background, hidden")
+                    app.nsApp.hide()
+                }
                 return
             }
             let layout = global_layoutForNextDetectedWindow

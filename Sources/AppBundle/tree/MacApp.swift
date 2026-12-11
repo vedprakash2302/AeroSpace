@@ -553,7 +553,7 @@ final class MacApp: AbstractApp {
     }
 
     @MainActor static func refreshAllAndGetAliveWindowIds(
-        frontmostAppBundleId: String?,
+        isScreenLocked: Bool,
     ) async throws -> [MacApp: [OpaqueWindowId: WindowLifeStatus]] {
         for app in MacApp.allAppsMap.values { // gc dead apps
             try checkCancellation(.cancellable)
@@ -569,7 +569,7 @@ final class MacApp: AbstractApp {
             @MainActor func refreshTheApp(_ app: MacApp) {
                 if !refreshedPids.insert(app.pid).inserted { return }
                 group.addTask { @Sendable @MainActor in
-                    return (MainActorRef.init(app), try await app.refreshAndGetAliveWindowIds(frontmostAppBundleId: frontmostAppBundleId))
+                    return (MainActorRef.init(app), try await app.refreshAndGetAliveWindowIds(isScreenLocked: isScreenLocked))
                 }
             }
             for app in MacApp.allAppsMap.values {
@@ -646,7 +646,7 @@ final class MacApp: AbstractApp {
         }
     }
 
-    @MainActor private func refreshAndGetAliveWindowIds(frontmostAppBundleId: String?) async throws -> [OpaqueWindowId: WindowLifeStatus] {
+    @MainActor private func refreshAndGetAliveWindowIds(isScreenLocked: Bool) async throws -> [OpaqueWindowId: WindowLifeStatus] {
         if nsApp.isTerminated {
             await destroy()
             return [:]
@@ -663,7 +663,7 @@ final class MacApp: AbstractApp {
                 }
                 // Second line of defence against lock screen. See the first line of defence: closedWindowsCache
                 // Second and third lines of defence are technically needed only to avoid potential flickering
-                if frontmostAppBundleId != lockScreenAppBundleId {
+                if !isScreenLocked {
                     // The windows that the app listed are alive: only the others are asked for, one request each
                     aliveOrInvisible = try aliveOrInvisible.filter {
                         try job.checkCancellation()
