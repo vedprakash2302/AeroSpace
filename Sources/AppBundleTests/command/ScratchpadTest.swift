@@ -615,4 +615,75 @@ struct ScratchpadTest {
         #expect(popup.focusWindow())
         assertEquals(globalFocus.windowOrNil, popup)
     }
+
+    @Test func testDraggingManuallyTiledPopupAcrossMonitorsPastSiblingDoesNotCrash() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let edge1 = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .shared)
+        let edge2 = TestWindow.new(id: 2, parent: workspaceB.rootTilingContainer, app: .shared)
+        edge2.lastAppliedLayoutPhysicalRect = Rect(topLeftX: 0, topLeftY: 0, width: 1000, height: 800)
+        _ = edge1.focusWindow()
+
+        // Dragging past the center of tiled sibling `edge2` on workspace B moves `edge2` to floating first, so
+        // computing the insertion slot does not crash with an out-of-bounds index on the emptied tiling container
+        moveTilingWindow(edge1, mouseLocation: Point(x: 800, y: 400), to: workspaceB)
+        assertEquals(edge1.nodeWorkspace, workspaceB)
+        #expect(edge1.parent === workspaceB.rootTilingContainer)
+        #expect(edge2.parent === workspaceB.floatingWindowsContainer)
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(globalFocus.windowOrNil, edge1)
+    }
+
+    @Test func testSlowFallbackFocusSampleAfterPromptActivationIsStillConsumed() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let fallback1 = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let fallback2 = TestWindow.new(id: 2, parent: workspaceA.rootTilingContainer, app: .other)
+        _ = workspaceB.focusWorkspace()
+
+        let t0 = ContinuousClock.now
+        suppressFallbackActivationAfterPopupHide(hiddenPids: [TestApp.shared.pid], expectedFocusWindowId: nil, now: t0)
+        defer { clearSuppressedFallbackAfterPopupHide() }
+
+        // macOS promptly activates fallback1's app at +15ms, but its first AX window query finishes late (+900ms)
+        noteAppActivatedForFallbackSuppression(pid: TestApp.other.pid, now: t0 + .milliseconds(15))
+        // An intervening timed-out nil AX sample past 500ms must not expire the captured fallback
+        updateFocusCache(nil, now: t0 + .milliseconds(600))
+        updateFocusCache(fallback1, now: t0 + .milliseconds(900))
+        assertEquals(globalFocus.workspace, workspaceB)
+        #expect(isKnownNativeFocused(fallback1))
+
+        // A later user activation of another window works normally
+        updateFocusCache(fallback2, now: t0 + .milliseconds(950))
+        assertEquals(globalFocus.workspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, fallback2)
+
+        // If the user explicitly activates a second app after the fallback, suppression ends immediately
+        _ = workspaceB.focusWorkspace()
+        suppressFallbackActivationAfterPopupHide(hiddenPids: [TestApp.shared.pid], expectedFocusWindowId: nil, now: t0)
+        noteAppActivatedForFallbackSuppression(pid: 8888, now: t0 + .milliseconds(15)) // macOS fallback app
+        noteAppActivatedForFallbackSuppression(pid: TestApp.other.pid, now: t0 + .milliseconds(100)) // User switches app
+        updateFocusCache(fallback1, now: t0 + .milliseconds(120))
+        assertEquals(globalFocus.workspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, fallback1)
+    }
+
+    @Test func testDirectionalFocusSkipsHiddenManuallyTiledPopup() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        workspace.rootTilingContainer.changeOrientation(.h)
+        let tile1 = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        _ = TestWindow.new(id: 2, parent: workspace.rootTilingContainer, app: .shared)
+        let tile2 = TestWindow.new(id: 3, parent: workspace.rootTilingContainer, app: .other)
+        TestApp.shared.isAppHidden = true
+        _ = tile1.focusWindow()
+
+        _ = await parseCommand("focus right").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(globalFocus.windowOrNil, tile2)
+
+        _ = await parseCommand("focus left").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(globalFocus.windowOrNil, tile1)
+    }
 }

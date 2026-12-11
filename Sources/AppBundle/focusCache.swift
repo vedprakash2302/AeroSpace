@@ -9,12 +9,20 @@ import Common
 ///   fallback window without calling `focusWindow()`, keeping suppression across `nil` or outgoing-app samples.
 /// - `expectedFocusWindowId != nil` (switched to a workspace with a window whose async `nativeFocus()` may still be in
 ///   flight): ignore transient activations of other non-pop-up windows until `expectedFocusWindowId` activates.
+private struct CapturedFallbackActivation {
+    let pid: pid_t
+    let generation: UInt64
+    let until: ContinuousClock.Instant
+}
+
 private struct SuppressedFallbackFocus {
     let hiddenPids: Set<pid_t>
     let expectedFocusWindowId: OpaqueWindowId?
     let until: ContinuousClock.Instant
+    let capturedFallback: CapturedFallbackActivation?
 }
 
+@MainActor private var appActivationGeneration: UInt64 = 0
 @MainActor private var suppressedFallbackAfterPopupHide: SuppressedFallbackFocus? = nil
 
 @MainActor func suppressFallbackActivationAfterPopupHide(
@@ -31,18 +39,51 @@ private struct SuppressedFallbackFocus {
             hiddenPids: existing.hiddenPids.union(hiddenPids),
             expectedFocusWindowId: expectedFocusWindowId,
             until: max(existing.until, until),
+            capturedFallback: existing.capturedFallback,
         )
     } else {
         suppressedFallbackAfterPopupHide = SuppressedFallbackFocus(
             hiddenPids: hiddenPids,
             expectedFocusWindowId: expectedFocusWindowId,
             until: until,
+            capturedFallback: nil,
         )
     }
 }
 
 @MainActor func clearSuppressedFallbackAfterPopupHide() {
     suppressedFallbackAfterPopupHide = nil
+}
+
+/// Records a macOS regular-app activation so a prompt fallback activation whose first AX focus query finishes slowly
+/// (> 500 ms) is still recognized as that fallback, while any subsequent user app activation immediately ends suppression
+@MainActor func noteAppActivatedForFallbackSuppression(pid: pid_t, now: ContinuousClock.Instant = .now) {
+    appActivationGeneration &+= 1
+    guard let suppressed = suppressedFallbackAfterPopupHide else { return }
+    if suppressed.hiddenPids.contains(pid) { return }
+    if let expectedId = suppressed.expectedFocusWindowId,
+       let expectedWindow = Window.get(byId: expectedId),
+       expectedWindow.app.pid == pid
+    {
+        return
+    }
+    if suppressed.capturedFallback != nil {
+        // A second app activated after the fallback (e.g. user explicitly switched apps): stop suppressing
+        suppressedFallbackAfterPopupHide = nil
+    } else if now < suppressed.until {
+        suppressedFallbackAfterPopupHide = SuppressedFallbackFocus(
+            hiddenPids: suppressed.hiddenPids,
+            expectedFocusWindowId: suppressed.expectedFocusWindowId,
+            until: suppressed.until,
+            capturedFallback: CapturedFallbackActivation(
+                pid: pid,
+                generation: appActivationGeneration,
+                until: now + .seconds(5),
+            ),
+        )
+    } else {
+        suppressedFallbackAfterPopupHide = nil
+    }
 }
 
 /// Clears `lastKnownNativeFocusedWindowId` if it belongs to `pid`, so a later Dock/Cmd-Tab activation of the same pop-up
@@ -67,6 +108,7 @@ private struct SuppressedFallbackFocus {
             hiddenPids: remaining,
             expectedFocusWindowId: suppressed.expectedFocusWindowId,
             until: suppressed.until,
+            capturedFallback: suppressed.capturedFallback,
         )
     }
 }
@@ -96,7 +138,15 @@ private struct SuppressedFallbackFocus {
         return
     }
     if let suppressed = suppressedFallbackAfterPopupHide {
-        if now >= suppressed.until {
+        let liveCaptured = suppressed.capturedFallback.flatMap { captured in
+            captured.generation == appActivationGeneration && now < captured.until ? captured : nil
+        }
+        let matchesCapturedFallback: Bool = if let liveCaptured {
+            nativeFocused.map { $0.app.pid == liveCaptured.pid } ?? true
+        } else {
+            false
+        }
+        if !matchesCapturedFallback && now >= suppressed.until {
             suppressedFallbackAfterPopupHide = nil
         } else if let expectedId = suppressed.expectedFocusWindowId, Window.get(byId: expectedId) == nil {
             suppressedFallbackAfterPopupHide = nil

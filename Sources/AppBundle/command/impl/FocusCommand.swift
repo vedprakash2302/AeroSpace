@@ -27,10 +27,7 @@ struct FocusCommand: Command {
     @MainActor private func _run(_ target: LiveFocus, _ io: CmdIo) async -> BinaryExitCode {
         switch args.target {
             case .direction(let direction):
-                let window = target.windowOrNil
-                if let (parent, _, neighborIndex) = window?.closestParent(hasInhabitedChildrenInDirection: direction, withLayout: nil) {
-                    guard let windowToFocus = parent.children[neighborIndex]
-                        .findInhabitedLeafWindowRecursive(snappedTo: direction.opposite) else { return .fail(io.err(bugPrompt())) }
+                if let window = target.windowOrNil, let windowToFocus = findFocusableNeighbor(from: window, in: direction) {
                     return .from(bool: windowToFocus.focusWindow())
                 } else {
                     return hitWorkspaceBoundaries(target, io, args, direction)
@@ -40,7 +37,9 @@ struct FocusCommand: Command {
                     if windowToFocus.isHiddenPopup {
                         if let macWindow = windowToFocus as? MacWindow, let scratchpad = windowToFocus.scratchpad {
                             clearSuppressedFallbackAfterPopupHide()
-                            await showScratchpadWindow(macWindow, scratchpad, to: globalFocus.workspace, activating: true)
+                            guard await showScratchpadWindow(macWindow, scratchpad, to: globalFocus.workspace, activating: true) else {
+                                return .fail(io.err("Failed to unhide window with ID \(windowId)"))
+                            }
                         } else {
                             return .fail(io.err("Window with ID \(windowId) is hidden"))
                         }
@@ -122,16 +121,43 @@ struct FocusCommand: Command {
         case .wrapAroundTheWorkspace:
             return wrapAroundTheWorkspace(target, io, direction)
         case .wrapAroundAllMonitors:
-            wrappedMonitor.visibleWorkspace.findInhabitedLeafWindowRecursive(snappedTo: direction.opposite)?.markAsMostRecentChild()
+            wrappedMonitor.visibleWorkspace.findFocusableLeafWindowRecursive(snappedTo: direction.opposite)?.markAsMostRecentChild()
             return .from(bool: wrappedMonitor.visibleWorkspace.focusWorkspace())
     }
 }
 
 @MainActor private func wrapAroundTheWorkspace(_ target: LiveFocus, _ io: CmdIo, _ direction: CardinalDirection) -> BinaryExitCode {
-    guard let windowToFocus = target.workspace.findInhabitedLeafWindowRecursive(snappedTo: direction.opposite) else {
+    guard let windowToFocus = target.workspace.findFocusableLeafWindowRecursive(snappedTo: direction.opposite) else {
         return .fail(io.err(noWindowIsFocused))
     }
     return .from(bool: windowToFocus.focusWindow())
+}
+
+/// Finds the closest focusable (inhabited, non-hidden-popup) leaf window in `direction` from `window`
+@MainActor private func findFocusableNeighbor(from window: Window, in direction: CardinalDirection) -> Window? {
+    for node in window.parentsWithSelf {
+        switch node.parent?.cases {
+            case .workspace, nil, .macosMinimizedWindowsContainer,
+                 .floatingWindowsContainer,
+                 .macosFullscreenWindowsContainer,
+                 .macosHiddenAppsWindowsContainer,
+                 .monitor,
+                 .workspacesContainer,
+                 .macosPopupWindowsContainer:
+                return nil
+            case .tilingContainer(let parent):
+                guard parent.orientation == direction.orientation, let ownIndex = node.ownIndex(in: .all) else { continue }
+                let candidates = direction.isPositive
+                    ? stride(from: ownIndex + 1, to: parent.children.count, by: 1)
+                    : stride(from: ownIndex - 1, to: -1, by: -1)
+                for index in candidates where parent.children[index].tilingTreeNodeCasesOrDie().isInhabited {
+                    if let target = parent.children[index].findFocusableLeafWindowRecursive(snappedTo: direction.opposite) {
+                        return target
+                    }
+                }
+        }
+    }
+    return nil
 }
 
 @MainActor private func makeFloatingWindowsSeenAsTiling(workspace: Workspace) async -> [FloatingWindowData] {
@@ -224,6 +250,32 @@ extension TreeNode {
                         .findInhabitedLeafWindowRecursive(snappedTo: direction)
                 } else {
                     return container.mostRecentInhabitedChild?.findInhabitedLeafWindowRecursive(snappedTo: direction)
+                }
+            case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer,
+                 .macosPopupWindowsContainer, .macosHiddenAppsWindowsContainer,
+                 .monitor, .workspacesContainer,
+                 .floatingWindowsContainer:
+                die("Impossible")
+        }
+    }
+
+    @MainActor func findFocusableLeafWindowRecursive(snappedTo direction: CardinalDirection) -> Window? {
+        switch nodeCases {
+            case .workspace(let workspace):
+                return workspace.rootTilingContainer.findFocusableLeafWindowRecursive(snappedTo: direction)
+            case .window(let window):
+                return window.lifeStatus.isInhabited && !window.isHiddenPopup ? window : nil
+            case .tilingContainer(let container):
+                if direction.orientation == container.orientation {
+                    let ordered = direction.isPositive ? Array(container.inhabitedChildren.reversed()) : container.inhabitedChildren
+                    return ordered.lazy.compactMap { $0.findFocusableLeafWindowRecursive(snappedTo: direction) }.first
+                } else {
+                    for child in container._mruChildren where child.tilingTreeNodeCasesOrDie().isInhabited {
+                        if let found = child.findFocusableLeafWindowRecursive(snappedTo: direction) { return found }
+                    }
+                    return container.inhabitedChildren.reversed().lazy
+                        .compactMap { $0.findFocusableLeafWindowRecursive(snappedTo: direction) }
+                        .first
                 }
             case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer,
                  .macosPopupWindowsContainer, .macosHiddenAppsWindowsContainer,

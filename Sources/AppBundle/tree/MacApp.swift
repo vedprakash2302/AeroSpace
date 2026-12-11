@@ -58,14 +58,18 @@ final class MacApp: AbstractApp {
         optimisticHidden = (hidden, ContinuousClock.now + ttl)
     }
 
-    @MainActor func hideApp() {
+    @MainActor @discardableResult func hideApp() -> Bool {
         setOptimisticHidden(true)
-        nsApp.hide()
+        if nsApp.hide() { return true }
+        optimisticHidden = nil
+        return false
     }
 
-    @MainActor func unhideApp() {
+    @MainActor @discardableResult func unhideApp() -> Bool {
         setOptimisticHidden(false)
-        nsApp.unhide()
+        if nsApp.unhide() { return true }
+        optimisticHidden = nil
+        return false
     }
 
     // todo think if it's possible to integrate this global mutable state to https://github.com/nikitabobko/AeroSpace/issues/1215

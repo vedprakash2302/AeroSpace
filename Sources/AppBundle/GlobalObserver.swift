@@ -40,6 +40,9 @@ enum GlobalObserver {
         switch name {
             case NSWorkspace.didActivateApplicationNotification:
                 MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
+                if nsApp?.bundleIdentifier != lockScreenAppBundleId, nsApp?.activationPolicy == .regular {
+                    noteAppActivatedForFallbackSuppression(pid: pid)
+                }
                 focusedBorderAppState.appActivated(pid)
                 if nsApp?.bundleIdentifier == lockScreenAppBundleId {
                     // No refresh follows for the lock screen. It covers the windows anyway

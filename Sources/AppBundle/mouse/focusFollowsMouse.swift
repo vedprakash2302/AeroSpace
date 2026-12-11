@@ -33,7 +33,7 @@ import Common
             var window: Window? = nil
             for child in workspace.floatingWindowsContainer._mruChildren {
                 try checkCancellation(.cancellable)
-                guard let child = child as? Window else { continue }
+                guard let child = child as? Window, !child.isHiddenPopup else { continue }
                 guard let rect = try await child.getAxRect(.cancellable) else { continue }
                 if rect.contains(location) {
                     window = child
@@ -41,12 +41,14 @@ import Common
                 }
             }
             if window == nil {
-                window = location.findWindowRecursively(in: workspace.rootTilingContainer, virtual: false, fullscreenCoversAll: true)
+                window = location.findWindowRecursively(in: workspace.rootTilingContainer, virtual: false, fullscreenCoversAll: true)?
+                    .takeIf { !$0.isHiddenPopup }
             }
             if let window {
                 try await runLightSession(.focusFollowsMouse, token) {
-                    _ = window.focusWindow()
-                    window.nativeFocus()
+                    if window.focusWindow() {
+                        window.nativeFocus()
+                    }
                 }
             }
         }

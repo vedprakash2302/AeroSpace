@@ -256,21 +256,21 @@ func resizedPopupFrame(_ rect: Rect, to size: CGSize, in area: Rect) -> Rect {
 /// Summons the window, and shows its app if it's hidden. The app is shown only once the window is in place: macOS slides a
 /// window that waits in the corner back into view when its app is shown, e.g. after a workspace switch hid it there.
 /// `activating`: the app is activated, and another pop-up that is shown goes away at once. See: hidePopups
-@MainActor func showScratchpadWindow(_ window: MacWindow, _ scratchpad: Scratchpad, to workspace: Workspace, activating: Bool = false) async {
+@MainActor @discardableResult func showScratchpadWindow(_ window: MacWindow, _ scratchpad: Scratchpad, to workspace: Workspace, activating: Bool = false) async -> Bool {
     summonScratchpadWindow(window, scratchpad, to: workspace)
     let app = window.macApp
     let nsApp = app.nsApp
-    guard app.isAppHidden else { return }
+    guard app.isAppHidden else { return true }
     // Shown anew, at its size from the config. A size chosen before it was hidden that wasn't remembered is stale
     if let (name, _) = window.namedScratchpad { popupSizesChosenByUser[name] = nil }
     let windowsToWaitFor = [window] + siblingScratchpadWindows(of: window).compactMap { $0 as? MacWindow }
     await MacApp.waitForFrames(of: windowsToWaitFor, timeout: .milliseconds(250))
+    guard app.unhideApp() else { return false }
     if activating {
         // An app hides at once while it's active, and takes a while once another app is activated: e.g. Microsoft Edge or
         // WhatsApp stay in sight for more than 100 ms. So the other pop-up is hidden before this app is activated, right
         // after: macOS would activate yet another app meanwhile otherwise. This app is shown first, so that the screen
         // doesn't show what's behind them for a moment
-        app.unhideApp()
         let (hidAny, activePids) = hidePopups(
             otherThan: app,
             reason: "focus moved to \(window.logDescription)",
@@ -279,9 +279,8 @@ func resizedPopupFrame(_ rect: Rect, to size: CGSize, in area: Rect) -> Rect {
             suppressFallbackActivationAfterPopupHide(hiddenPids: activePids, expectedFocusWindowId: window.windowId)
         }
         if hidAny { MacApp.activateNow(nsApp) }
-    } else {
-        app.unhideApp()
     }
+    return true
 }
 
 func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) -> Rect {
@@ -360,11 +359,11 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
 @MainActor func hidePopupApp(_ app: MacApp, reason: String) -> Bool {
     guard !app.isAppHidden else { return false }
     let wasActive = app.nsApp.isActive
+    guard app.hideApp() else { return false }
     clearCachedNativeFocus(forPid: app.pid)
     clearRecentlyLaunchedScratchpadApp(app.rawAppBundleId)
     rememberScratchpadSize(appId: app.rawAppBundleId)
     eventLog("Pop-up \(app.name ?? app.rawAppBundleId ?? "?") hidden (\(reason))")
-    app.hideApp()
     return wasActive
 }
 

@@ -80,11 +80,21 @@ private func moveTilingWindow(_ window: Window) {
     window.lastAppliedLayoutPhysicalRect = nil
     let mouseLocation = mouseLocation
     let targetWorkspace = mouseLocation.monitorApproximation.visibleWorkspace
-    let swapTarget = mouseLocation
-        .findWindowRecursively(in: targetWorkspace.rootTilingContainer, virtual: false, fullscreenCoversAll: false)?
-        .takeIf { $0 != window }
+    moveTilingWindow(window, mouseLocation: mouseLocation, to: targetWorkspace)
+}
+
+@MainActor
+func moveTilingWindow(_ window: Window, mouseLocation: Point, to targetWorkspace: Workspace) {
     if targetWorkspace != window.nodeWorkspace { // Move window to a different monitor
         let wasFocused = globalFocus.windowOrNil == window
+        // Move scratchpad siblings before hit-testing and computing the insertion index: a tiled sibling on
+        // `targetWorkspace` moves into `floatingWindowsContainer`, which would otherwise invalidate the slot index
+        if let scratchpad = window.scratchpad {
+            moveSiblingScratchpadWindows(of: window, scratchpad, to: targetWorkspace, reposition: true)
+        }
+        let swapTarget = mouseLocation
+            .findWindowRecursively(in: targetWorkspace.rootTilingContainer, virtual: false, fullscreenCoversAll: false)?
+            .takeIf { $0 != window }
         let parent: TilingContainer
         let index: Int
         if let swapTarget,
@@ -99,14 +109,14 @@ private func moveTilingWindow(_ window: Window) {
             parent = targetWorkspace.rootTilingContainer
             index = 0
         }
-        if let scratchpad = window.scratchpad {
-            moveSiblingScratchpadWindows(of: window, scratchpad, to: targetWorkspace, reposition: true)
-        }
         window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: index)
         if wasFocused && window.scratchpad != nil {
             _ = window.focusWindow()
         }
-    } else if let swapTarget {
+    } else if let swapTarget = mouseLocation
+        .findWindowRecursively(in: targetWorkspace.rootTilingContainer, virtual: false, fullscreenCoversAll: false)?
+        .takeIf({ $0 != window })
+    {
         swapWindows(mruDominant: window, swapTarget)
     }
 }
