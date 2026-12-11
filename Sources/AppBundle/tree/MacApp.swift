@@ -65,18 +65,21 @@ final class MacApp: AbstractApp {
         optimisticHidden = (hidden, ContinuousClock.now + ttl)
     }
 
+    /// Note: on modern macOS, `NSRunningApplication.hide()` and `.unhide()` return `false` when called from a background
+    /// accessory app even though macOS still performs the hide/unhide and emits the workspace notification. Do not treat
+    /// that return value as failure.
     @MainActor @discardableResult func hideApp() -> Bool {
+        guard !nsApp.isTerminated else { return false }
         setOptimisticHidden(true)
-        if nsApp.hide() { return true }
-        optimisticHidden = nil
-        return false
+        _ = nsApp.hide()
+        return true
     }
 
     @MainActor @discardableResult func unhideApp() -> Bool {
+        guard !nsApp.isTerminated else { return false }
         setOptimisticHidden(false)
-        if nsApp.unhide() { return true }
-        optimisticHidden = nil
-        return false
+        _ = nsApp.unhide()
+        return true
     }
 
     // todo think if it's possible to integrate this global mutable state to https://github.com/nikitabobko/AeroSpace/issues/1215

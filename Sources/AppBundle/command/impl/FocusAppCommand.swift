@@ -35,10 +35,12 @@ struct FocusAppCommand: Command {
             return .succ
         }
         if nsApp.isHidden {
-            guard nsApp.unhide() else {
-                return .fail(io.err("Failed to unhide '\(query)'"))
+            guard !nsApp.isTerminated else {
+                return .fail(io.err("App '\(query)' is not running"))
             }
             MacApp.allAppsMap[pid]?.setOptimisticHidden(false)
+            // NSRunningApplication.unhide() returns false from a background accessory app even when it succeeds
+            _ = nsApp.unhide()
             // Its windows come back to their workspaces before one of them is chosen
             try? await syncWindowsOfApp(pid: pid, isHidden: false)
         }
