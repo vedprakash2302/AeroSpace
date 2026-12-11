@@ -80,8 +80,9 @@ extension Window {
         guard scratchpad != nil else { return false }
         return switch parent {
             case is MacosHiddenAppsWindowsContainer: true
-            // With automatically-unhide-macos-hidden-apps, windows of hidden apps stay where they are
-            case is FloatingWindowsContainer: app.isAppHidden
+            // With automatically-unhide-macos-hidden-apps, windows of hidden apps stay in their workspace container
+            // (floating or manually tiled)
+            case is FloatingWindowsContainer, is TilingContainer: app.isAppHidden
             default: false
         }
     }
@@ -359,6 +360,7 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
 @MainActor func hidePopupApp(_ app: MacApp, reason: String) -> Bool {
     guard !app.isAppHidden else { return false }
     let wasActive = app.nsApp.isActive
+    clearCachedNativeFocus(forPid: app.pid)
     clearRecentlyLaunchedScratchpadApp(app.rawAppBundleId)
     rememberScratchpadSize(appId: app.rawAppBundleId)
     eventLog("Pop-up \(app.name ?? app.rawAppBundleId ?? "?") hidden (\(reason))")
@@ -423,6 +425,9 @@ func shouldHidePopupsOnAppActivation(
 /// 2. Focusing another app hides any unhidden scratchpad apps ("click away")
 @MainActor func onNativeFocusChangedForScratchpads(from prevNativeFocused: Window?, to nativeFocused: Window?) {
     if let nativeFocused, let scratchpad = nativeFocused.scratchpad {
+        if let macApp = nativeFocused.app as? MacApp, macApp.isAppHidden {
+            macApp.setOptimisticHidden(false, ttl: .milliseconds(250))
+        }
         let workspace = globalFocus.workspace
         // Already shown here, where it stays. Unless it wasn't shown as the pop-up yet, its size was set since, it's in
         // the corner, or a sibling window of the same pop-up app is still on another workspace or in the corner

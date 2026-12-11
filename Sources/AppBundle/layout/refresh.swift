@@ -333,7 +333,7 @@ final class PendingNativeFocus {
                 }
             }
             window.nativeFocus() // syncFocusToMacOs
-        } else if didMoveToEmptyWorkspace, globalFocus.windowOrNil == nil {
+        } else if didMoveToEmptyWorkspace, globalFocus.windowOrNil == nil, !isDraggingWindowWithMouse {
             // E.g. focus-monitor from an active pop-up to an empty workspace on another monitor: the pop-up's workspace
             // stayed visible, so hideWindowsOfInvisibleWorkspaces did not visit it
             let (_, activePids) = hidePopups(
@@ -547,7 +547,6 @@ private func hideWindowsOfInvisibleWorkspaces(
     let focusedAppPid = globalFocus.windowOrNil?.app.pid
     var toHide: [(window: MacWindow, corner: OptimalHideCorner)] = []
     var popupsToHide: [MacWindow] = []
-    var seenPopupPids: Set<pid_t> = []
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
         for node in workspace.allLeafWindowsRecursive {
@@ -560,9 +559,7 @@ private func hideWindowsOfInvisibleWorkspaces(
             ) {
                 case .skip: break
                 case .hidePopupApp:
-                    if seenPopupPids.insert(window.app.pid).inserted {
-                        popupsToHide.append(window)
-                    }
+                    popupsToHide.append(window)
                 case .hideInCorner:
                     toHide.append((window, corner))
             }
@@ -597,13 +594,15 @@ private func hideWindowsOfInvisibleWorkspaces(
         try await window.hideInCorner(corner, prefetchedRect: prefetchedRect)
     }
     // Hide unhidden pop-ups right before `.nativeFocus` activates the incoming window, so active pop-ups hide instantly.
-    // Revalidate after the await loop above in case another session summoned or focused the pop-up meanwhile
+    // Revalidate after the await loop above in case another session summoned or focused the pop-up meanwhile, and
+    // deduplicate by PID only after a live window passes validation
     let currentFocusedAppPid = globalFocus.windowOrNil?.app.pid
     var hiddenPopupPids: Set<pid_t> = []
     var hiddenActivePopupPids: Set<pid_t> = []
     for window in popupsToHide {
         let app = window.macApp
-        guard window.lifeStatus == .alive,
+        guard !hiddenPopupPids.contains(app.pid),
+              window.lifeStatus == .alive,
               let currentWorkspace = window.nodeWorkspace, !currentWorkspace.isVisible,
               actionForWindowOnInvisibleWorkspace(
                   isInHiddenAppsContainer: window.parent is MacosHiddenAppsWindowsContainer,

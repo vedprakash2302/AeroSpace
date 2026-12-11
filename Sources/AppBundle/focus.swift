@@ -78,6 +78,7 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
 }
 extension Window {
     @MainActor func focusWindow() -> Bool {
+        if isHiddenPopup { return false }
         if let focus = toLiveFocusOrNil() {
             return setFocus(to: focus)
         } else {

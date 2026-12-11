@@ -86,6 +86,29 @@ struct WorkspaceTest {
         assertEquals(globalFocus.windowOrNil, normal)
     }
 
+    @Test func testHiddenManuallyTiledPopupIsSkippedByImplicitFocusAndClose() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceB = Workspace.get(byName: "b")
+        // User ran `layout tiling` on the scratchpad, then dismissed it with automatically-unhide-macos-hidden-apps = true
+        let tiledPopup = TestWindow.new(id: 1, parent: workspaceB.rootTilingContainer, app: .shared)
+        #expect(tiledPopup.focusWindow())
+        assertEquals(globalFocus.windowOrNil, tiledPopup)
+
+        TestApp.shared.isAppHidden = true
+        #expect(tiledPopup.isHiddenPopup)
+        #expect(workspaceB.isEmptyForUser)
+        assertNil(workspaceB.toLiveFocus().windowOrNil)
+        assertNil(globalFocus.windowOrNil)
+
+        let next = updateFocusAfterDismissingPopup(workspace: workspaceB, dismissedPid: TestApp.shared.pid, wasActive: true)
+        defer { clearSuppressedFallbackAfterPopupHide() }
+        assertNil(next.windowOrNil)
+
+        let closeResult = await parseCommand("close").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(closeResult.exitCode, .fail)
+        #expect(tiledPopup.parent === workspaceB.rootTilingContainer)
+    }
+
     @Test func testHiddenWindowOfAnotherAppIsOnItsWorkspace() {
         let workspace = Workspace.get(byName: "b")
         TestWindow.new(id: 2, parent: workspace.macOsNativeHiddenAppsWindowsContainer) // Not a pop-up

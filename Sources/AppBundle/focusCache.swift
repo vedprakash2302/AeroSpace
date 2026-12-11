@@ -22,6 +22,9 @@ private struct SuppressedFallbackFocus {
     expectedFocusWindowId: OpaqueWindowId?,
     now: ContinuousClock.Instant = .now,
 ) {
+    for pid in hiddenPids {
+        clearCachedNativeFocus(forPid: pid)
+    }
     let until = now + .milliseconds(500)
     if let existing = suppressedFallbackAfterPopupHide, existing.expectedFocusWindowId == expectedFocusWindowId, now < existing.until {
         suppressedFallbackAfterPopupHide = SuppressedFallbackFocus(
@@ -40,6 +43,32 @@ private struct SuppressedFallbackFocus {
 
 @MainActor func clearSuppressedFallbackAfterPopupHide() {
     suppressedFallbackAfterPopupHide = nil
+}
+
+/// Clears `lastKnownNativeFocusedWindowId` if it belongs to `pid`, so a later Dock/Cmd-Tab activation of the same pop-up
+/// still runs summon + `focusWindow()` even when macOS fell back to a windowless app (e.g. Finder with no windows)
+@MainActor func clearCachedNativeFocus(forPid pid: pid_t) {
+    if let lastId = lastKnownNativeFocusedWindowId,
+       let lastWindow = Window.get(byId: lastId),
+       lastWindow.app.pid == pid
+    {
+        lastKnownNativeFocusedWindowId = nil
+    }
+}
+
+/// Removes `pid` from active fallback suppression once macOS reports the app was explicitly unhidden
+@MainActor func clearSuppressedFallback(forUnhiddenPid pid: pid_t) {
+    guard let suppressed = suppressedFallbackAfterPopupHide, suppressed.hiddenPids.contains(pid) else { return }
+    let remaining = suppressed.hiddenPids.subtracting([pid])
+    if remaining.isEmpty {
+        suppressedFallbackAfterPopupHide = nil
+    } else {
+        suppressedFallbackAfterPopupHide = SuppressedFallbackFocus(
+            hiddenPids: remaining,
+            expectedFocusWindowId: suppressed.expectedFocusWindowId,
+            until: suppressed.until,
+        )
+    }
 }
 
 /// Whether AeroSpace just hid an active pop-up while activating an explicit target window of another app whose activation
@@ -85,6 +114,9 @@ private struct SuppressedFallbackFocus {
                 return
             }
         } else {
+            for pid in suppressed.hiddenPids {
+                clearCachedNativeFocus(forPid: pid)
+            }
             return
         }
     }

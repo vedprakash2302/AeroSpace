@@ -21,10 +21,10 @@ struct FocusCommand: Command {
                 restoreFloatingWindows(floatingWindows: floatingWindows, workspace: target.workspace)
             }
         }
-        return _run(target, io)
+        return await _run(target, io)
     }
 
-    @MainActor private func _run(_ target: LiveFocus, _ io: CmdIo) -> BinaryExitCode {
+    @MainActor private func _run(_ target: LiveFocus, _ io: CmdIo) async -> BinaryExitCode {
         switch args.target {
             case .direction(let direction):
                 let window = target.windowOrNil
@@ -37,18 +37,27 @@ struct FocusCommand: Command {
                 }
             case .windowId(let windowId):
                 if let windowToFocus = Window.get(byId: windowId) {
+                    if windowToFocus.isHiddenPopup {
+                        if let macWindow = windowToFocus as? MacWindow, let scratchpad = windowToFocus.scratchpad {
+                            clearSuppressedFallbackAfterPopupHide()
+                            await showScratchpadWindow(macWindow, scratchpad, to: globalFocus.workspace, activating: true)
+                        } else {
+                            return .fail(io.err("Window with ID \(windowId) is hidden"))
+                        }
+                    }
                     return .from(bool: windowToFocus.focusWindow())
                 } else {
                     return .fail(io.err("Can't find window with ID \(windowId)"))
                 }
             case .dfsIndex(let dfsIndex):
-                if let windowToFocus = target.workspace.rootTilingContainer.allInhabitedLeafWindowsRecursive.getOrNil(atIndex: Int(dfsIndex)) {
+                let windows = target.workspace.rootTilingContainer.allInhabitedLeafWindowsRecursive.filter { !$0.isHiddenPopup }
+                if let windowToFocus = windows.getOrNil(atIndex: Int(dfsIndex)) {
                     return .from(bool: windowToFocus.focusWindow())
                 } else {
                     return .fail(io.err("Can't find window with DFS index \(dfsIndex)"))
                 }
             case .dfsRelative(let nextPrev):
-                let windows = target.workspace.rootTilingContainer.allInhabitedLeafWindowsRecursive
+                let windows = target.workspace.rootTilingContainer.allInhabitedLeafWindowsRecursive.filter { !$0.isHiddenPopup }
                 guard let currentIndex = windows.firstIndex(where: { $0 == target.windowOrNil }) else {
                     return .fail
                 }

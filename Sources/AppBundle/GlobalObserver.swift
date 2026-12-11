@@ -51,10 +51,14 @@ enum GlobalObserver {
                     FocusedWindowBorder.shared.invalidateOrder()
                 }
             case NSWorkspace.didHideApplicationNotification:
-                MacApp.allAppsMap[pid]?.setOptimisticHidden(true, ttl: .milliseconds(250))
+                if let app = MacApp.allAppsMap[pid] {
+                    app.setOptimisticHidden(true, ttl: .milliseconds(250))
+                    if app.isScratchpadApp { clearCachedNativeFocus(forPid: pid) }
+                }
                 focusedBorderAppState.appHidden(pid)
             case NSWorkspace.didUnhideApplicationNotification:
                 MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
+                clearSuppressedFallback(forUnhiddenPid: pid)
                 focusedBorderAppState.appUnhidden(pid)
             case NSWorkspace.didTerminateApplicationNotification: focusedBorderAppState.appTerminated(pid)
             default: break

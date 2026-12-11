@@ -536,4 +536,83 @@ struct ScratchpadTest {
         // Expired suppression is no longer awaiting
         #expect(!isAwaitingExpectedFocusAfterPopupHide(forActivatedPid: 9999, now: t0 + .milliseconds(600)))
     }
+
+    @Test func testDraggingFocusedPopupToAnotherMonitorKeepsFocusAndMovesSiblings() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let edge1 = TestWindow.new(id: 1, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let edge2 = TestWindow.new(id: 2, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        _ = edge1.focusWindow()
+        assertEquals(globalFocus.workspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, edge1)
+
+        // Dragging focused pop-up onto another monitor's workspace moves siblings and keeps focus on the dragged window
+        moveFloatingWindow(edge1, to: workspaceB)
+        assertEquals(edge1.nodeWorkspace, workspaceB)
+        assertEquals(edge2.nodeWorkspace, workspaceB)
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(globalFocus.windowOrNil, edge1)
+        assertEquals(workspaceA.allLeafWindowsRecursive.count, 0)
+    }
+
+    @Test func testWindowlessFallbackAllowsSamePopupToSummonAfterSuppressionExpiry() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let popup = TestWindow.new(id: 1, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        // Start with popup natively focused on A
+        updateFocusCache(nil)
+        _ = workspaceA.focusWorkspace()
+        updateFocusCache(popup)
+        assertEquals(globalFocus.workspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, popup)
+        #expect(isKnownNativeFocused(popup))
+
+        // Switch to empty workspace B and hide popup
+        _ = workspaceB.focusWorkspace()
+        assertEquals(globalFocus.workspace, workspaceB)
+        let t0 = ContinuousClock.now
+        suppressFallbackActivationAfterPopupHide(hiddenPids: [TestApp.shared.pid], expectedFocusWindowId: nil, now: t0)
+        defer { clearSuppressedFallbackAfterPopupHide() }
+
+        // macOS falls back to a windowless app (e.g. Finder with 0 windows) during suppression
+        updateFocusCache(nil, now: t0 + .milliseconds(20))
+        assertEquals(globalFocus.workspace, workspaceB)
+
+        // Later explicit Dock/Cmd-Tab activation of the SAME popup after expiry with no intervening refresh
+        updateFocusCache(popup, now: t0 + .milliseconds(600))
+        assertEquals(popup.nodeWorkspace, workspaceB)
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(globalFocus.windowOrNil, popup)
+
+        // Explicit unhide also clears suppression immediately even before expiry
+        _ = workspaceA.focusWorkspace()
+        suppressFallbackActivationAfterPopupHide(hiddenPids: [TestApp.shared.pid], expectedFocusWindowId: nil, now: t0)
+        clearSuppressedFallback(forUnhiddenPid: TestApp.shared.pid)
+        updateFocusCache(popup, now: t0 + .milliseconds(50))
+        assertEquals(popup.nodeWorkspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, popup)
+    }
+
+    @Test func testExplicitFocusWindowIdFailsForHiddenPopup() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let normal = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let popup = TestWindow.new(id: 2, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        _ = normal.focusWindow()
+        TestApp.shared.isAppHidden = true
+        #expect(popup.isHiddenPopup)
+
+        // Must fail rather than returning success as a no-op while leaving `normal` focused
+        let result = await parseCommand("focus --window-id \(popup.windowId)").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(result.exitCode, .fail)
+        assertEquals(globalFocus.windowOrNil, normal)
+        #expect(!popup.focusWindow())
+
+        // Once unhidden, focusing succeeds normally
+        TestApp.shared.isAppHidden = false
+        #expect(popup.focusWindow())
+        assertEquals(globalFocus.windowOrNil, popup)
+    }
 }

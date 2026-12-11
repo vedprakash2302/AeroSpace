@@ -56,9 +56,19 @@ private func moveFloatingWindow(_ window: Window) async throws {
     // Known to be dragged: the app isn't asked about the focus for every step. See: resizeWithMouse
     if isLeftMouseButtonDown { currentlyManipulatedWithMouseWindowId = window.windowId }
     guard let targetWorkspace = try await window.getQuickRect(.cancellable)?.center.monitorApproximation.visibleWorkspace else { return }
-    guard let parent = window.parent else { return }
-    if targetWorkspace != parent {
-        window.bindAsFloatingWindow(to: targetWorkspace)
+    moveFloatingWindow(window, to: targetWorkspace)
+}
+
+@MainActor
+func moveFloatingWindow(_ window: Window, to targetWorkspace: Workspace) {
+    guard targetWorkspace != window.nodeWorkspace else { return }
+    let wasFocused = globalFocus.windowOrNil == window
+    if let scratchpad = window.scratchpad {
+        moveSiblingScratchpadWindows(of: window, scratchpad, to: targetWorkspace, reposition: true)
+    }
+    window.bindAsFloatingWindow(to: targetWorkspace)
+    if wasFocused {
+        _ = window.focusWindow()
     }
 }
 
@@ -74,6 +84,7 @@ private func moveTilingWindow(_ window: Window) {
         .findWindowRecursively(in: targetWorkspace.rootTilingContainer, virtual: false, fullscreenCoversAll: false)?
         .takeIf { $0 != window }
     if targetWorkspace != window.nodeWorkspace { // Move window to a different monitor
+        let wasFocused = globalFocus.windowOrNil == window
         let parent: TilingContainer
         let index: Int
         if let swapTarget,
@@ -88,7 +99,13 @@ private func moveTilingWindow(_ window: Window) {
             parent = targetWorkspace.rootTilingContainer
             index = 0
         }
+        if let scratchpad = window.scratchpad {
+            moveSiblingScratchpadWindows(of: window, scratchpad, to: targetWorkspace, reposition: true)
+        }
         window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: index)
+        if wasFocused && window.scratchpad != nil {
+            _ = window.focusWindow()
+        }
     } else if let swapTarget {
         swapWindows(mruDominant: window, swapTarget)
     }
