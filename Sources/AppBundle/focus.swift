@@ -37,7 +37,9 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
     let monitorId_oneBased: Int
 
     @MainActor var live: LiveFocus { // Important: don't access focus.monitorId here. monitorId is not part of the focus. Always prefer workspace
-        let window: Window? = windowId.flatMap { Window.get(byId: $0) }
+        // A hidden pop-up stays in its workspace under automatically-unhide-macos-hidden-apps; never keep it as the
+        // implicit target of commands like `close` once it is hidden
+        let window: Window? = windowId.flatMap { Window.get(byId: $0) }?.takeIf { !$0.isHiddenPopup }
         let workspace = Workspace.get(byName: workspaceName)
 
         let workspaceFocus = workspace.toLiveFocus()

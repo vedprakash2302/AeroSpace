@@ -17,6 +17,9 @@ enum GlobalObserver {
         Task.startUnstructured { @MainActor in
             if !TrayMenuModel.shared.isEnabled { return }
             let isActivation = notifName == NSWorkspace.didActivateApplicationNotification.rawValue
+            if isActivation, let nsApp {
+                onAppActivatedForScratchpads(nsApp)
+            }
             // An activated app isn't hidden anymore
             if let pid, isActivation || notifName == NSWorkspace.didUnhideApplicationNotification.rawValue {
                 try? await syncWindowsOfApp(pid: pid, isHidden: false)
@@ -36,6 +39,7 @@ enum GlobalObserver {
         guard let pid = nsApp?.processIdentifier else { return }
         switch name {
             case NSWorkspace.didActivateApplicationNotification:
+                MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
                 focusedBorderAppState.appActivated(pid)
                 if nsApp?.bundleIdentifier == lockScreenAppBundleId {
                     // No refresh follows for the lock screen. It covers the windows anyway
@@ -46,8 +50,12 @@ enum GlobalObserver {
                     // border again, unless the border goes away
                     FocusedWindowBorder.shared.invalidateOrder()
                 }
-            case NSWorkspace.didHideApplicationNotification: focusedBorderAppState.appHidden(pid)
-            case NSWorkspace.didUnhideApplicationNotification: focusedBorderAppState.appUnhidden(pid)
+            case NSWorkspace.didHideApplicationNotification:
+                MacApp.allAppsMap[pid]?.setOptimisticHidden(true, ttl: .milliseconds(250))
+                focusedBorderAppState.appHidden(pid)
+            case NSWorkspace.didUnhideApplicationNotification:
+                MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
+                focusedBorderAppState.appUnhidden(pid)
             case NSWorkspace.didTerminateApplicationNotification: focusedBorderAppState.appTerminated(pid)
             default: break
         }
@@ -81,7 +89,7 @@ enum GlobalObserver {
                         w.nativeFocus()
                     }
                     for app in hiddenNormalApps {
-                        app.nsApp.unhide()
+                        app.unhideApp()
                     }
                 }
             }

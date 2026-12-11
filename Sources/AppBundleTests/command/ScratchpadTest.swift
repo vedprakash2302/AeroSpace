@@ -462,4 +462,78 @@ struct ScratchpadTest {
         assertEquals(globalFocus.workspace, workspaceA)
         assertEquals(globalFocus.windowOrNil, fallback)
     }
+
+    @Test func testMoveFocusedScratchpadWindowToWorkspaceMovesSiblingsTogether() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let edge1 = TestWindow.new(id: 1, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let edge2 = TestWindow.new(id: 2, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        _ = edge1.focusWindow()
+        assertEquals(globalFocus.windowOrNil, edge1)
+
+        // Move already-focused pop-up with --focus-follows-window (focused window ID does not change)
+        _ = await parseCommand("move-node-to-workspace --focus-follows-window b").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(globalFocus.windowOrNil, edge1)
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(edge1.nodeWorkspace, workspaceB)
+        assertEquals(edge2.nodeWorkspace, workspaceB)
+        assertEquals(workspaceA.allLeafWindowsRecursive.count, 0)
+
+        // Move without --focus-follows-window also moves siblings together
+        _ = await parseCommand("move-node-to-workspace c").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        let workspaceC = Workspace.get(byName: "c")
+        assertEquals(edge1.nodeWorkspace, workspaceC)
+        assertEquals(edge2.nodeWorkspace, workspaceC)
+        assertEquals(workspaceB.allLeafWindowsRecursive.count, 0)
+    }
+
+    @Test func testDismissingPopupOnEmptyWorkspaceKeepsWorkspaceFocusedAcrossFallback() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let normalOnA = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspaceB.floatingWindowsContainer, app: .shared)
+        _ = edge.focusWindow()
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(globalFocus.windowOrNil, edge)
+
+        let t0 = ContinuousClock.now
+        TestApp.shared.isAppHidden = true
+        let next = updateFocusAfterDismissingPopup(workspace: workspaceB, dismissedPid: TestApp.shared.pid, wasActive: true, now: t0)
+        defer { clearSuppressedFallbackAfterPopupHide() }
+
+        assertEquals(next.workspace, workspaceB)
+        assertNil(next.windowOrNil)
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertNil(globalFocus.windowOrNil)
+
+        // macOS reactivates normalOnA on workspace A as fallback: must not switch back to workspace A
+        updateFocusCache(normalOnA, now: t0 + .milliseconds(25))
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertNil(globalFocus.windowOrNil)
+        #expect(isKnownNativeFocused(normalOnA))
+    }
+
+    @Test func testShouldHidePopupsOnAppActivation() {
+        // Confirmed frontmost regular app (e.g. Finder with 0 windows) dismisses shown pop-ups
+        #expect(shouldHidePopupsOnAppActivation(isRegularApp: true, isConfirmedFrontmost: true, isAwaitingExpectedFocus: false))
+        // Accessory/background apps (e.g. Spotlight, Aeroman) and stale notifications do not
+        #expect(!shouldHidePopupsOnAppActivation(isRegularApp: false, isConfirmedFrontmost: true, isAwaitingExpectedFocus: false))
+        #expect(!shouldHidePopupsOnAppActivation(isRegularApp: true, isConfirmedFrontmost: false, isAwaitingExpectedFocus: false))
+        #expect(!shouldHidePopupsOnAppActivation(isRegularApp: true, isConfirmedFrontmost: true, isAwaitingExpectedFocus: true))
+
+        let workspaceA = Workspace.get(byName: "a")
+        let expected = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let t0 = ContinuousClock.now
+        suppressFallbackActivationAfterPopupHide(hiddenPids: [TestApp.shared.pid], expectedFocusWindowId: expected.windowId, now: t0)
+        defer { clearSuppressedFallbackAfterPopupHide() }
+
+        // Awaiting expected window: transient activation of a third app (pid 9999) is suppressed
+        #expect(isAwaitingExpectedFocusAfterPopupHide(forActivatedPid: 9999, now: t0 + .milliseconds(20)))
+        // Activation of the expected window's own app is allowed
+        #expect(!isAwaitingExpectedFocusAfterPopupHide(forActivatedPid: TestApp.other.pid, now: t0 + .milliseconds(20)))
+        // Expired suppression is no longer awaiting
+        #expect(!isAwaitingExpectedFocusAfterPopupHide(forActivatedPid: 9999, now: t0 + .milliseconds(600)))
+    }
 }

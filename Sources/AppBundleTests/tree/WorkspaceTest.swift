@@ -63,6 +63,29 @@ struct WorkspaceTest {
         assertEquals(workspaceB.toLiveFocus().windowOrNil, normal)
     }
 
+    @Test func testHidingCurrentlyFocusedPopupClearsImplicitGlobalFocus() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceB = Workspace.get(byName: "b")
+        let popup = TestWindow.new(id: 1, parent: workspaceB.floatingWindowsContainer, app: .shared)
+        #expect(popup.focusWindow())
+        assertEquals(globalFocus.windowOrNil, popup)
+
+        // Hide the currently focused pop-up without changing _focus (e.g. Cmd+H while macOS falls back to windowless Finder)
+        TestApp.shared.isAppHidden = true
+        updateFocusCache(nil)
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertNil(globalFocus.windowOrNil)
+
+        // Untargeted `close` must report empty workspace rather than closing the hidden pop-up
+        let closeResult = await parseCommand("close").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(closeResult.exitCode, .fail)
+        #expect(popup.parent === workspaceB.floatingWindowsContainer)
+
+        // If another window is on the same workspace, implicit globalFocus falls back to it once the pop-up hides
+        let normal = TestWindow.new(id: 2, parent: workspaceB.rootTilingContainer, app: .other)
+        assertEquals(globalFocus.windowOrNil, normal)
+    }
+
     @Test func testHiddenWindowOfAnotherAppIsOnItsWorkspace() {
         let workspace = Workspace.get(byName: "b")
         TestWindow.new(id: 2, parent: workspace.macOsNativeHiddenAppsWindowsContainer) // Not a pop-up

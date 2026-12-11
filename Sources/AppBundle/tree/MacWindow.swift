@@ -361,10 +361,10 @@ func runOnWindowDetected(ifConventional window: Window) async {
                        isActive: app.nsApp.isActive,
                        wasJustLaunched: isRecentlyLaunchedScratchpadApp(app.rawAppBundleId),
                    ),
-                   !app.nsApp.isHidden
+                   !app.isAppHidden
                 {
                     if isStartup {
-                        app.nsApp.hide()
+                        app.hideApp()
                     } else {
                         // A foreground launch via Spotlight, Dock or URL handler can create its first window briefly
                         // before macOS marks the app active. Recheck after a short pause before hiding it
@@ -372,7 +372,7 @@ func runOnWindowDetected(ifConventional window: Window) async {
                         Task.startUnstructured { @MainActor in
                             try await Task.sleep(for: .milliseconds(500))
                             guard TrayMenuModel.shared.isEnabled, !app.nsApp.isTerminated, app.isScratchpadApp,
-                                  !app.nsApp.isHidden,
+                                  !app.isAppHidden,
                                   shouldHideDetectedPopup(
                                       isStartup: false,
                                       isActive: app.nsApp.isActive,
@@ -380,7 +380,7 @@ func runOnWindowDetected(ifConventional window: Window) async {
                                   )
                             else { return }
                             eventLog("Pop-up \(logName) opened in the background, hidden")
-                            app.nsApp.hide()
+                            app.hideApp()
                         }
                     }
                 }

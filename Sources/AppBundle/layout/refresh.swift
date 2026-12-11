@@ -546,7 +546,7 @@ private func hideWindowsOfInvisibleWorkspaces(
 ) async throws -> Set<pid_t> {
     let focusedAppPid = globalFocus.windowOrNil?.app.pid
     var toHide: [(window: MacWindow, corner: OptimalHideCorner)] = []
-    var popupsToHide: [(window: MacWindow, workspaceName: String)] = []
+    var popupsToHide: [MacWindow] = []
     var seenPopupPids: Set<pid_t> = []
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
@@ -554,14 +554,14 @@ private func hideWindowsOfInvisibleWorkspaces(
             let window = node as! MacWindow // todo as!
             switch actionForWindowOnInvisibleWorkspace(
                 isInHiddenAppsContainer: window.parent is MacosHiddenAppsWindowsContainer,
-                isAppHidden: window.macApp.nsApp.isHidden,
+                isAppHidden: window.macApp.isAppHidden,
                 isScratchpad: window.scratchpad != nil,
                 isFocusedApp: focusedAppPid == window.app.pid,
             ) {
                 case .skip: break
                 case .hidePopupApp:
                     if seenPopupPids.insert(window.app.pid).inserted {
-                        popupsToHide.append((window, workspace.name))
+                        popupsToHide.append(window)
                     }
                 case .hideInCorner:
                     toHide.append((window, corner))
@@ -596,14 +596,24 @@ private func hideWindowsOfInvisibleWorkspaces(
         let prefetchedRect = knownRects[window.windowId] ?? window.macApp.nativeWindowId(of: window.windowId).flatMap { rects[$0] }
         try await window.hideInCorner(corner, prefetchedRect: prefetchedRect)
     }
-    // Hide unhidden pop-ups right before `.nativeFocus` activates the incoming window, so active pop-ups hide instantly
+    // Hide unhidden pop-ups right before `.nativeFocus` activates the incoming window, so active pop-ups hide instantly.
+    // Revalidate after the await loop above in case another session summoned or focused the pop-up meanwhile
+    let currentFocusedAppPid = globalFocus.windowOrNil?.app.pid
     var hiddenPopupPids: Set<pid_t> = []
     var hiddenActivePopupPids: Set<pid_t> = []
-    for (window, workspaceName) in popupsToHide {
+    for window in popupsToHide {
         let app = window.macApp
-        if app.nsApp.isHidden { continue }
+        guard window.lifeStatus == .alive,
+              let currentWorkspace = window.nodeWorkspace, !currentWorkspace.isVisible,
+              actionForWindowOnInvisibleWorkspace(
+                  isInHiddenAppsContainer: window.parent is MacosHiddenAppsWindowsContainer,
+                  isAppHidden: app.isAppHidden,
+                  isScratchpad: window.scratchpad != nil,
+                  isFocusedApp: currentFocusedAppPid == app.pid,
+              ) == .hidePopupApp
+        else { continue }
         hiddenPopupPids.insert(app.pid)
-        if hidePopupApp(app, reason: "workspace \(workspaceName) is not visible") {
+        if hidePopupApp(app, reason: "workspace \(currentWorkspace.name) is not visible") {
             hiddenActivePopupPids.insert(app.pid)
         }
     }

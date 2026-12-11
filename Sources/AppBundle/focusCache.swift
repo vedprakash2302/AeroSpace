@@ -42,6 +42,18 @@ private struct SuppressedFallbackFocus {
     suppressedFallbackAfterPopupHide = nil
 }
 
+/// Whether AeroSpace just hid an active pop-up while activating an explicit target window of another app whose activation
+/// is still in flight. During this brief window, transient macOS fallback app activations must not dismiss the incoming pop-up
+@MainActor func isAwaitingExpectedFocusAfterPopupHide(
+    forActivatedPid pid: pid_t,
+    now: ContinuousClock.Instant = .now,
+) -> Bool {
+    guard let suppressed = suppressedFallbackAfterPopupHide, now < suppressed.until else { return false }
+    guard let expectedId = suppressed.expectedFocusWindowId else { return false }
+    guard let expectedWindow = Window.get(byId: expectedId) else { return false }
+    return expectedWindow.app.pid != pid
+}
+
 /// The data should flow (from nativeFocused to focused) and
 ///                      (from nativeFocused to lastKnownNativeFocusedWindowId)
 /// Alternative names: takeFocusFromMacOs, syncFocusFromMacOs

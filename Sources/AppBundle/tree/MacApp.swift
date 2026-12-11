@@ -42,7 +42,31 @@ final class MacApp: AbstractApp {
     /*conforms*/ var execPath: String? { nsApp.executableURL?.path }
     /*conforms*/ var bundlePath: String? { nsApp.bundleURL?.path }
 
-    @MainActor var isAppHidden: Bool { nsApp.isHidden }
+    @MainActor private var optimisticHidden: (value: Bool, expiresAt: ContinuousClock.Instant)? = nil
+
+    @MainActor var isAppHidden: Bool {
+        if let optimisticHidden, ContinuousClock.now < optimisticHidden.expiresAt {
+            return optimisticHidden.value
+        }
+        optimisticHidden = nil
+        return nsApp.isHidden
+    }
+
+    /// NSRunningApplication.isHidden lags behind hide()/unhide() until LaunchServices updates it. Keep an optimistic
+    /// value briefly so synchronous checks in the same session see the transition immediately
+    @MainActor func setOptimisticHidden(_ hidden: Bool, ttl: Duration = .milliseconds(500)) {
+        optimisticHidden = (hidden, ContinuousClock.now + ttl)
+    }
+
+    @MainActor func hideApp() {
+        setOptimisticHidden(true)
+        nsApp.hide()
+    }
+
+    @MainActor func unhideApp() {
+        setOptimisticHidden(false)
+        nsApp.unhide()
+    }
 
     // todo think if it's possible to integrate this global mutable state to https://github.com/nikitabobko/AeroSpace/issues/1215
     //      and make deinitialization automatic in deinit
