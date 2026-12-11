@@ -59,11 +59,14 @@ enum GlobalObserver {
                     let focusedWorkspace = storedFocusedWorkspace(forPid: pid)
                     app.setOptimisticHidden(true, ttl: .milliseconds(250))
                     if app.isScratchpadApp {
-                        handleNativePopupHide(
-                            pid: pid,
-                            focusedWorkspace: focusedWorkspace,
-                            wasAlreadyHiddenByAeroSpace: wasAlreadyHiddenByAeroSpace,
-                        )
+                        clearCachedNativeFocus(forPid: pid)
+                        if TrayMenuModel.shared.isEnabled {
+                            handleNativePopupHide(
+                                pid: pid,
+                                focusedWorkspace: focusedWorkspace,
+                                wasAlreadyHiddenByAeroSpace: wasAlreadyHiddenByAeroSpace,
+                            )
+                        }
                     }
                 }
                 focusedBorderAppState.appHidden(pid)

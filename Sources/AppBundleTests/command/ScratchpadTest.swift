@@ -747,10 +747,16 @@ struct ScratchpadTest {
         let tiledEditor = TestWindow.new(id: 2, parent: workspace.rootTilingContainer, app: .other)
         let popup = TestWindow.new(id: 3, parent: Workspace.get(byName: "b").floatingWindowsContainer, app: .shared)
 
-        // Focus tiled editor, then summon and focus the pop-up (which makes floatingWindowsContainer MRU)
+        // Focus floatingOther then tiledEditor on the same workspace, then summon and focus the pop-up
+        // (verifying A->B on the same workspace records B, not A, even before leaving B)
+        _ = floatingOther.focusWindow()
         _ = tiledEditor.focusWindow()
         assertEquals(globalFocus.windowOrNil, tiledEditor)
         summonScratchpadWindow(popup, scratchpad, to: workspace)
+        // Even if the pop-up is hidden before focusing it (e.g. background hide), workspace.toLiveFocus() picks tiledEditor
+        TestApp.shared.isAppHidden = true
+        assertEquals(workspace.toLiveFocus().windowOrNil, tiledEditor)
+        TestApp.shared.isAppHidden = false
         _ = popup.focusWindow()
         assertEquals(globalFocus.windowOrNil, popup)
 
