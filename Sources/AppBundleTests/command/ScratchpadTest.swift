@@ -738,4 +738,77 @@ struct ScratchpadTest {
         )
         assertEquals(hit, visible)
     }
+
+    @Test func testDismissingPopupReturnsFocusToPreviouslyFocusedTiledWindowOverFloatingWindow() {
+        let scratchpad = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        config.scratchpads["edge"] = scratchpad
+        let workspace = Workspace.get(byName: "a")
+        let floatingOther = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .other)
+        let tiledEditor = TestWindow.new(id: 2, parent: workspace.rootTilingContainer, app: .other)
+        let popup = TestWindow.new(id: 3, parent: Workspace.get(byName: "b").floatingWindowsContainer, app: .shared)
+
+        // Focus tiled editor, then summon and focus the pop-up (which makes floatingWindowsContainer MRU)
+        _ = tiledEditor.focusWindow()
+        assertEquals(globalFocus.windowOrNil, tiledEditor)
+        summonScratchpadWindow(popup, scratchpad, to: workspace)
+        _ = popup.focusWindow()
+        assertEquals(globalFocus.windowOrNil, popup)
+
+        // Dismiss the pop-up: must return focus to tiledEditor, not floatingOther
+        TestApp.shared.isAppHidden = true
+        let next = updateFocusAfterDismissingPopup(workspace: workspace, dismissedPid: TestApp.shared.pid, wasActive: true)
+        assertEquals(next.windowOrNil, tiledEditor)
+        assertEquals(globalFocus.windowOrNil, tiledEditor)
+
+        // If tiledEditor is gone, falls back to floatingOther
+        tiledEditor.unbindFromParent()
+        assertEquals(workspace.toLiveFocus().windowOrNil, floatingOther)
+    }
+
+    @Test func testNativeCmdHHideOnEmptyWorkspaceSuppressesFallbackWithoutReinstallingForAeroSpaceHides() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let normalOnA = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let popup = TestWindow.new(id: 2, parent: workspaceB.floatingWindowsContainer, app: .shared)
+        _ = popup.focusWindow()
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(globalFocus.windowOrNil, popup)
+
+        // Native Cmd-H: even if isAppHidden already flipped to true before the observer runs, storedFocusedWorkspace
+        // still identifies workspace B and handleNativePopupHide installs fallback suppression
+        let t0 = ContinuousClock.now
+        TestApp.shared.isAppHidden = true
+        let focusedWs = storedFocusedWorkspace(forPid: TestApp.shared.pid)
+        assertEquals(focusedWs, workspaceB)
+        let next = handleNativePopupHide(
+            pid: TestApp.shared.pid,
+            focusedWorkspace: focusedWs,
+            wasAlreadyHiddenByAeroSpace: false,
+            now: t0,
+        )
+        assertEquals(next?.workspace, workspaceB)
+        assertNil(next?.windowOrNil)
+
+        // macOS fallback activation of normalOnA must not switch back to workspace A
+        updateFocusCache(normalOnA, now: t0 + .milliseconds(20))
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertNil(globalFocus.windowOrNil)
+
+        // For hides AeroSpace already handled (e.g. clicking another app), handleNativePopupHide does not reinstall suppression
+        TestApp.shared.isAppHidden = false
+        _ = popup.focusWindow()
+        updateFocusCache(nil)
+        TestApp.shared.isAppHidden = true
+        let ignored = handleNativePopupHide(
+            pid: TestApp.shared.pid,
+            focusedWorkspace: storedFocusedWorkspace(forPid: TestApp.shared.pid),
+            wasAlreadyHiddenByAeroSpace: true,
+            now: t0 + .milliseconds(100),
+        )
+        assertNil(ignored)
+        updateFocusCache(normalOnA, now: t0 + .milliseconds(120))
+        assertEquals(globalFocus.workspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, normalOnA)
+    }
 }

@@ -52,6 +52,13 @@ final class MacApp: AbstractApp {
         return nsApp.isHidden
     }
 
+    @MainActor var hasActiveOptimisticHiddenTrue: Bool {
+        if let optimisticHidden, ContinuousClock.now < optimisticHidden.expiresAt {
+            return optimisticHidden.value
+        }
+        return false
+    }
+
     /// NSRunningApplication.isHidden lags behind hide()/unhide() until LaunchServices updates it. Keep an optimistic
     /// value briefly so synchronous checks in the same session see the transition immediately
     @MainActor func setOptimisticHidden(_ hidden: Bool, ttl: Duration = .milliseconds(500)) {

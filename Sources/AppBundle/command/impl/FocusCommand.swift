@@ -273,9 +273,7 @@ extension TreeNode {
                     for child in container._mruChildren where child.tilingTreeNodeCasesOrDie().isInhabited {
                         if let found = child.findFocusableLeafWindowRecursive(snappedTo: direction) { return found }
                     }
-                    return container.inhabitedChildren.reversed().lazy
-                        .compactMap { $0.findFocusableLeafWindowRecursive(snappedTo: direction) }
-                        .first
+                    return nil
                 }
             case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer,
                  .macosPopupWindowsContainer, .macosHiddenAppsWindowsContainer,

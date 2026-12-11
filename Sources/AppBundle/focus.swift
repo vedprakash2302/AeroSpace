@@ -56,6 +56,24 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
     return FrozenFocus(windowId: nil, workspaceName: monitor.visibleWorkspace.name, monitorId_oneBased: monitor.monitorId_oneBased ?? 0)
 }()
 
+/// Last non-pop-up window focused on each workspace, so dismissing a pop-up returns to the window the user was using
+/// (e.g. a tiled editor) rather than an unrelated floating window made MRU by summoning the pop-up
+@MainActor private var lastNonPopupFocusedWindowByWorkspace: [String: OpaqueWindowId] = [:]
+
+@MainActor func resetLastNonPopupFocusedWindows() {
+    lastNonPopupFocusedWindowByWorkspace = [:]
+}
+
+/// The workspace of the stored focused window if `_focus` currently points to a window of `pid` (even if that window's
+/// app just became hidden natively, e.g. Cmd-H, so `globalFocus` already excluded it)
+@MainActor func storedFocusedWorkspace(forPid pid: pid_t) -> Workspace? {
+    guard let windowId = _focus.windowId, let window = Window.get(byId: windowId), window.app.pid == pid else {
+        return nil
+    }
+    let workspace = Workspace.get(byName: _focus.workspaceName)
+    return window.nodeWorkspace == workspace ? workspace : nil
+}
+
 /// Global focus.
 /// Commands must be cautious about accessing this property directly. There are legitimate cases.
 /// But, in general, commands must firstly check --window-id, --workspace, AEROSPACE_WINDOW_ID env and
@@ -63,8 +81,14 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
 @MainActor var globalFocus: LiveFocus { _focus.live }
 
 @MainActor func setFocus(to newFocus: LiveFocus) -> Bool {
+    if let window = newFocus.windowOrNil, window.scratchpad == nil, !window.isHiddenPopup {
+        lastNonPopupFocusedWindowByWorkspace[newFocus.workspace.name] = window.windowId
+    }
     if _focus == newFocus.frozen { return true }
     let oldFocus = globalFocus
+    if let oldWindow = oldFocus.windowOrNil, oldWindow.scratchpad == nil, !oldWindow.isHiddenPopup {
+        lastNonPopupFocusedWindowByWorkspace[oldFocus.workspace.name] = oldWindow.windowId
+    }
     // Normalize mruWindow when focus away from a workspace
     if oldFocus.workspace != newFocus.workspace {
         oldFocus.windowOrNil?.markAsMostRecentChild()
@@ -95,11 +119,22 @@ extension Workspace {
 
     @MainActor func toLiveFocus() -> LiveFocus {
         // Skip hidden pop-ups: with automatically-unhide-macos-hidden-apps they stay in floatingWindowsContainer, and
-        // switching to a workspace must not focus/unhide a pop-up the user didn't summon
+        // switching to a workspace must not focus/unhide a pop-up the user didn't summon.
+        // Summoning a pop-up raises floatingWindowsContainer to MRU on the workspace; when that pop-up is hidden,
+        // prefer the last eligible non-pop-up window focused here instead of an unrelated floating window
+        if mostRecentWindowRecursive?.isHiddenPopup == true,
+           let preferredId = lastNonPopupFocusedWindowByWorkspace[name],
+           let preferred = Window.get(byId: preferredId),
+           preferred.nodeWorkspace == self,
+           preferred.lifeStatus == .alive,
+           !preferred.isHiddenPopup
+        {
+            return LiveFocus(windowOrNil: preferred, workspace: self)
+        }
         if let wd = mostRecentNonHiddenPopupWindowRecursive {
-            LiveFocus(windowOrNil: wd, workspace: self)
+            return LiveFocus(windowOrNil: wd, workspace: self)
         } else {
-            LiveFocus(windowOrNil: nil, workspace: self) // emptyWorkspace
+            return LiveFocus(windowOrNil: nil, workspace: self) // emptyWorkspace
         }
     }
 }

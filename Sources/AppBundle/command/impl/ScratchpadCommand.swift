@@ -358,6 +358,26 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
     return nextFocus
 }
 
+/// Handles a native app hide (e.g. Cmd-H) of a pop-up before the observer session samples native focus.
+/// Does not reinstall suppression for hides that AeroSpace already performed
+@MainActor @discardableResult func handleNativePopupHide(
+    pid: pid_t,
+    focusedWorkspace: Workspace?,
+    wasAlreadyHiddenByAeroSpace: Bool,
+    now: ContinuousClock.Instant = .now,
+) -> LiveFocus? {
+    clearCachedNativeFocus(forPid: pid)
+    guard !wasAlreadyHiddenByAeroSpace, let workspace = focusedWorkspace else { return nil }
+    let nextFocus = updateFocusAfterDismissingPopup(
+        workspace: workspace,
+        dismissedPid: pid,
+        wasActive: true,
+        now: now,
+    )
+    nextFocus.windowOrNil?.nativeFocus()
+    return nextFocus
+}
+
 struct HidePopupResult {
     let didHide: Bool
     let wasActive: Bool

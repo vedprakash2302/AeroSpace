@@ -55,8 +55,16 @@ enum GlobalObserver {
                 }
             case NSWorkspace.didHideApplicationNotification:
                 if let app = MacApp.allAppsMap[pid] {
+                    let wasAlreadyHiddenByAeroSpace = app.hasActiveOptimisticHiddenTrue
+                    let focusedWorkspace = storedFocusedWorkspace(forPid: pid)
                     app.setOptimisticHidden(true, ttl: .milliseconds(250))
-                    if app.isScratchpadApp { clearCachedNativeFocus(forPid: pid) }
+                    if app.isScratchpadApp {
+                        handleNativePopupHide(
+                            pid: pid,
+                            focusedWorkspace: focusedWorkspace,
+                            wasAlreadyHiddenByAeroSpace: wasAlreadyHiddenByAeroSpace,
+                        )
+                    }
                 }
                 focusedBorderAppState.appHidden(pid)
             case NSWorkspace.didUnhideApplicationNotification:

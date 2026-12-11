@@ -35,8 +35,10 @@ struct FocusAppCommand: Command {
             return .succ
         }
         if nsApp.isHidden {
+            guard nsApp.unhide() else {
+                return .fail(io.err("Failed to unhide '\(query)'"))
+            }
             MacApp.allAppsMap[pid]?.setOptimisticHidden(false)
-            nsApp.unhide()
             // Its windows come back to their workspaces before one of them is chosen
             try? await syncWindowsOfApp(pid: pid, isHidden: false)
         }
