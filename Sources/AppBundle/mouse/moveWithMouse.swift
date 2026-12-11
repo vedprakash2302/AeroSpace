@@ -138,30 +138,44 @@ extension Point {
         in tree: TilingContainer,
         virtual: Bool,
         fullscreenCoversAll: Bool,
+        skipHiddenPopups: Bool = false,
     ) -> Window? {
         if fullscreenCoversAll {
-            if let window = tree.mostRecentWindowRecursive, window.isFullscreen {
+            let mru = skipHiddenPopups ? tree.mostRecentNonHiddenPopupWindowRecursive : tree.mostRecentWindowRecursive
+            if let window = mru, window.isFullscreen {
                 return window
             }
         }
-        return _findWindowRecursively(in: tree, virtual: virtual)
+        return _findWindowRecursively(in: tree, virtual: virtual, skipHiddenPopups: skipHiddenPopups)
     }
 
     @MainActor
-    private func _findWindowRecursively(in tree: TilingContainer, virtual: Bool) -> Window? {
+    private func _findWindowRecursively(in tree: TilingContainer, virtual: Bool, skipHiddenPopups: Bool) -> Window? {
         let point = self
-        let target: TreeNode? = switch tree.layout {
-            case .tiles:
-                tree.inhabitedChildren.first(where: {
-                    (virtual ? $0.lastAppliedLayoutVirtualRect : $0.lastAppliedLayoutPhysicalRect)?.contains(point) == true
-                })
-            case .accordion:
-                tree.mostRecentInhabitedChild
+        func resolve(_ child: TreeNode) -> Window? {
+            switch child.tilingTreeNodeCasesOrDie() {
+                case .window(let window):
+                    return skipHiddenPopups && window.isHiddenPopup ? nil : window
+                case .tilingContainer(let container):
+                    return _findWindowRecursively(in: container, virtual: virtual, skipHiddenPopups: skipHiddenPopups)
+            }
         }
-        guard let target else { return nil }
-        return switch target.tilingTreeNodeCasesOrDie() {
-            case .window(let window): window
-            case .tilingContainer(let container): _findWindowRecursively(in: container, virtual: virtual)
+        switch tree.layout {
+            case .tiles:
+                for child in tree.inhabitedChildren {
+                    guard (virtual ? child.lastAppliedLayoutVirtualRect : child.lastAppliedLayoutPhysicalRect)?.contains(point) == true else { continue }
+                    if let found = resolve(child) { return found }
+                }
+                return nil
+            case .accordion:
+                if skipHiddenPopups {
+                    for child in tree._mruChildren where child.tilingTreeNodeCasesOrDie().isInhabited {
+                        if let found = resolve(child) { return found }
+                    }
+                    return nil
+                } else {
+                    return tree.mostRecentInhabitedChild.flatMap(resolve)
+                }
         }
     }
 }

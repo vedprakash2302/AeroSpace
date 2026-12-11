@@ -25,7 +25,9 @@ struct FocusAppCommand: Command {
             }
             clearSuppressedFallbackAfterPopupHide()
             resetClosedWindowsCache()
-            await showScratchpadWindow(window, scratchpad, to: globalFocus.workspace)
+            guard await showScratchpadWindow(window, scratchpad, to: globalFocus.workspace) else {
+                return .fail(io.err("Failed to unhide '\(query)'"))
+            }
             let focusBefore = globalFocus.windowOrNil
             _ = window.focusWindow()
             // Unlike the scratchpad command, it never hides the app

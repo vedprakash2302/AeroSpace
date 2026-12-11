@@ -686,4 +686,56 @@ struct ScratchpadTest {
         _ = await parseCommand("focus left").cmdOrDie.run(.defaultEnv, .emptyStdin)
         assertEquals(globalFocus.windowOrNil, tile1)
     }
+
+    @Test func testSlowSameAppFallbackDuringWorkspaceSwitchIsDisambiguatedByWindowId() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        // Same app (TestApp.other) owns both fallback windowA on outgoing workspace A and destination windowB on B
+        let windowA = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let windowB = TestWindow.new(id: 2, parent: workspaceB.rootTilingContainer, app: .other)
+        _ = windowB.focusWindow()
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(globalFocus.windowOrNil, windowB)
+
+        let t0 = ContinuousClock.now
+        suppressFallbackActivationAfterPopupHide(hiddenPids: [TestApp.shared.pid], expectedFocusWindowId: windowB.windowId, now: t0)
+        defer { clearSuppressedFallbackAfterPopupHide() }
+
+        // macOS reactivates TestApp.other promptly at +15ms with windowA still frontmost while raising windowB is in flight
+        noteAppActivatedForFallbackSuppression(pid: TestApp.other.pid, now: t0 + .milliseconds(15))
+
+        // Slow AX query reports windowA at +900ms (past 500ms): must be ignored by window ID without switching back to A
+        updateFocusCache(windowA, now: t0 + .milliseconds(900))
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(globalFocus.windowOrNil, windowB)
+
+        // Raising windowB completes at +950ms and clears suppression
+        updateFocusCache(windowB, now: t0 + .milliseconds(950))
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertEquals(globalFocus.windowOrNil, windowB)
+
+        // Subsequent explicit focus on windowA switches to workspace A normally
+        updateFocusCache(windowA, now: t0 + .milliseconds(1000))
+        assertEquals(globalFocus.workspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, windowA)
+    }
+
+    @Test func testFindWindowRecursivelySkipsHiddenTiledPopupInAccordion() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        workspace.rootTilingContainer.layout = .accordion
+        let visible = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let hiddenPopup = TestWindow.new(id: 2, parent: workspace.rootTilingContainer, app: .shared)
+        hiddenPopup.markAsMostRecentChild()
+        TestApp.shared.isAppHidden = true
+
+        let hit = Point(x: 100, y: 100).findWindowRecursively(
+            in: workspace.rootTilingContainer,
+            virtual: false,
+            fullscreenCoversAll: true,
+            skipHiddenPopups: true,
+        )
+        assertEquals(hit, visible)
+    }
 }

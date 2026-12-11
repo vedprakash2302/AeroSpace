@@ -61,16 +61,12 @@ private struct SuppressedFallbackFocus {
     appActivationGeneration &+= 1
     guard let suppressed = suppressedFallbackAfterPopupHide else { return }
     if suppressed.hiddenPids.contains(pid) { return }
-    if let expectedId = suppressed.expectedFocusWindowId,
-       let expectedWindow = Window.get(byId: expectedId),
-       expectedWindow.app.pid == pid
-    {
-        return
-    }
     if suppressed.capturedFallback != nil {
         // A second app activated after the fallback (e.g. user explicitly switched apps): stop suppressing
         suppressedFallbackAfterPopupHide = nil
     } else if now < suppressed.until {
+        // Capture even when `pid` matches `expectedFocusWindowId`'s app: if the fallback and destination windows belong
+        // to the same app, AX resolution disambiguates them by window ID when the slow sample arrives
         suppressedFallbackAfterPopupHide = SuppressedFallbackFocus(
             hiddenPids: suppressed.hiddenPids,
             expectedFocusWindowId: suppressed.expectedFocusWindowId,

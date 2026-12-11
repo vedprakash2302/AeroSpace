@@ -41,8 +41,12 @@ import Common
                 }
             }
             if window == nil {
-                window = location.findWindowRecursively(in: workspace.rootTilingContainer, virtual: false, fullscreenCoversAll: true)?
-                    .takeIf { !$0.isHiddenPopup }
+                window = location.findWindowRecursively(
+                    in: workspace.rootTilingContainer,
+                    virtual: false,
+                    fullscreenCoversAll: true,
+                    skipHiddenPopups: true,
+                )
             }
             if let window {
                 try await runLightSession(.focusFollowsMouse, token) {

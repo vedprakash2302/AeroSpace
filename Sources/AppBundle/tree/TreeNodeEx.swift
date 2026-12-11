@@ -69,17 +69,13 @@ extension TreeNode {
     }
 
     /// Most recently used window under this node, skipping hidden pop-ups so switching to a workspace never unhides a
-    /// pop-up the user didn't summon. Falls back to any non-hidden-popup child window in tree order
+    /// pop-up the user didn't summon
     @MainActor var mostRecentNonHiddenPopupWindowRecursive: Window? {
         if let window = self as? Window {
             return window.isHiddenPopup ? nil : window
         }
+        // Every bound child is in `_mruChildren` (see `TreeNode.bind`), so iterating `_mruChildren` visits each child once
         for child in _mruChildren {
-            if let window = child.mostRecentNonHiddenPopupWindowRecursive {
-                return window
-            }
-        }
-        for child in children {
             if let window = child.mostRecentNonHiddenPopupWindowRecursive {
                 return window
             }

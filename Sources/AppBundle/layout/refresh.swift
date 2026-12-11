@@ -611,9 +611,10 @@ private func hideWindowsOfInvisibleWorkspaces(
                   isFocusedApp: currentFocusedAppPid == app.pid,
               ) == .hidePopupApp
         else { continue }
-        hiddenPopupPids.insert(app.pid)
-        if hidePopupApp(app, reason: "workspace \(currentWorkspace.name) is not visible") {
-            hiddenActivePopupPids.insert(app.pid)
+        let result = hidePopupApp(app, reason: "workspace \(currentWorkspace.name) is not visible")
+        if result.didHide {
+            hiddenPopupPids.insert(app.pid)
+            if result.wasActive { hiddenActivePopupPids.insert(app.pid) }
         }
     }
     if !hiddenActivePopupPids.isEmpty {

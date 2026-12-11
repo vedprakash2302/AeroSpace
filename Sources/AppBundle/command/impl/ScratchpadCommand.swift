@@ -22,8 +22,9 @@ struct ScratchpadCommand: Command {
         }
         let focus = globalFocus
         if focus.windowOrNil?.app.pid == app.pid && !app.isAppHidden { // Shown and focused => dismiss
-            let wasActive = hidePopupApp(app, reason: "dismissed")
-            updateFocusAfterDismissingPopup(workspace: focus.workspace, dismissedPid: app.pid, wasActive: wasActive)
+            let result = hidePopupApp(app, reason: "dismissed")
+            guard result.didHide else { return .fail(io.err("Failed to hide '\(name)'")) }
+            updateFocusAfterDismissingPopup(workspace: focus.workspace, dismissedPid: app.pid, wasActive: result.wasActive)
             return .succ
         }
         guard let window = app.scratchpadWindowCandidate else {
@@ -33,7 +34,9 @@ struct ScratchpadCommand: Command {
         }
         clearSuppressedFallbackAfterPopupHide()
         let wasHidden = app.isAppHidden
-        await showScratchpadWindow(window, scratchpad, to: focus.workspace, activating: true)
+        guard await showScratchpadWindow(window, scratchpad, to: focus.workspace, activating: true) else {
+            return .fail(io.err("Failed to unhide '\(name)'"))
+        }
         _ = window.focusWindow()
         // Done already for an app that was hidden. See: showScratchpadWindow
         if !wasHidden {
@@ -355,16 +358,22 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
     return nextFocus
 }
 
-/// Hides a single pop-up app, remembering its resized frame and logging why. Returns whether the app was active when hidden
-@MainActor func hidePopupApp(_ app: MacApp, reason: String) -> Bool {
-    guard !app.isAppHidden else { return false }
+struct HidePopupResult {
+    let didHide: Bool
+    let wasActive: Bool
+}
+
+/// Hides a single pop-up app, remembering its resized frame and logging why. Distinguishes whether the hide succeeded
+/// from whether the app was active when hidden
+@MainActor func hidePopupApp(_ app: MacApp, reason: String) -> HidePopupResult {
+    guard !app.isAppHidden else { return HidePopupResult(didHide: false, wasActive: false) }
     let wasActive = app.nsApp.isActive
-    guard app.hideApp() else { return false }
+    guard app.hideApp() else { return HidePopupResult(didHide: false, wasActive: false) }
     clearCachedNativeFocus(forPid: app.pid)
     clearRecentlyLaunchedScratchpadApp(app.rawAppBundleId)
     rememberScratchpadSize(appId: app.rawAppBundleId)
     eventLog("Pop-up \(app.name ?? app.rawAppBundleId ?? "?") hidden (\(reason))")
-    return wasActive
+    return HidePopupResult(didHide: true, wasActive: wasActive)
 }
 
 /// Hides the pop-ups that are shown, other than `app`'s. Returns whether there were any. See: onNativeFocusChangedForScratchpads
@@ -390,8 +399,11 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
     var hidAny = false
     var activePids: Set<pid_t> = []
     for other in MacApp.allAppsMap.values where other.pid != pid && !excludingPids.contains(other.pid) && other.isScratchpadApp && !other.isAppHidden {
-        if hidePopupApp(other, reason: reason) { activePids.insert(other.pid) }
-        hidAny = true
+        let result = hidePopupApp(other, reason: reason)
+        if result.didHide {
+            hidAny = true
+            if result.wasActive { activePids.insert(other.pid) }
+        }
     }
     return (hidAny, activePids)
 }
