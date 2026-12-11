@@ -31,11 +31,36 @@ struct WorkspaceTest {
         let popup = TestWindow.new(id: 2, parent: lastShownOn.macOsNativeHiddenAppsWindowsContainer)
         #expect(lastShownOn.isEmptyForUser)
         #expect(lastShownOn.windowsForUser.isEmpty)
+        assertNil(lastShownOn.toLiveFocus().windowOrNil)
 
         // The workspace keeps the window
         Workspace.garbageCollectUnusedWorkspaces()
         #expect(lastShownOn.parent != nil)
         #expect(popup.parent === lastShownOn.macOsNativeHiddenAppsWindowsContainer)
+    }
+
+    @Test func testWorkspaceFocusSkipsHiddenPopupInFloatingContainer() {
+        config.scratchpads["whatsapp"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 50, heightPercent: 50)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        _ = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other).focusWindow()
+
+        // Under automatically-unhide-macos-hidden-apps = true, a hidden pop-up stays in floatingWindowsContainer
+        let hiddenPopup = TestWindow.new(id: 2, parent: workspaceB.floatingWindowsContainer, app: .shared)
+        TestApp.shared.isAppHidden = true
+        #expect(hiddenPopup.isHiddenPopup)
+        #expect(workspaceB.isEmptyForUser)
+
+        // Switching to a workspace whose only window is a hidden pop-up must treat it as empty, never focusing the pop-up
+        #expect(workspaceB.focusWorkspace())
+        assertEquals(globalFocus.workspace, workspaceB)
+        assertNil(globalFocus.windowOrNil)
+
+        // If the workspace also has a normal window, focusing the workspace picks the normal window even if the hidden
+        // pop-up was the most recently used child
+        let normal = TestWindow.new(id: 3, parent: workspaceB.rootTilingContainer, app: .other)
+        hiddenPopup.markAsMostRecentChild()
+        assertEquals(workspaceB.toLiveFocus().windowOrNil, normal)
     }
 
     @Test func testHiddenWindowOfAnotherAppIsOnItsWorkspace() {

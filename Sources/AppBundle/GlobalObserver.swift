@@ -64,6 +64,7 @@ enum GlobalObserver {
             guard let token: RunSessionGuard = .isServerEnabled else { return }
             try await runLightSession(.globalObserver(notifName), token) {
                 // Also when the app hid itself, e.g. cmd-h. A pop-up that AeroSpace hid was remembered already
+                clearRecentlyLaunchedScratchpadApp(appId)
                 rememberScratchpadSize(appId: appId)
                 if let pid { try await syncWindowsOfApp(pid: pid, isHidden: true) }
                 if config.automaticallyUnhideMacosHiddenApps {

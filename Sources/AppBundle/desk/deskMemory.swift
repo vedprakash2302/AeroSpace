@@ -37,7 +37,9 @@ private let deskMemorySaveDelay: Duration = .seconds(2)
         if isScreenLocked() {
             Task.startUnstructured { @MainActor in
                 try await Task.sleep(for: .milliseconds(300))
-                if (displaysChangedSinceRestore || currentDeskKey == nil) && isDisplayConfigurationSettled && !isScreenLocked() {
+                if TrayMenuModel.shared.isEnabled && (displaysChangedSinceRestore || currentDeskKey == nil) &&
+                    isDisplayConfigurationSettled && !isScreenLocked()
+                {
                     scheduleCancellableCompleteRefreshSession(.globalObserver("screenIsUnlocked"))
                 }
             }

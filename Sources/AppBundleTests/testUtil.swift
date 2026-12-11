@@ -71,6 +71,7 @@ func setUpWorkspacesForTests() {
     for app in [TestApp.shared, TestApp.other] {
         app.focusedWindow = nil
         app.windows = []
+        app.isAppHidden = false
     }
     closedTiles = [:]
 

@@ -22,9 +22,7 @@ struct ScratchpadCommand: Command {
         }
         let focus = globalFocus
         if focus.windowOrNil?.app.pid == app.pid && !nsApp.isHidden { // Shown and focused => dismiss
-            rememberScratchpadSize(appId: scratchpad.appId)
-            eventLog("Pop-up \(app.name ?? scratchpad.appId) hidden (dismissed)")
-            nsApp.hide()
+            _ = hidePopupApp(app, reason: "dismissed")
             return .succ
         }
         guard let window = app.scratchpadWindowCandidate else {
@@ -74,7 +72,7 @@ extension Window {
         return switch parent {
             case is MacosHiddenAppsWindowsContainer: true
             // With automatically-unhide-macos-hidden-apps, windows of hidden apps stay where they are
-            case is FloatingWindowsContainer: (app as? MacApp)?.nsApp.isHidden == true
+            case is FloatingWindowsContainer: app.isAppHidden
             default: false
         }
     }
@@ -111,8 +109,23 @@ enum PopupFrame {
     case resized
 }
 
-/// Takes the pop-up's window to the focused workspace, see: PopupFrame. A window whose frame isn't known goes to the middle
-/// at its size from the config
+/// Other non-minimized, non-fullscreen windows of the same pop-up app. Since macOS shows and hides apps as a whole,
+/// keeping all of a pop-up app's windows on the same workspace ensures siblings aren't left behind on an invisible
+/// workspace when the app unhides
+@MainActor func siblingScratchpadWindows(of window: Window) -> [Window] {
+    Workspace.all
+        .flatMap(\.allLeafWindowsRecursive)
+        .filter {
+            $0 !== window &&
+                $0.app.pid == window.app.pid &&
+                $0.lifeStatus == .alive &&
+                !($0.parent is MacosPopupWindowsContainer) &&
+                !($0.parent is MacosFullscreenWindowsContainer)
+        }
+}
+
+/// Takes the pop-up's window (and any non-minimized sibling windows of the same app) to the focused workspace,
+/// see: PopupFrame. A window whose frame isn't known goes to the middle at its size from the config
 @MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace, frame: PopupFrame = .kept) {
     let name = window.namedScratchpad?.name
     let frame = popupFrameToShow(window, name, scratchpad, asked: frame)
@@ -130,6 +143,27 @@ enum PopupFrame {
     eventLog("Pop-up \(window.logDescription) shown \(frame) at \(rect.logDescription), was at \(current?.rect.logDescription ?? "an unknown place")")
     // Back at the size it had, a pop-up that filled the screen still does
     if frame != .kept || current == nil { forgetFloatingFill(window) }
+    // Move siblings first so `window` stays the most recent child of `workspace.floatingWindowsContainer`
+    for sibling in siblingScratchpadWindows(of: window) {
+        let wasTiled = sibling.parent is TilingContainer
+        let siblingCurrent = (sibling as? MacWindow).flatMap(currentPopupFrame)
+        let wasHiddenInCorner = (sibling as? MacWindow)?.isHiddenInCorner == true
+        if sibling.nodeWorkspace != workspace || !sibling.isFloating {
+            moveScratchpadWindow(sibling, to: workspace)
+        }
+        if let name, popupConfigSizes[sibling.windowId] == nil {
+            popupConfigSizes[sibling.windowId] = (name, scratchpad.appId, scratchpad.widthPercent, scratchpad.heightPercent)
+        }
+        if let siblingMac = sibling as? MacWindow {
+            if let siblingCurrent,
+               wasHiddenInCorner || siblingCurrent.area.topLeftCorner != area.topLeftCorner || siblingCurrent.area.size != area.size
+            {
+                siblingMac.placeOnVisibleWorkspace(keptPopupFrame(siblingCurrent.rect, from: siblingCurrent.area, in: area))
+            } else if wasHiddenInCorner || wasTiled {
+                siblingMac.placeOnVisibleWorkspace(configured)
+            }
+        }
+    }
     moveScratchpadWindow(window, to: workspace)
     (window as? MacWindow)?.placeOnVisibleWorkspace(rect)
 }
@@ -204,14 +238,22 @@ func resizedPopupFrame(_ rect: Rect, to size: CGSize, in area: Rect) -> Rect {
     guard nsApp.isHidden else { return }
     // Shown anew, at its size from the config. A size chosen before it was hidden that wasn't remembered is stale
     if let (name, _) = window.namedScratchpad { popupSizesChosenByUser[name] = nil }
-    await MacApp.waitForFrames(of: [window], timeout: .milliseconds(250))
+    let windowsToWaitFor = [window] + siblingScratchpadWindows(of: window).compactMap { $0 as? MacWindow }
+    await MacApp.waitForFrames(of: windowsToWaitFor, timeout: .milliseconds(250))
     if activating {
         // An app hides at once while it's active, and takes a while once another app is activated: e.g. Microsoft Edge or
         // WhatsApp stay in sight for more than 100 ms. So the other pop-up is hidden before this app is activated, right
         // after: macOS would activate yet another app meanwhile otherwise. This app is shown first, so that the screen
         // doesn't show what's behind them for a moment
         nsApp.unhide()
-        if hidePopups(otherThan: window.macApp) { MacApp.activateNow(nsApp) }
+        let (hidAny, activePids) = hidePopups(
+            otherThan: window.macApp,
+            reason: "focus moved to \(window.logDescription)",
+        )
+        if !activePids.isEmpty {
+            suppressFallbackActivationAfterPopupHide(hiddenPids: activePids, expectedFocusWindowId: window.windowId)
+        }
+        if hidAny { MacApp.activateNow(nsApp) }
     } else {
         nsApp.unhide()
     }
@@ -243,51 +285,62 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     }
 }
 
-/// Pop-up apps that the user just asked AeroSpace to launch, so their first window isn't hidden if it appears a moment
-/// before macOS marks the app active. See: runOnWindowDetected
+/// Pop-up apps that the user just asked AeroSpace to launch, so their windows aren't hidden if they appear before
+/// macOS marks the app active. Kept across all windows restored during launch until hidden or expired. See: runOnWindowDetected
 @MainActor private var recentlyLaunchedScratchpadApps: [String: ContinuousClock.Instant] = [:]
 
 @MainActor func markScratchpadAppLaunched(_ appId: String, now: ContinuousClock.Instant = .now) {
     recentlyLaunchedScratchpadApps[appId] = now
 }
 
-@MainActor func consumeRecentlyLaunchedScratchpadApp(_ appId: String?, now: ContinuousClock.Instant = .now) -> Bool {
-    guard let appId, let launchedAt = recentlyLaunchedScratchpadApps.removeValue(forKey: appId) else { return false }
-    return launchedAt.duration(to: now) < .seconds(10)
+@MainActor func clearRecentlyLaunchedScratchpadApp(_ appId: String?) {
+    guard let appId else { return }
+    recentlyLaunchedScratchpadApps.removeValue(forKey: appId)
 }
 
-/// Whether a newly detected pop-up window should be hidden right away: e.g. at startup, or when the app auto-updated
-/// and relaunched in the background while the user was working in another app
+@MainActor func isRecentlyLaunchedScratchpadApp(_ appId: String?, now: ContinuousClock.Instant = .now) -> Bool {
+    guard let appId, let launchedAt = recentlyLaunchedScratchpadApps[appId] else { return false }
+    if launchedAt.duration(to: now) < .seconds(10) { return true }
+    recentlyLaunchedScratchpadApps.removeValue(forKey: appId)
+    return false
+}
+
+/// Whether a newly detected pop-up window should be hidden: e.g. at startup, or when the app auto-updated and
+/// relaunched in the background while the user was working in another app
 func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: Bool) -> Bool {
     !isActive && (isStartup || !wasJustLaunched)
 }
 
+/// Hides a single pop-up app, remembering its resized frame and logging why. Returns whether the app was active when hidden
+@MainActor func hidePopupApp(_ app: MacApp, reason: String) -> Bool {
+    guard !app.nsApp.isHidden else { return false }
+    let wasActive = app.nsApp.isActive
+    clearRecentlyLaunchedScratchpadApp(app.rawAppBundleId)
+    rememberScratchpadSize(appId: app.rawAppBundleId)
+    eventLog("Pop-up \(app.name ?? app.rawAppBundleId ?? "?") hidden (\(reason))")
+    app.nsApp.hide()
+    return wasActive
+}
+
 /// Hides the pop-ups that are shown, other than `app`'s. Returns whether there were any. See: onNativeFocusChangedForScratchpads
 @MainActor @discardableResult func hidePopups(otherThan app: MacApp) -> Bool {
-    !hidePopupsReturningPids(otherThan: app).isEmpty
+    hidePopups(otherThan: app, reason: "focus moved to \(app.name ?? app.rawAppBundleId ?? "?")").hidAny
 }
 
-/// Hides the pop-ups that are shown, other than `app`'s. Returns the pids of the ones that were active when hidden
-@MainActor func hidePopupsReturningActivePids(otherThan app: MacApp) -> Set<pid_t> {
+/// Hides the pop-ups that are shown, other than `app`'s (or all pop-ups if `app == nil`), skipping `excludingPids`.
+/// Returns whether any were hidden and the pids of the ones that were active when hidden
+@MainActor func hidePopups(
+    otherThan app: MacApp?,
+    excludingPids: Set<pid_t> = [],
+    reason: String,
+) -> (hidAny: Bool, activePids: Set<pid_t>) {
+    var hidAny = false
     var activePids: Set<pid_t> = []
-    for other in MacApp.allAppsMap.values where other !== app && other.isScratchpadApp && !other.nsApp.isHidden {
-        if other.nsApp.isActive { activePids.insert(other.pid) }
-        rememberScratchpadSize(appId: other.rawAppBundleId)
-        eventLog("Pop-up \(other.name ?? other.rawAppBundleId ?? "?") hidden (focus moved to \(app.name ?? app.rawAppBundleId ?? "?"))")
-        other.nsApp.hide()
+    for other in MacApp.allAppsMap.values where other !== app && !excludingPids.contains(other.pid) && other.isScratchpadApp && !other.nsApp.isHidden {
+        if hidePopupApp(other, reason: reason) { activePids.insert(other.pid) }
+        hidAny = true
     }
-    return activePids
-}
-
-@MainActor private func hidePopupsReturningPids(otherThan app: MacApp) -> [pid_t] {
-    var pids: [pid_t] = []
-    for other in MacApp.allAppsMap.values where other !== app && other.isScratchpadApp && !other.nsApp.isHidden {
-        rememberScratchpadSize(appId: other.rawAppBundleId)
-        eventLog("Pop-up \(other.name ?? other.rawAppBundleId ?? "?") hidden (focus moved to \(app.name ?? app.rawAppBundleId ?? "?"))")
-        other.nsApp.hide()
-        pids.append(other.pid)
-    }
-    return pids
+    return (hidAny, activePids)
 }
 
 /// Called when macOS focus moves to `nativeFocused`, before AeroSpace adopts the focus. Implements two scratchpad rules:
@@ -297,9 +350,14 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
 @MainActor func onNativeFocusChangedForScratchpads(from prevNativeFocused: Window?, to nativeFocused: Window?) {
     if let nativeFocused, let scratchpad = nativeFocused.scratchpad {
         let workspace = globalFocus.workspace
-        // Already shown here, where it stays. Unless it wasn't shown as the pop-up yet, its size was set since, or it's in the corner
+        // Already shown here, where it stays. Unless it wasn't shown as the pop-up yet, its size was set since, it's in
+        // the corner, or a sibling window of the same pop-up app is still on another workspace or in the corner
+        let siblingsInPlace = siblingScratchpadWindows(of: nativeFocused).allSatisfy {
+            $0.isFloating && $0.nodeWorkspace == workspace && ($0 as? MacWindow)?.isHiddenInCorner != true
+        }
         let isInPlace = nativeFocused.isFloating && nativeFocused.nodeWorkspace == workspace &&
             (nativeFocused as? MacWindow)?.isHiddenInCorner != true &&
+            siblingsInPlace &&
             popupFrameToShow(nativeFocused, nativeFocused.namedScratchpad?.name, scratchpad, asked: .kept) == .kept
         if !isInPlace {
             summonScratchpadWindow(nativeFocused, scratchpad, to: workspace)

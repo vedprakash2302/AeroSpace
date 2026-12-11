@@ -6,9 +6,9 @@ import Common
 /// When AeroSpace hides an active pop-up (e.g. during a workspace switch), macOS automatically activates another app as
 /// fallback. AeroSpace must not follow that fallback back to the old workspace.
 /// - `expectedFocusWindowId == nil` (switched to an empty workspace): sync `lastKnownNativeFocusedWindowId` to the
-///   fallback window without calling `focusWindow()`.
+///   fallback window without calling `focusWindow()`, keeping suppression across `nil` or outgoing-app samples.
 /// - `expectedFocusWindowId != nil` (switched to a workspace with a window whose async `nativeFocus()` may still be in
-///   flight): ignore transient activations of windows on invisible workspaces until `expectedFocusWindowId` activates.
+///   flight): ignore transient activations of other non-pop-up windows until `expectedFocusWindowId` activates.
 private struct SuppressedFallbackFocus {
     let hiddenPids: Set<pid_t>
     let expectedFocusWindowId: OpaqueWindowId?
@@ -22,11 +22,20 @@ private struct SuppressedFallbackFocus {
     expectedFocusWindowId: OpaqueWindowId?,
     now: ContinuousClock.Instant = .now,
 ) {
-    suppressedFallbackAfterPopupHide = SuppressedFallbackFocus(
-        hiddenPids: hiddenPids,
-        expectedFocusWindowId: expectedFocusWindowId,
-        until: now + .milliseconds(500),
-    )
+    let until = now + .milliseconds(500)
+    if let existing = suppressedFallbackAfterPopupHide, existing.expectedFocusWindowId == expectedFocusWindowId, now < existing.until {
+        suppressedFallbackAfterPopupHide = SuppressedFallbackFocus(
+            hiddenPids: existing.hiddenPids.union(hiddenPids),
+            expectedFocusWindowId: expectedFocusWindowId,
+            until: max(existing.until, until),
+        )
+    } else {
+        suppressedFallbackAfterPopupHide = SuppressedFallbackFocus(
+            hiddenPids: hiddenPids,
+            expectedFocusWindowId: expectedFocusWindowId,
+            until: until,
+        )
+    }
 }
 
 @MainActor func clearSuppressedFallbackAfterPopupHide() {
@@ -48,24 +57,21 @@ private struct SuppressedFallbackFocus {
     if let suppressed = suppressedFallbackAfterPopupHide {
         if now >= suppressed.until {
             suppressedFallbackAfterPopupHide = nil
-        } else if let nativeFocused {
-            if nativeFocused.windowId == suppressed.expectedFocusWindowId || nativeFocused.scratchpad != nil {
-                suppressedFallbackAfterPopupHide = nil
-            } else if !suppressed.hiddenPids.contains(nativeFocused.app.pid) {
-                if suppressed.expectedFocusWindowId == nil {
-                    suppressedFallbackAfterPopupHide = nil
-                    lastKnownNativeFocusedWindowId = nativeFocused.windowId
-                    (nativeFocused.app as? MacApp)?.lastFocusedNativeWindowOpaqueId = nativeFocused.windowId
-                    return
-                } else if nativeFocused.nodeWorkspace?.isVisible == false {
-                    return
-                } else {
-                    suppressedFallbackAfterPopupHide = nil
-                }
-            }
-        } else if suppressed.expectedFocusWindowId == nil {
-            // macOS fell back to an app without windows (e.g. Finder desktop)
+        } else if let expectedId = suppressed.expectedFocusWindowId, Window.get(byId: expectedId) == nil {
             suppressedFallbackAfterPopupHide = nil
+        } else if let nativeFocused {
+            if suppressed.hiddenPids.contains(nativeFocused.app.pid) {
+                return
+            } else if nativeFocused.windowId == suppressed.expectedFocusWindowId || nativeFocused.scratchpad != nil {
+                suppressedFallbackAfterPopupHide = nil
+            } else if suppressed.expectedFocusWindowId == nil {
+                suppressedFallbackAfterPopupHide = nil
+                lastKnownNativeFocusedWindowId = nativeFocused.windowId
+                (nativeFocused.app as? MacApp)?.lastFocusedNativeWindowOpaqueId = nativeFocused.windowId
+                return
+            } else {
+                return
+            }
         } else {
             return
         }

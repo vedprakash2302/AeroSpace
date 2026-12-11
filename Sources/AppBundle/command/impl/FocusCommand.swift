@@ -131,6 +131,7 @@ struct FocusCommand: Command {
         mruBefore?.markAsMostRecentChild()
     }
     let floatingWindowsWithTheirCenters = try? await workspace.floatingWindows
+        .filter { !$0.isHiddenPopup }
         .mapConcurrentlyOnMain(.nonCancellable) { @MainActor @Sendable window in
             // todo bug: we shouldn't access ax api here. What if the window was moved but it wasn't committed to ax yet?
             (try? await window.getCenter(.nonCancellable)).map { (window, $0) }

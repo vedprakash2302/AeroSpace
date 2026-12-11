@@ -90,10 +90,10 @@ extension Window {
 extension Workspace {
     @MainActor func focusWorkspace() -> Bool { setFocus(to: toLiveFocus()) }
 
-    func toLiveFocus() -> LiveFocus {
-        // todo unfortunately mostRecentWindowRecursive may recursively reach empty rootTilingContainer
-        //      while floating or macos unconventional windows might be presented
-        if let wd = mostRecentWindowRecursive ?? anyLeafWindowRecursive {
+    @MainActor func toLiveFocus() -> LiveFocus {
+        // Skip hidden pop-ups: with automatically-unhide-macos-hidden-apps they stay in floatingWindowsContainer, and
+        // switching to a workspace must not focus/unhide a pop-up the user didn't summon
+        if let wd = mostRecentNonHiddenPopupWindowRecursive {
             LiveFocus(windowOrNil: wd, workspace: self)
         } else {
             LiveFocus(windowOrNil: nil, workspace: self) // emptyWorkspace
