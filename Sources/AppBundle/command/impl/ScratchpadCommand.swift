@@ -39,7 +39,7 @@ struct ScratchpadCommand: Command {
             }
             return .succ
         }
-        if focus.windowOrNil?.app.pid == app.pid && !app.isAppHidden { // Shown and focused => dismiss
+        if shouldDismissPopupOnShortcut(app: app, in: focus) { // Shown and focused => dismiss
             let result = hidePopupApp(app, reason: "dismissed", isExplicitDismiss: true)
             guard result.didHide else { return .fail(io.err("Failed to hide '\(name)'")) }
             updateFocusAfterDismissingPopup(workspace: focus.workspace, dismissedPid: app.pid, wasActive: result.wasActive)
@@ -185,6 +185,16 @@ enum KeptOpenPopupKind: Equatable {
     if app.hasPinnedPopupWindow { return .pinned }
     if app.isPopupKeptOpenOnAnyWorkspace { return .tiled }
     return nil
+}
+
+/// Whether pressing the pop-up shortcut should dismiss (hide) `app` rather than show/focus it:
+/// only when `app` is NOT temporarily kept open anywhere AND is effectively focused (both AeroSpace focus and native frontmost app)
+@MainActor func shouldDismissPopupOnShortcut(
+    app: any AbstractApp,
+    in focus: LiveFocus = globalFocus,
+    frontmostPid: pid_t? = nil,
+) -> Bool {
+    !app.isPopupKeptOpenOnAnyWorkspace && isPopupAppEffectivelyFocused(pid: app.pid, app: app, in: focus, frontmostPid: frontmostPid)
 }
 
 /// Whether `window` should trigger auto-unhide of its pop-up app when its workspace becomes visible again
@@ -369,10 +379,10 @@ extension Window {
         return isSticky || parent is TilingContainer || isTemporarilyTiledPopupInNativeFullscreen
     }
 
-    /// Whether `self` counts as present for pop-up keep-open tracking (alive, or a non-dead native-fullscreen window
-    /// currently `.invisible` on another macOS Space)
+    /// Whether `self` counts as present for pop-up keep-open tracking (alive, or a non-dead pinned or
+    /// native-fullscreen window currently `.invisible` on another macOS Space)
     @MainActor var isPresentForPopupKeepOpen: Bool {
-        lifeStatus == .alive || (lifeStatus == .invisible && parent is MacosFullscreenWindowsContainer)
+        lifeStatus == .alive || (lifeStatus == .invisible && (isSticky || parent is MacosFullscreenWindowsContainer))
     }
 
     /// A pop-up window that must NOT be auto-hidden right now when focus moves to another app
@@ -631,17 +641,28 @@ enum PopupFrame {
     hideRemainingPopupSiblingsIfInactive(app: app, reason: "last kept-open window closed")
 }
 
-/// Hides a pop-up app right away if it is no longer kept open and is not effectively focused (e.g. after
-/// `sticky off --window-id`, `layout floating --window-id`, or "Return to Pop-up" while another app is active)
-@MainActor func hidePopupAppIfInactive(_ app: any AbstractApp, reason: String, frontmostPid: pid_t? = nil) {
+/// Hides a pop-up app right away if it is no longer kept open on a visible workspace and is not effectively focused
+/// (e.g. after `sticky off --window-id`, `layout floating --window-id`, or "Return to Pop-up" while another app is active).
+/// Set `isExplicitDismiss: true` only when the user explicitly ended ALL keep-open state for the app; otherwise
+/// `hidePopupApp` preserves the invisible-workspace restore marker if another tile still lives on an invisible workspace
+@MainActor func hidePopupAppIfInactive(
+    _ app: any AbstractApp,
+    reason: String,
+    isExplicitDismiss: Bool = false,
+    frontmostPid: pid_t? = nil,
+) {
     guard !app.isAppHidden,
           !app.isPopupKeptOpen,
           !isPopupAppEffectivelyFocused(pid: app.pid, app: app, frontmostPid: frontmostPid)
     else { return }
     if let macApp = app as? MacApp {
-        _ = hidePopupApp(macApp, reason: reason, isExplicitDismiss: true)
+        _ = hidePopupApp(macApp, reason: reason, isExplicitDismiss: isExplicitDismiss)
     } else {
-        clearTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
+        if !isExplicitDismiss && shouldPreserveTiledPopupAcrossAutomaticHide(of: app) {
+            markTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
+        } else {
+            clearTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
+        }
         _ = app.hideApp()
     }
 }
@@ -662,7 +683,7 @@ enum PopupFrame {
     }
     eventLog("Pop-up \(app.displayName) returned to pop-up mode")
     if !staysVisible {
-        hidePopupAppIfInactive(app, reason: "returned to pop-up", frontmostPid: frontmostPid)
+        hidePopupAppIfInactive(app, reason: "returned to pop-up", isExplicitDismiss: true, frontmostPid: frontmostPid)
     } else {
         PopupStatusHud.shared.show(
             symbol: "rectangle.center.inset.filled",

@@ -2226,4 +2226,82 @@ struct ScratchpadTest {
         _ = newDesktopWindow.focusWindow()
         assertEquals(focusedKeptOpenPopupKind(of: TestApp.shared), .pinned)
     }
+
+    @Test func testPinnedDesktopPopupMarkedInvisibleOnOtherSpaceRetainsHideExemption() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let editor = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        edge.isSticky = true
+
+        // Switching to another native macOS Space marks the pinned desktop floating window `.invisible`:
+        // it must stay in `keptOpenPopupPidsRightNow()` while staying excluded from focusable candidate selection
+        edge.lifeStatus = .invisible
+        _ = editor.focusWindow()
+        #expect(keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+        #expect(edge.isKeptOpenPopupRightNow)
+        #expect(TestApp.shared.hasPinnedPopupWindow)
+        #expect(!edge.isPinnedPopupCandidate)
+
+        // Once closed (`.dead`), it no longer exempts the app
+        edge.lifeStatus = .dead
+        #expect(!keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+    }
+
+    @Test func testShortcutDoesNotDismissKeptOpenAppAfterClickingDesktop() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let fullscreenTile = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
+        let floatingSibling = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = fullscreenTile.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: fullscreenTile, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        fullscreenTile.lifeStatus = .invisible
+
+        // Floating sibling holds AeroSpace focus, then user clicks Desktop (Finder pid 99999 frontmost):
+        // shortcut must NOT dismiss the kept-open app; it should fall through to focusing the live sibling in place
+        _ = floatingSibling.focusWindow()
+        assertEquals(focusedKeptOpenPopupKind(of: TestApp.shared, frontmostPid: 99999), nil)
+        #expect(!shouldDismissPopupOnShortcut(app: TestApp.shared, frontmostPid: 99999))
+        #expect(shouldFocusPopupWindowInPlace(floatingSibling))
+
+        // Normal (non-kept-open) pop-up dismisses only when effectively frontmost
+        returnKeptOpenPopupToPopupMode(pid: TestApp.shared.pid, frontmostPid: TestApp.shared.pid)
+        #expect(shouldDismissPopupOnShortcut(app: TestApp.shared, frontmostPid: TestApp.shared.pid))
+        #expect(!shouldDismissPopupOnShortcut(app: TestApp.shared, frontmostPid: 99999))
+    }
+
+    @Test func testFloatingLastVisibleTileOnWorkspaceBPreservesRestoreMarkerForFullscreenTileOnWorkspaceA() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let editorA = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let editorB = TestWindow.new(id: 2, parent: workspaceB.rootTilingContainer, app: .other)
+        let tileA = TestWindow.new(id: 3, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let tileB = TestWindow.new(id: 4, parent: workspaceA.floatingWindowsContainer, app: .shared)
+
+        // Tile both windows on A, put tileA in native fullscreen, and move tileB to workspace B
+        _ = tileA.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: tileA, container: workspaceA.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        _ = tileB.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = await parseCommand("move-node-to-workspace --focus-follows-window b").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(tileA.nodeWorkspace, workspaceA)
+        assertEquals(tileB.nodeWorkspace, workspaceB)
+
+        // With B visible and editorB focused, float tileB by window ID:
+        // hides the inactive app automatically AND preserves the invisible-workspace restore marker for tileA on A
+        _ = editorB.focusWindow()
+        _ = await parseCommand("layout --window-id \(tileB.windowId) floating").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(tileB.isFloating)
+        #expect(TestApp.shared.isAppHidden)
+        #expect(isTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid))
+        #expect(tileA.isTiledPopupHiddenForInvisibleWorkspace)
+
+        // Returning to workspace A triggers auto-unhide for tileA
+        _ = editorA.focusWindow()
+        #expect(workspaceA.isVisible)
+        #expect(shouldAutoUnhideTiledPopupOnVisibleWorkspace(tileA))
+    }
 }
