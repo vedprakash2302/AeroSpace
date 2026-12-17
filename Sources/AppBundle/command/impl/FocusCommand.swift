@@ -34,16 +34,12 @@ struct FocusCommand: Command {
                 }
             case .windowId(let windowId):
                 if let windowToFocus = Window.get(byId: windowId) {
-                    if windowToFocus.isHiddenPopup {
-                        if let macWindow = windowToFocus as? MacWindow, let scratchpad = windowToFocus.scratchpad {
-                            clearSuppressedFallbackAfterPopupHide()
-                            guard await showScratchpadWindow(macWindow, scratchpad, to: globalFocus.workspace, activating: true) else {
-                                return .fail(io.err("Failed to unhide window with ID \(windowId)"))
-                            }
-                        } else {
-                            return .fail(io.err("Window with ID \(windowId) is hidden"))
-                        }
-                    } else if windowToFocus.isTiledPopupHiddenForInvisibleWorkspace {
+                    if windowToFocus.scratchpad != nil,
+                       !(windowToFocus.parent is MacosMinimizedWindowsContainer),
+                       isTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid)
+                    {
+                        // App was hidden only because its tiled workspace is invisible: unhide in place without
+                        // summoning floating siblings to the current workspace and destroying the tile
                         clearTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid)
                         if let macWindow = windowToFocus as? MacWindow {
                             guard macWindow.macApp.unhideApp() else {
@@ -52,6 +48,15 @@ struct FocusCommand: Command {
                             if !config.automaticallyUnhideMacosHiddenApps {
                                 try? await syncWindowsOfApp(pid: macWindow.app.pid, isHidden: false)
                             }
+                        }
+                    } else if windowToFocus.isHiddenPopup {
+                        if let macWindow = windowToFocus as? MacWindow, let scratchpad = windowToFocus.scratchpad {
+                            clearSuppressedFallbackAfterPopupHide()
+                            guard await showScratchpadWindow(macWindow, scratchpad, to: globalFocus.workspace, activating: true) else {
+                                return .fail(io.err("Failed to unhide window with ID \(windowId)"))
+                            }
+                        } else {
+                            return .fail(io.err("Window with ID \(windowId) is hidden"))
                         }
                     }
                     return .from(bool: windowToFocus.focusWindow())

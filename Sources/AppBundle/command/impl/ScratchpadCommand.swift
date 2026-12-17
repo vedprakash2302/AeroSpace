@@ -153,6 +153,10 @@ struct ScratchpadCommand: Command {
     preTilingPopupFrames.removeValue(forKey: window.windowId)
 }
 
+@MainActor func hasPreTilingPopupFrame(_ windowId: OpaqueWindowId) -> Bool {
+    preTilingPopupFrames[windowId] != nil
+}
+
 @MainActor @discardableResult func restorePreTilingPopupFrame(_ window: Window, in workspace: Workspace) -> Bool {
     guard let saved = preTilingPopupFrames.removeValue(forKey: window.windowId) else { return false }
     let restored = keptPopupFrame(saved.rect, from: saved.area, in: workspace.workspaceMonitorInfo.visibleRect)
@@ -418,6 +422,13 @@ enum PopupFrame {
 /// If another app is currently active (including windowless apps like Finder/Desktop), hides the pop-up right away
 @MainActor func returnKeptOpenPopupToPopupMode(pid: pid_t, frontmostPid: pid_t? = nil) {
     clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
+    let minimizedWindows = macosMinimizedWindowsContainer.children
+        .filterIsInstance(of: Window.self)
+        .filter { $0.app.pid == pid && $0.lifeStatus == .alive && $0.scratchpad != nil }
+    for window in minimizedWindows {
+        window.isSticky = false
+        clearTemporarilyTiledPopup(window.windowId)
+    }
     let windows = Workspace.all
         .flatMap(\.allLeafWindowsRecursive)
         .filter { $0.app.pid == pid && $0.lifeStatus == .alive && $0.scratchpad != nil }
@@ -442,10 +453,10 @@ enum PopupFrame {
     }
 }
 
-/// Resizes `window` to match updated pop-up config `pad` from Window Panel without cancelling temporary keep-open state:
-/// - Pinned pop-ups resize in place while preserving `isSticky`
+/// Resizes `window` to match updated pop-up config `pad` from Window Panel without cancelling temporary keep-open state
+/// or disturbing sibling windows:
 /// - Tiled pop-ups keep their tile intact and update their saved pre-tiling frame for when they float back
-/// - Normal pop-ups resize via `summonScratchpadWindow(..., frame: .resized)`
+/// - Floating pop-ups (normal, pinned, or floating sibling of a tiled window) resize in place without moving siblings
 @MainActor func resizeScratchpadWindowInPlace(_ window: Window, to pad: Scratchpad, in workspace: Workspace) {
     let area = workspace.workspaceMonitorInfo.visibleRect
     let configured = scratchpadFrame(pad, monitorVisibleRect: area)
@@ -458,23 +469,19 @@ enum PopupFrame {
         }
         return
     }
-    if window.isSticky {
-        if let name = window.namedScratchpad?.name {
-            popupConfigSizes[window.windowId] = (name, pad.appId, pad.widthPercent, pad.heightPercent)
-        }
-        let current: (rect: Rect, area: Rect)? = (window as? MacWindow).flatMap(currentPopupFrame)
-            ?? window.lastObservedFloatingRect.map { ($0, area) }
-        let rect = current.map { resizedPopupFrame(keptPopupFrame($0.rect, from: $0.area, in: area), to: configured.size, in: area) }
-            ?? configured
-        forgetFloatingFill(window)
-        if let macWindow = window as? MacWindow {
-            macWindow.placeOnVisibleWorkspace(rect)
-        } else {
-            window.setAxFrame(rect.topLeftCorner, rect.size)
-        }
-        return
+    if let name = window.namedScratchpad?.name {
+        popupConfigSizes[window.windowId] = (name, pad.appId, pad.widthPercent, pad.heightPercent)
     }
-    summonScratchpadWindow(window, pad, to: workspace, frame: .resized)
+    let current: (rect: Rect, area: Rect)? = (window as? MacWindow).flatMap(currentPopupFrame)
+        ?? window.lastObservedFloatingRect.map { ($0, area) }
+    let rect = current.map { resizedPopupFrame(keptPopupFrame($0.rect, from: $0.area, in: area), to: configured.size, in: area) }
+        ?? configured
+    forgetFloatingFill(window)
+    if let macWindow = window as? MacWindow {
+        macWindow.placeOnVisibleWorkspace(rect)
+    } else {
+        window.setAxFrame(rect.topLeftCorner, rect.size)
+    }
 }
 
 /// Moves non-minimized, non-fullscreen sibling windows of `window`'s pop-up app to `workspace` so macOS's app-wide
@@ -654,20 +661,29 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     )
 }
 
-/// Takes windows of apps that just became scratchpads out of their workspaces. Apps that aren't in front are hidden
-@MainActor func syncScratchpadsAfterConfigReload() {
-    forgetStalePopupWindows()
-    if isUnitTest || config.scratchpads.isEmpty { return }
-    let keptOpenPids = keptOpenPopupPidsRightNow()
-    for window in MacWindow.allWindows {
+/// Takes windows of apps that just became scratchpads out of their workspaces. Apps that aren't in front are hidden.
+/// Floats newly configured tiles first before computing keep-open exemptions, so background newly-configured pop-ups
+/// are hidden right away instead of being mistaken for intentionally tiled pop-ups
+@MainActor func floatNewlyConfiguredScratchpadTiles(_ windows: [Window]) {
+    for window in windows {
         guard window.scratchpad != nil, window.lifeStatus == .alive, let workspace = window.nodeWorkspace else { continue }
-        // Don't disturb a pop-up that was intentionally kept open (pinned or temporarily tiled)
         if window.isSticky || (window.parent is TilingContainer && isTemporarilyTiledPopup(window.windowId)) {
             continue
         }
         if !window.isFloating && window.windowParentCases?.kind == .tilingContainer {
             moveScratchpadWindow(window, to: workspace)
         }
+    }
+}
+
+@MainActor func syncScratchpadsAfterConfigReload() {
+    forgetStalePopupWindows()
+    if isUnitTest || config.scratchpads.isEmpty { return }
+    let windows = MacWindow.allWindows
+    floatNewlyConfiguredScratchpadTiles(windows)
+    let keptOpenPids = keptOpenPopupPidsRightNow()
+    for window in windows {
+        guard window.scratchpad != nil, window.lifeStatus == .alive, window.nodeWorkspace != nil else { continue }
         if !window.macApp.nsApp.isActive && !window.macApp.isAppHidden && !keptOpenPids.contains(window.macApp.pid) {
             window.macApp.hideApp()
         }
@@ -733,6 +749,12 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
     // Explicit user hide (Cmd-H / Dock Hide): drop temporary keep-open state (both pin and tile) so reactivating the
     // app summons it as a normal pop-up on the current workspace at its preserved pre-tiling frame
     clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
+    for window in macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self)
+        where window.app.pid == pid && window.scratchpad != nil
+    {
+        window.isSticky = false
+        clearTemporarilyTiledPopup(window.windowId)
+    }
     for window in Workspace.all.flatMap(\.allLeafWindowsRecursive) where window.app.pid == pid && window.scratchpad != nil {
         resetTemporaryKeepOpenState(window, restoreFrameNow: false)
     }
@@ -869,6 +891,7 @@ func shouldHidePopupsOnAppActivation(
             let isInPlace = nativeFocused.isFloating && nativeFocused.nodeWorkspace == workspace &&
                 (nativeFocused as? MacWindow)?.isHiddenInCorner != true &&
                 siblingsInPlace &&
+                !hasPreTilingPopupFrame(nativeFocused.windowId) &&
                 popupFrameToShow(nativeFocused, nativeFocused.namedScratchpad?.name, scratchpad, asked: .kept) == .kept
             if !isInPlace {
                 summonScratchpadWindow(nativeFocused, scratchpad, to: workspace)

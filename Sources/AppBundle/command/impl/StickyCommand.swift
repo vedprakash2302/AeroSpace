@@ -50,12 +50,25 @@ struct StickyCommand: Command {
             for sibling in siblingScratchpadWindows(of: window) {
                 if newState {
                     clearTemporarilyTiledPopup(sibling.windowId)
-                    if sibling.parent is TilingContainer || sibling.nodeWorkspace != target.workspace {
+                    if sibling.parent is TilingContainer {
+                        sibling.bindAsFloatingWindow(to: target.workspace)
+                        if !restorePreTilingPopupFrame(sibling, in: target.workspace), let size = sibling.lastFloatingSize {
+                            sibling.setAxFrame(nil, size)
+                        }
+                    } else if sibling.nodeWorkspace != target.workspace {
                         sibling.bindAsFloatingWindow(to: target.workspace)
                     }
                     sibling.isSticky = true
                 } else {
                     sibling.isSticky = false
+                }
+            }
+            if !newState {
+                for minimized in macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self)
+                    where minimized.app.pid == window.app.pid && minimized.scratchpad != nil
+                {
+                    minimized.isSticky = false
+                    clearTemporarilyTiledPopup(minimized.windowId)
                 }
             }
             if newState { window.markAsMostRecentChild() }
