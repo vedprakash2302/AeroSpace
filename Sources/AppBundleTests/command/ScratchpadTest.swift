@@ -2358,4 +2358,98 @@ struct ScratchpadTest {
         #expect(!invisibleSibling.isSticky)
         assertEquals(invisibleSibling.nodeWorkspace, workspaceB)
     }
+
+    @Test func testNativeHideOfNativeFullscreenPopupFallsBackToOtherWindowWithoutReactivating() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let editor = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = editor.focusWindow()
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: edge, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        _ = edge.focusWindow()
+
+        // Dock Hide / Cmd-H on the native-fullscreen pop-up must mark it hidden and fall back to editor (never reactivating edge)
+        TestApp.shared.isAppHidden = true
+        let next = handleNativePopupHide(pid: TestApp.shared.pid, focusedWorkspace: workspace, wasAlreadyHiddenByAeroSpace: false)
+        #expect(edge.isHiddenPopup)
+        #expect(!isTemporarilyTiledPopup(edge.windowId))
+        assertEquals(next?.windowOrNil, editor)
+        assertEquals(globalFocus.windowOrNil, editor)
+    }
+
+    @Test func testMovingParkedHiddenTiledPopupByWindowIdPreservesBothTilesOnDestinationWorkspace() async throws {
+        config.automaticallyUnhideMacosHiddenApps = false
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let editorB = TestWindow.new(id: 1, parent: workspaceB.rootTilingContainer, app: .other)
+        let tile1 = TestWindow.new(id: 2, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let tile2 = TestWindow.new(id: 3, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        _ = tile1.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = tile2.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+
+        // Switch to B so both tiled pop-ups are hidden into A's hidden-apps container
+        _ = editorB.focusWindow()
+        TestApp.shared.isAppHidden = true
+        markTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
+        try await syncWindowsOfApp(pid: TestApp.shared.pid, isHidden: true)
+        #expect(tile1.parent is MacosHiddenAppsWindowsContainer)
+        #expect(tile2.parent is MacosHiddenAppsWindowsContainer)
+
+        // Move tile1 to workspace C by window ID: both parked tiles move to C's hidden-apps container with tiling intent intact
+        let result = await parseCommand("move-node-to-workspace --window-id \(tile1.windowId) c").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(result.exitCode.rawValue, 0)
+        let workspaceC = Workspace.get(byName: "c")
+        #expect(tile1.parent is MacosHiddenAppsWindowsContainer)
+        #expect(tile2.parent is MacosHiddenAppsWindowsContainer)
+        assertEquals(tile1.nodeWorkspace, workspaceC)
+        assertEquals(tile2.nodeWorkspace, workspaceC)
+        #expect(isTemporarilyTiledPopup(tile1.windowId))
+        #expect(isTemporarilyTiledPopup(tile2.windowId))
+        assertEquals(tile1.layoutReason, .macos(prevParentKind: .tilingContainer))
+        assertEquals(tile2.layoutReason, .macos(prevParentKind: .tilingContainer))
+
+        // When C later becomes visible and syncWindowsOfApp restores them, both return tiled on C
+        TestApp.shared.isAppHidden = false
+        try await syncWindowsOfApp(pid: TestApp.shared.pid, isHidden: false)
+        #expect(tile1.parent is TilingContainer)
+        #expect(tile2.parent is TilingContainer)
+        assertEquals(tile1.nodeWorkspace, workspaceC)
+        assertEquals(tile2.nodeWorkspace, workspaceC)
+    }
+
+    @Test func testResizeScratchpadWindowInPlaceUpdatesSavedFrameForNativeFullscreenTile() async throws {
+        let initialPad = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let resizedPad = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 45, heightPercent: 55)
+        config.scratchpads["edge"] = initialPad
+        let workspace = Workspace.get(byName: "a")
+        let startRect = Rect(topLeftX: 120, topLeftY: 100, width: 640, height: 480)
+        let edge = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: startRect, app: .shared)
+        edge.lastObservedFloatingRect = startRect
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: edge, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        let fullscreenRect = Rect(topLeftX: 0, topLeftY: 0, width: 1920, height: 1080)
+        edge.setAxFrame(fullscreenRect.topLeftCorner, fullscreenRect.size)
+
+        // Adjusting size slider while tiled in native fullscreen must NOT resize the fullscreen window,
+        // and must update the saved pre-tiling frame for when it later floats back
+        config.scratchpads["edge"] = resizedPad
+        resizeScratchpadWindowInPlace(edge, to: resizedPad, in: workspace)
+        assertEquals(try? await edge.getAxRect(.nonCancellable)?.size, fullscreenRect.size)
+
+        // Exit fullscreen -> returns tiled -> float back -> gets the updated resizedPad dimensions
+        if case .macos(let prevKind) = edge.layoutReason {
+            try await exitMacOsNativeUnconventionalState(window: edge, prevParentKind: prevKind, workspace: workspace, .nonCancellable)
+        }
+        #expect(edge.parent is TilingContainer)
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        let expectedSize = scratchpadFrame(resizedPad, monitorVisibleRect: workspace.workspaceMonitorInfo.visibleRect).size
+        assertEquals(try? await edge.getAxRect(.nonCancellable)?.size, expectedSize)
+    }
 }

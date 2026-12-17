@@ -408,7 +408,7 @@ extension Window {
             // (floating or manually tiled). A tiled pop-up hidden only because its workspace is invisible still
             // belongs to that workspace and unhides automatically when the workspace becomes visible again
             case is FloatingWindowsContainer: app.isAppHidden
-            case is TilingContainer: app.isAppHidden && !isTiledPopupHiddenForInvisibleWorkspace
+            case is TilingContainer, is MacosFullscreenWindowsContainer: app.isAppHidden && !isTiledPopupHiddenForInvisibleWorkspace
             default: false
         }
     }
@@ -722,7 +722,7 @@ enum PopupFrame {
 @MainActor func resizeScratchpadWindowInPlace(_ window: Window, to pad: Scratchpad, in workspace: Workspace) {
     let area = workspace.workspaceMonitorInfo.visibleRect
     let configured = scratchpadFrame(pad, monitorVisibleRect: area)
-    if window.parent is TilingContainer {
+    if window.parent is TilingContainer || window.isTemporarilyTiledPopupInFullscreenContainer {
         if let saved = preTilingPopupFrames[window.windowId] {
             let kept = keptPopupFrame(saved.rect, from: saved.area, in: area)
             preTilingPopupFrames[window.windowId] = (resizedPopupFrame(kept, to: configured.size, in: area), area)
@@ -764,6 +764,15 @@ enum PopupFrame {
             // Keep intentionally tiled siblings tiled on the destination workspace instead of floating them
             if sibling.nodeWorkspace != workspace {
                 sibling.bind(to: workspace.rootTilingContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
+            }
+            continue
+        }
+        if preserveTiledSiblings && sibling.parent is MacosHiddenAppsWindowsContainer && sibling.app.isAppHidden {
+            // Keep parked siblings of a hidden pop-up app in the destination workspace's hidden-apps container so their
+            // saved tiling/floating return layout and tile intent remain intact
+            if sibling.nodeWorkspace != workspace {
+                sibling.prevTilingSlot = nil
+                sibling.bind(to: workspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
             }
             continue
         }

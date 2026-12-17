@@ -382,7 +382,7 @@ func runOnWindowDetected(ifConventional window: Window) async {
                    !app.isAppHidden
                 {
                     if isStartup {
-                        app.hideApp()
+                        _ = hidePopupApp(app, reason: "startup")
                     } else {
                         // A foreground launch via Spotlight, Dock or URL handler can create its first window briefly
                         // before macOS marks the app active. Recheck after a short pause before hiding it
@@ -397,8 +397,7 @@ func runOnWindowDetected(ifConventional window: Window) async {
                                       wasJustLaunched: isRecentlyLaunchedScratchpadApp(app.rawAppBundleId),
                                   )
                             else { return }
-                            eventLog("Pop-up \(logName) opened in the background, hidden")
-                            app.hideApp()
+                            _ = hidePopupApp(app, reason: "opened \(logName) in the background")
                         }
                     }
                 }

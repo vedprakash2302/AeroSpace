@@ -54,7 +54,11 @@ struct FocusCommand: Command {
                             try? await syncWindowsOfApp(pid: windowToFocus.app.pid, isHidden: false)
                         }
                     } else if windowToFocus.isHiddenPopup {
-                        if let macWindow = windowToFocus as? MacWindow, let scratchpad = windowToFocus.scratchpad {
+                        if windowToFocus.parent is MacosFullscreenWindowsContainer {
+                            guard windowToFocus.app.unhideApp() else {
+                                return .fail(io.err("Failed to unhide window with ID \(windowId)"))
+                            }
+                        } else if let macWindow = windowToFocus as? MacWindow, let scratchpad = windowToFocus.scratchpad {
                             clearSuppressedFallbackAfterPopupHide()
                             guard await showScratchpadWindow(macWindow, scratchpad, to: globalFocus.workspace, activating: true) else {
                                 return .fail(io.err("Failed to unhide window with ID \(windowId)"))

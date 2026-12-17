@@ -48,6 +48,11 @@ func moveWindowToWorkspace(_ window: Window, _ targetWorkspace: Workspace, _ io:
             preserveTiledSiblings: true,
         )
     }
+    if window.parent is MacosHiddenAppsWindowsContainer {
+        window.prevTilingSlot = nil
+        window.bind(to: targetWorkspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
+        return .from(bool: focusFollowsWindow ? targetWorkspace.focusWorkspace() : true)
+    }
     let targetContainer: NonLeafTreeNodeObject = window.isFloating
         ? targetWorkspace.floatingWindowsContainer
         : targetWorkspace.rootTilingContainer
