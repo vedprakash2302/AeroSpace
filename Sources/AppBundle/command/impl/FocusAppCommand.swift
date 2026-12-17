@@ -27,7 +27,7 @@ struct FocusAppCommand: Command {
             }
             clearSuppressedFallbackAfterPopupHide()
             resetClosedWindowsCache()
-            if window.isKeptOpenPopup {
+            if shouldFocusPopupWindowInPlace(window) {
                 clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
                 if macApp.isAppHidden {
                     guard macApp.unhideApp() else {

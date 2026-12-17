@@ -97,6 +97,7 @@ final class MacWindow: Window {
         markWindowAsReallyClosedIfScreenIsUnlocked(windowId)
         // While the screen is locked, windows only seem closed. See: closedWindowsCache
         if !isScreenLocked() { rememberTileOfClosedWindow(self) }
+        let wasKeptOpenPopup = scratchpad != nil && (isSticky || parent is TilingContainer || isTemporarilyTiledPopupInNativeFullscreen)
         let parent = unbindFromParent().parent
         let deadWindowWorkspace = parent.nodeWorkspace
         let focus = globalFocus
@@ -121,6 +122,7 @@ final class MacWindow: Window {
                     break
             }
         }
+        recheckPopupKeepOpenAfterWindowRemoved(windowId: windowId, app: macApp, wasKeptOpenPopup: wasKeptOpenPopup)
     }
 
     override func getTitle(_ cm: CancellationMode) async throws -> String { try await macApp.getAxTitle(windowId, cm) ?? "" }

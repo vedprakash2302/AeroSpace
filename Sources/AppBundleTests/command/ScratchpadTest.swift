@@ -1713,4 +1713,99 @@ struct ScratchpadTest {
         #expect(!TestApp.shared.isAppHidden)
         #expect(TestApp.shared.isPopupKeptOpen)
     }
+
+    @Test func testRestoringMinimizedTiledPopupBeforeNormalizationPreservesTile() async throws {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let windowA = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
+        let windowB = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = windowA.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(windowA.parent is TilingContainer)
+        #expect(isTemporarilyTiledPopup(windowA.windowId))
+
+        // Minimize A, focus floating sibling B, then deliver native focus to A (Dock restore) BEFORE normalizeLayoutReason runs
+        enterMacOsNativeUnconventionalState(window: windowA, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        assertEquals(windowA.layoutReason, .macos(prevParentKind: .tilingContainer))
+        #expect(windowA.prevTilingSlot != nil)
+        _ = windowB.focusWindow()
+        onNativeFocusChangedForScratchpads(from: windowB, to: windowA)
+
+        // Must defer to normalizeLayoutReason instead of summoning A as floating and wiping its tile state
+        #expect(windowA.parent is MacosMinimizedWindowsContainer)
+        assertEquals(windowA.layoutReason, .macos(prevParentKind: .tilingContainer))
+        #expect(windowA.prevTilingSlot != nil)
+        #expect(isTemporarilyTiledPopup(windowA.windowId))
+        #expect(shouldFocusPopupWindowInPlace(windowA))
+
+        // When normalizeLayoutReason restores A from minimized, it returns to its tile intact
+        if case .macos(let prevKind) = windowA.layoutReason {
+            try await exitMacOsNativeUnconventionalState(
+                window: windowA,
+                prevParentKind: prevKind,
+                workspace: workspaceAfterMinimized(windowA),
+                .nonCancellable,
+            )
+        }
+        #expect(windowA.parent is TilingContainer)
+        #expect(TestApp.shared.isPopupKeptOpen)
+    }
+
+    @Test func testTiledPopupInNativeFullscreenIsKeptOpenAndFocusedInPlaceByCommands() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let edge = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: edge, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+
+        // Intentionally tiled pop-up in native fullscreen stays kept-open and is focused in place by focus-app / scratchpad
+        #expect(edge.isTemporarilyTiledPopupInNativeFullscreen)
+        #expect(edge.isKeptOpenPopup)
+        #expect(edge.isKeptOpenPopupRightNow)
+        #expect(shouldFocusPopupWindowInPlace(edge))
+        assertEquals(TestApp.shared.tiledPopupWindow, edge)
+        #expect(keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+
+        // An ordinary (non-tiled) floating pop-up in native fullscreen is NOT kept-open, but is still focused in place
+        let ordinaryPopup = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        enterMacOsNativeUnconventionalState(window: ordinaryPopup, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        #expect(!ordinaryPopup.isTemporarilyTiledPopupInNativeFullscreen)
+        #expect(!ordinaryPopup.isKeptOpenPopup)
+        #expect(shouldFocusPopupWindowInPlace(ordinaryPopup))
+    }
+
+    @Test func testClosingLastBackgroundTileHidesRemainingFloatingSibling() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let editor = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let tiledEdge = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        let floatingSibling = TestWindow.new(id: 3, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = tiledEdge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = editor.focusWindow()
+
+        // Closing the last tiled window while Editor is focused hides the remaining floating sibling right away
+        let wasKeptOpen = tiledEdge.isKeptOpenPopup
+        tiledEdge.unbindFromParent()
+        recheckPopupKeepOpenAfterWindowRemoved(windowId: tiledEdge.windowId, app: TestApp.shared, wasKeptOpenPopup: wasKeptOpen)
+        #expect(!isTemporarilyTiledPopup(tiledEdge.windowId))
+        #expect(TestApp.shared.isAppHidden)
+        #expect(floatingSibling.isFloating)
+
+        // When another tiled sibling still remains, closing one tile keeps the app visible
+        TestApp.shared.isAppHidden = false
+        let tiledEdge2 = TestWindow.new(id: 4, parent: workspace.floatingWindowsContainer, app: .shared)
+        let tiledEdge3 = TestWindow.new(id: 5, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = tiledEdge2.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = tiledEdge3.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = editor.focusWindow()
+        let wasKeptOpen2 = tiledEdge2.isKeptOpenPopup
+        tiledEdge2.unbindFromParent()
+        recheckPopupKeepOpenAfterWindowRemoved(windowId: tiledEdge2.windowId, app: TestApp.shared, wasKeptOpenPopup: wasKeptOpen2)
+        #expect(!TestApp.shared.isAppHidden)
+        #expect(TestApp.shared.isPopupKeptOpen)
+    }
 }
