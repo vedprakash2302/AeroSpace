@@ -76,11 +76,7 @@ struct LayoutCommand: Command {
                         if window.scratchpad != nil {
                             rememberPreTilingPopupFrame(window, in: workspace)
                             clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
-                            for sibling in siblingScratchpadWindows(of: window) {
-                                sibling.isSticky = false
-                            }
-                            resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
-                            resetFullscreenPopupWindows(pid: window.app.pid, clearSticky: true, clearTilingLayout: false)
+                            clearStickyOnAllPopupWindows(pid: window.app.pid)
                         }
                         window.isSticky = false // Sticky windows are always floating
                         forgetFloatingFill(window)

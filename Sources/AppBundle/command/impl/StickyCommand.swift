@@ -48,8 +48,8 @@ struct StickyCommand: Command {
         if window.scratchpad != nil {
             clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
             if newState { clearTemporarilyTiledPopup(window.windowId) }
-            for sibling in siblingScratchpadWindows(of: window) {
-                if newState {
+            if newState {
+                for sibling in siblingScratchpadWindows(of: window) {
                     clearTemporarilyTiledPopup(sibling.windowId)
                     if sibling.parent is TilingContainer {
                         sibling.isFullscreen = false
@@ -61,16 +61,25 @@ struct StickyCommand: Command {
                         sibling.bindAsFloatingWindow(to: target.workspace)
                     }
                     sibling.isSticky = true
-                } else {
-                    sibling.isSticky = false
                 }
-            }
-            if newState {
+                for other in Workspace.all.flatMap(\.allLeafWindowsRecursive)
+                    where other !== window && other.app.pid == window.app.pid && other.lifeStatus == .invisible && other.scratchpad != nil
+                {
+                    clearTemporarilyTiledPopup(other.windowId)
+                    if other.parent is TilingContainer, let ws = other.nodeWorkspace {
+                        other.isFullscreen = false
+                        other.bindAsFloatingWindow(to: ws)
+                        other.isSticky = true
+                    } else if other.parent is MacosFullscreenWindowsContainer || other.parent is MacosHiddenAppsWindowsContainer {
+                        normalizeUnconventionalPopupReturnLayout(other)
+                    } else {
+                        other.isSticky = true
+                    }
+                }
                 resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: true)
                 resetFullscreenPopupWindows(pid: window.app.pid, clearSticky: false, clearTilingLayout: true)
             } else {
-                resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
-                resetFullscreenPopupWindows(pid: window.app.pid, clearSticky: true, clearTilingLayout: false)
+                clearStickyOnAllPopupWindows(pid: window.app.pid)
             }
             if newState { window.markAsMostRecentChild() }
             eventLog("Pop-up \(window.logDescription) \(newState ? "pinned open" : "unpinned")")

@@ -2304,4 +2304,58 @@ struct ScratchpadTest {
         #expect(workspaceA.isVisible)
         #expect(shouldAutoUnhideTiledPopupOnVisibleWorkspace(tileA))
     }
+
+    @Test func testInvisibleDesktopTiledPopupRetainsKeepOpenProtectionAcrossNativeSpaces() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let editor = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(edge.parent is TilingContainer)
+        #expect(isTemporarilyTiledPopup(edge.windowId))
+
+        // Switching native macOS Spaces while workspace A remains selected marks the desktop tile `.invisible`:
+        // it must retain keep-open hide exemption while remaining excluded from focusable candidate selection
+        edge.lifeStatus = .invisible
+        _ = editor.focusWindow()
+        #expect(keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+        #expect(edge.isKeptOpenPopupRightNow)
+        #expect(TestApp.shared.isPopupKeptOpen)
+        #expect(!edge.isTiledPopupCandidate)
+
+        // Once closed (`.dead`), it no longer exempts the app
+        edge.lifeStatus = .dead
+        #expect(!keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+    }
+
+    @Test func testUnpinningAndPinToTileClearStickyOnInvisibleDesktopSibling() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        _ = TestWindow.new(id: 1, parent: workspaceB.rootTilingContainer, app: .other)
+        let visibleEdge = TestWindow.new(id: 2, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let invisibleSibling = TestWindow.new(id: 3, parent: workspaceB.floatingWindowsContainer, app: .shared)
+        visibleEdge.isSticky = true
+        invisibleSibling.isSticky = true
+        invisibleSibling.lifeStatus = .invisible
+
+        // Unpinning the visible window clears sticky on the `.invisible` sibling on another Space without relocating it
+        _ = visibleEdge.focusWindow()
+        _ = await parseCommand("sticky off").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(!visibleEdge.isSticky)
+        #expect(!invisibleSibling.isSticky)
+        assertEquals(invisibleSibling.nodeWorkspace, workspaceB)
+        #expect(!TestApp.shared.isPopupKeptOpen)
+        #expect(!keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+
+        // Pin -> Tile on the visible window also clears sticky on the `.invisible` sibling without relocating it
+        visibleEdge.isSticky = true
+        invisibleSibling.isSticky = true
+        _ = visibleEdge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(visibleEdge.parent is TilingContainer)
+        #expect(!invisibleSibling.isSticky)
+        assertEquals(invisibleSibling.nodeWorkspace, workspaceB)
+    }
 }

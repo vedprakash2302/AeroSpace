@@ -379,10 +379,16 @@ extension Window {
         return isSticky || parent is TilingContainer || isTemporarilyTiledPopupInNativeFullscreen
     }
 
-    /// Whether `self` counts as present for pop-up keep-open tracking (alive, or a non-dead pinned or
-    /// native-fullscreen window currently `.invisible` on another macOS Space)
+    /// Whether `self` counts as present for pop-up keep-open tracking (alive, or a non-dead kept-open window —
+    /// pinned, intentionally tiled, or native-fullscreen — currently `.invisible` on another macOS Space)
     @MainActor var isPresentForPopupKeepOpen: Bool {
-        lifeStatus == .alive || (lifeStatus == .invisible && (isSticky || parent is MacosFullscreenWindowsContainer))
+        lifeStatus == .alive || (
+            lifeStatus == .invisible && (
+                isSticky
+                    || isTemporarilyTiledPopup(windowId)
+                    || parent is MacosFullscreenWindowsContainer
+            )
+        )
     }
 
     /// A pop-up window that must NOT be auto-hidden right now when focus moves to another app
@@ -528,6 +534,21 @@ enum PopupFrame {
             clearTemporarilyTiledPopup(window.windowId)
             normalizeUnconventionalPopupReturnLayout(window)
         }
+    }
+}
+
+/// Clears `isSticky` on every non-dead window of `pid` (including minimized, native-fullscreen, and `.invisible`
+/// windows on other macOS Spaces) without moving, unminimizing, or disturbing them
+@MainActor func clearStickyOnAllPopupWindows(pid: pid_t, excluding excluded: Window? = nil) {
+    for window in Workspace.all.flatMap(\.allLeafWindowsRecursive)
+        where window !== excluded && window.app.pid == pid && window.lifeStatus != .dead && window.scratchpad != nil
+    {
+        window.isSticky = false
+    }
+    for window in macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self)
+        where window !== excluded && window.app.pid == pid && window.lifeStatus != .dead && window.scratchpad != nil
+    {
+        window.isSticky = false
     }
 }
 
@@ -956,7 +977,7 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     for window in windows {
         guard window.scratchpad != nil, window.lifeStatus == .alive, window.nodeWorkspace != nil else { continue }
         if !window.macApp.nsApp.isActive && !window.macApp.isAppHidden && !keptOpenPids.contains(window.macApp.pid) {
-            window.macApp.hideApp()
+            _ = hidePopupApp(window.macApp, reason: "config reloaded")
         }
     }
 }

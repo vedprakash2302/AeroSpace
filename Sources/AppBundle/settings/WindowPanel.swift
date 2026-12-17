@@ -182,6 +182,7 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var title = ""
     @Published private(set) var workspace = ""
     @Published private(set) var isFloating = false
+    @Published private(set) var isTiled = false
     @Published private(set) var isSticky = false
     @Published private(set) var isFullscreen = false
     @Published private(set) var isPopupApp = false
@@ -218,6 +219,7 @@ final class WindowPanelState: ObservableObject {
         guard let window = Window.get(byId: windowId) else { return }
         workspace = window.nodeWorkspace?.name ?? ""
         isFloating = window.isFloating
+        isTiled = window.parent is TilingContainer || window.isTemporarilyTiledPopupInFullscreenContainer
         isSticky = window.isSticky
         isFullscreen = window.isFullscreen || isFilledFloatingWindow(window)
         extraWindow = window.extraWindow
@@ -234,7 +236,7 @@ final class WindowPanelState: ObservableObject {
     }
 
     var isTemporarilyPinnedPopup: Bool { isPopupApp && isSticky }
-    var isTemporarilyTiledPopup: Bool { isPopupApp && !isFloating }
+    var isTemporarilyTiledPopup: Bool { isPopupApp && isTiled }
 
     var canRemember: Bool { rememberProblem(placement) == nil }
 
@@ -339,11 +341,7 @@ final class WindowPanelState: ObservableObject {
             if let window = Window.get(byId: windowId) {
                 clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
                 if placement != .pin {
-                    for sibling in siblingScratchpadWindows(of: window) {
-                        sibling.isSticky = false
-                    }
-                    resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
-                    resetFullscreenPopupWindows(pid: window.app.pid, clearSticky: true, clearTilingLayout: false)
+                    clearStickyOnAllPopupWindows(pid: window.app.pid)
                 }
             }
             for (name, pad) in config.scratchpads where pad.appId == app.appId {
