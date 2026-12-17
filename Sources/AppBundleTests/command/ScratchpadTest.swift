@@ -1336,9 +1336,13 @@ struct ScratchpadTest {
         // Hide Edge for invisible workspace A, then run `focus --window-id` for the floating sibling
         TestApp.shared.isAppHidden = true
         markTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
-        _ = await parseCommand("focus --window-id \(floatingSibling.windowId)").cmdOrDie.run(.defaultEnv, .emptyStdin)
-        // Must clear the invisible-workspace marker without summoning/un-tiling tiledEdge onto workspace B
+        let result = await parseCommand("focus --window-id \(floatingSibling.windowId)").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        // Must succeed, unhide, switch to workspace A focusing the floating sibling, and keep tiledEdge tiled on A
+        assertEquals(result.exitCode.rawValue, 0)
+        #expect(!TestApp.shared.isAppHidden)
         #expect(!isTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid))
+        assertEquals(globalFocus.workspace, workspaceA)
+        assertEquals(globalFocus.windowOrNil, floatingSibling)
         #expect(tiledEdge.parent is TilingContainer)
         assertEquals(tiledEdge.nodeWorkspace, workspaceA)
         assertEquals(floatingSibling.nodeWorkspace, workspaceA)
@@ -1380,5 +1384,125 @@ struct ScratchpadTest {
         let restoredRect = try? await tiledEdge.getAxRect(.nonCancellable)
         assertEquals(restoredRect?.topLeftCorner, savedRect.topLeftCorner)
         assertEquals(restoredRect?.size, savedRect.size)
+    }
+
+    @Test func testMovingFloatingSiblingToAnotherWorkspaceOrMonitorPreservesTiledSibling() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        _ = TestWindow.new(id: 1, parent: workspaceB.rootTilingContainer, app: .other)
+        _ = TestWindow.new(id: 4, parent: workspaceA.rootTilingContainer, app: .other)
+        let tiledEdge = TestWindow.new(id: 2, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let floatingSibling = TestWindow.new(id: 3, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        _ = tiledEdge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(tiledEdge.parent is TilingContainer)
+
+        // Sending floatingSibling to workspace B via command preserves tiledEdge as a tile on B
+        _ = floatingSibling.focusWindow()
+        _ = await parseCommand("move-node-to-workspace --focus-follows-window b").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(floatingSibling.nodeWorkspace, workspaceB)
+        #expect(floatingSibling.isFloating)
+        assertEquals(tiledEdge.nodeWorkspace, workspaceB)
+        #expect(tiledEdge.parent is TilingContainer)
+        #expect(TestApp.shared.isPopupKeptOpen)
+
+        // Dragging floatingSibling back to workspace A via mouse also preserves tiledEdge as a tile on A
+        moveFloatingWindow(floatingSibling, to: workspaceA)
+        assertEquals(floatingSibling.nodeWorkspace, workspaceA)
+        assertEquals(tiledEdge.nodeWorkspace, workspaceA)
+        #expect(tiledEdge.parent is TilingContainer)
+    }
+
+    @Test func testCmdHReactivatedViaFloatingSiblingRestoresFormerTiledSiblingFrame() async {
+        let pad = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        config.scratchpads["edge"] = pad
+        let workspace = Workspace.get(byName: "a")
+        _ = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let savedRect = Rect(topLeftX: 130, topLeftY: 90, width: 630, height: 470)
+        let windowA = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, rect: savedRect, app: .shared)
+        windowA.lastObservedFloatingRect = savedRect
+        let windowB = TestWindow.new(id: 3, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 200, topLeftY: 120, width: 500, height: 400), app: .shared)
+        // Summon once so popupConfigSizes records both windows
+        summonScratchpadWindow(windowB, pad, to: workspace)
+        windowA.setAxFrame(savedRect.topLeftCorner, savedRect.size)
+        windowA.lastObservedFloatingRect = savedRect
+
+        // Tile windowA, focus floating sibling windowB, then press Cmd-H
+        _ = windowA.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(windowA.parent is TilingContainer)
+        windowA.setAxFrame(Point(x: 0, y: 0), CGSize(width: 900, height: 900))
+
+        _ = windowB.focusWindow()
+        TestApp.shared.isAppHidden = true
+        _ = handleNativePopupHide(pid: TestApp.shared.pid, focusedWorkspace: workspace, wasAlreadyHiddenByAeroSpace: false)
+        #expect(windowA.isFloating)
+        #expect(hasPreTilingPopupFrame(windowA.windowId))
+
+        // Reactivating windowB on the SAME workspace must restore windowA's saved pre-tiling frame while keeping windowB MRU
+        TestApp.shared.isAppHidden = false
+        onNativeFocusChangedForScratchpads(from: nil, to: windowB)
+        #expect(!hasPreTilingPopupFrame(windowA.windowId))
+        let restoredA = try? await windowA.getAxRect(.nonCancellable)
+        assertEquals(restoredA?.topLeftCorner, savedRect.topLeftCorner)
+        assertEquals(restoredA?.size, savedRect.size)
+        assertEquals(workspace.floatingWindowsContainer.mostRecentChild, windowB)
+    }
+
+    @Test func testConfigReloadNormalizesHiddenOrdinaryTileReturnLayoutWithoutUnhiding() async throws {
+        config.automaticallyUnhideMacosHiddenApps = false
+        let workspace = Workspace.get(byName: "a")
+        let editor = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let hiddenTile = TestWindow.new(id: 2, parent: workspace.rootTilingContainer, app: .shared)
+        _ = editor.focusWindow()
+
+        // Cmd-H an ordinary tiled app BEFORE configuring it as a scratchpad
+        TestApp.shared.isAppHidden = true
+        enterMacOsNativeUnconventionalState(
+            window: hiddenTile,
+            container: workspace.macOsNativeHiddenAppsWindowsContainer,
+            adaptiveWeight: WEIGHT_DOESNT_MATTER,
+        )
+        assertEquals(hiddenTile.layoutReason, .macos(prevParentKind: .tilingContainer))
+
+        // Add app to scratchpads and reload: saved return layout must normalize to floating without unhiding
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        floatNewlyConfiguredScratchpadTiles([editor, hiddenTile])
+        #expect(TestApp.shared.isAppHidden)
+        assertEquals(hiddenTile.layoutReason, .macos(prevParentKind: .floatingWindowsContainer))
+        #expect(hiddenTile.prevTilingSlot == nil)
+
+        // When later activated from Dock, exiting hidden container floats it instead of re-tiling it
+        TestApp.shared.isAppHidden = false
+        if case .macos(let prevKind) = hiddenTile.layoutReason {
+            try await exitMacOsNativeUnconventionalState(window: hiddenTile, prevParentKind: prevKind, workspace: workspace, .nonCancellable)
+        }
+        #expect(hiddenTile.isFloating)
+        #expect(!TestApp.shared.isPopupKeptOpen)
+    }
+
+    @Test func testReturnToPopupAndTileTransitionResetMinimizedSiblingLayoutsAndSticky() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let mainEdge = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
+        let minimizedTile = TestWindow.new(id: 2, parent: workspace.rootTilingContainer, app: .shared)
+        markTemporarilyTiledPopup(minimizedTile.windowId)
+        enterMacOsNativeUnconventionalState(window: minimizedTile, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        assertEquals(minimizedTile.layoutReason, .macos(prevParentKind: .tilingContainer))
+
+        // Return to Pop-up clears minimized former tile's saved tiling return layout without unminimizing
+        returnKeptOpenPopupToPopupMode(pid: TestApp.shared.pid)
+        assertEquals(minimizedTile.layoutReason, .macos(prevParentKind: .floatingWindowsContainer))
+        #expect(minimizedTile.prevTilingSlot == nil)
+        #expect(minimizedTile.parent is MacosMinimizedWindowsContainer)
+
+        // Transitioning from Pin to Tile also clears isSticky on a minimized pinned sibling
+        mainEdge.isSticky = true
+        minimizedTile.isSticky = true
+        _ = mainEdge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(mainEdge.parent is TilingContainer)
+        #expect(!minimizedTile.isSticky)
     }
 }

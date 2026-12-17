@@ -41,13 +41,11 @@ struct FocusCommand: Command {
                         // App was hidden only because its tiled workspace is invisible: unhide in place without
                         // summoning floating siblings to the current workspace and destroying the tile
                         clearTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid)
-                        if let macWindow = windowToFocus as? MacWindow {
-                            guard macWindow.macApp.unhideApp() else {
-                                return .fail(io.err("Failed to unhide window with ID \(windowId)"))
-                            }
-                            if !config.automaticallyUnhideMacosHiddenApps {
-                                try? await syncWindowsOfApp(pid: macWindow.app.pid, isHidden: false)
-                            }
+                        guard windowToFocus.app.unhideApp() else {
+                            return .fail(io.err("Failed to unhide window with ID \(windowId)"))
+                        }
+                        if !config.automaticallyUnhideMacosHiddenApps {
+                            try? await syncWindowsOfApp(pid: windowToFocus.app.pid, isHidden: false)
                         }
                     } else if windowToFocus.isHiddenPopup {
                         if let macWindow = windowToFocus as? MacWindow, let scratchpad = windowToFocus.scratchpad {

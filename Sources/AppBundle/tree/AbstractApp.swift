@@ -6,6 +6,7 @@ protocol AbstractApp: AnyObject, Hashable, AeroAny {
 
     @MainActor func getFocusedWindow(_ cm: CancellationMode) async throws -> Window?
     @MainActor var isAppHidden: Bool { get }
+    @MainActor @discardableResult func unhideApp() -> Bool
     var name: String? { get }
     var execPath: String? { get }
     var bundlePath: String? { get }

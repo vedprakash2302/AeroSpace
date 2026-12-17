@@ -8,6 +8,10 @@ final class TestApp: AbstractApp {
     let execPath: String? = nil
     let bundlePath: String? = nil
     @MainActor var isAppHidden: Bool = false
+    @MainActor @discardableResult func unhideApp() -> Bool {
+        isAppHidden = false
+        return true
+    }
     @MainActor
     static let shared = TestApp(pid: 0, rawAppBundleId: "bobko.AeroSpace.test-app")
     /// For tests about windows of different apps

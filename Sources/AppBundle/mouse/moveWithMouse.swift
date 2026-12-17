@@ -64,7 +64,14 @@ func moveFloatingWindow(_ window: Window, to targetWorkspace: Workspace) {
     guard targetWorkspace != window.nodeWorkspace else { return }
     let wasFocused = globalFocus.windowOrNil == window
     if let scratchpad = window.scratchpad {
-        moveSiblingScratchpadWindows(of: window, scratchpad, to: targetWorkspace, reposition: true, keepSticky: window.isSticky)
+        moveSiblingScratchpadWindows(
+            of: window,
+            scratchpad,
+            to: targetWorkspace,
+            reposition: true,
+            keepSticky: window.isSticky,
+            preserveTiledSiblings: true,
+        )
     }
     window.bindAsFloatingWindow(to: targetWorkspace)
     if wasFocused {
@@ -87,10 +94,16 @@ private func moveTilingWindow(_ window: Window) {
 func moveTilingWindow(_ window: Window, mouseLocation: Point, to targetWorkspace: Workspace) {
     if targetWorkspace != window.nodeWorkspace { // Move window to a different monitor
         let wasFocused = globalFocus.windowOrNil == window
-        // Move scratchpad siblings before hit-testing and computing the insertion index: a tiled sibling on
-        // `targetWorkspace` moves into `floatingWindowsContainer`, which would otherwise invalidate the slot index
+        // Move scratchpad siblings before hit-testing and computing the insertion index so sibling changes on
+        // `targetWorkspace` don't invalidate the slot index
         if let scratchpad = window.scratchpad {
-            moveSiblingScratchpadWindows(of: window, scratchpad, to: targetWorkspace, reposition: true)
+            moveSiblingScratchpadWindows(
+                of: window,
+                scratchpad,
+                to: targetWorkspace,
+                reposition: true,
+                preserveTiledSiblings: true,
+            )
         }
         let swapTarget = mouseLocation
             .findWindowRecursively(in: targetWorkspace.rootTilingContainer, virtual: false, fullscreenCoversAll: false)?

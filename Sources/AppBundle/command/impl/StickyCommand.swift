@@ -64,12 +64,7 @@ struct StickyCommand: Command {
                 }
             }
             if !newState {
-                for minimized in macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self)
-                    where minimized.app.pid == window.app.pid && minimized.scratchpad != nil
-                {
-                    minimized.isSticky = false
-                    clearTemporarilyTiledPopup(minimized.windowId)
-                }
+                resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
             }
             if newState { window.markAsMostRecentChild() }
             eventLog("Pop-up \(window.logDescription) \(newState ? "pinned open" : "unpinned")")

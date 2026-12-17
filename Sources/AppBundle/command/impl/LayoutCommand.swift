@@ -79,6 +79,7 @@ struct LayoutCommand: Command {
                             for sibling in siblingScratchpadWindows(of: window) {
                                 sibling.isSticky = false
                             }
+                            resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
                         }
                         window.isSticky = false // Sticky windows are always floating
                         forgetFloatingFill(window)
