@@ -43,6 +43,16 @@ struct FocusCommand: Command {
                         } else {
                             return .fail(io.err("Window with ID \(windowId) is hidden"))
                         }
+                    } else if windowToFocus.isTiledPopupHiddenForInvisibleWorkspace {
+                        clearTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid)
+                        if let macWindow = windowToFocus as? MacWindow {
+                            guard macWindow.macApp.unhideApp() else {
+                                return .fail(io.err("Failed to unhide window with ID \(windowId)"))
+                            }
+                            if !config.automaticallyUnhideMacosHiddenApps {
+                                try? await syncWindowsOfApp(pid: macWindow.app.pid, isHidden: false)
+                            }
+                        }
                     }
                     return .from(bool: windowToFocus.focusWindow())
                 } else {

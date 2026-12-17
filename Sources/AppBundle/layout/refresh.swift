@@ -416,8 +416,22 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
 
     // to reduce flicker, first unhide visible workspaces, then hide invisible ones
     var shownWindows: [MacWindow] = []
+    var tiledPopupsToUnhide: [(window: MacWindow, workspaceName: String)] = []
     for monitor in monitors {
         let workspace = monitor.visibleWorkspace
+        let hiddenTiledOnWorkspace = workspace.allLeafWindowsRecursive
+            .filter(\.isTiledPopupHiddenForInvisibleWorkspace)
+            .map { $0 as! MacWindow } // todo as!
+        if !hiddenTiledOnWorkspace.isEmpty {
+            for window in hiddenTiledOnWorkspace {
+                tiledPopupsToUnhide.append((window, workspace.name))
+            }
+            if !config.automaticallyUnhideMacosHiddenApps {
+                for pid in Set(hiddenTiledOnWorkspace.map(\.app.pid)) {
+                    try? await syncWindowsOfApp(pid: pid, isHidden: false)
+                }
+            }
+        }
         let windows = workspace.allLeafWindowsRecursive.map { $0 as! MacWindow } // todo as!
         var knownFloatingRects: [OpaqueWindowId: Rect] = [:]
         for window in windows {
@@ -425,6 +439,23 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
         }
         try await workspace.layoutWorkspace(knownFloatingRects: knownFloatingRects)
         shownWindows += windows
+    }
+    if !tiledPopupsToUnhide.isEmpty {
+        // Frames are already queued above; wait briefly before unhiding so windows appear in place
+        await MacApp.waitForFrames(of: tiledPopupsToUnhide.map(\.window), timeout: .milliseconds(150))
+        var unhiddenPids: Set<pid_t> = []
+        for (window, workspaceName) in tiledPopupsToUnhide {
+            let app = window.macApp
+            guard window.lifeStatus == .alive,
+                  window.nodeWorkspace?.isVisible == true,
+                  window.isTiledPopupHiddenForInvisibleWorkspace
+            else { continue }
+            clearTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
+            if app.isAppHidden && unhiddenPids.insert(app.pid).inserted {
+                app.unhideApp()
+                eventLog("Pop-up \(window.logDescription) shown back on workspace \(workspaceName)")
+            }
+        }
     }
     let focusedAppPid = globalFocus.windowOrNil?.app.pid
     let isHidingWindows = Workspace.all.contains { workspace in
@@ -434,6 +465,7 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
                 isAppHidden: $0.app.isAppHidden,
                 isScratchpad: $0.scratchpad != nil,
                 isFocusedApp: focusedAppPid == $0.app.pid,
+                isPopupKeptOpen: $0.app.isPopupKeptOpen,
             ) {
                 case .skip: false
                 case .hidePopupApp: true
@@ -533,9 +565,10 @@ func actionForWindowOnInvisibleWorkspace(
     isAppHidden: Bool,
     isScratchpad: Bool,
     isFocusedApp: Bool,
+    isPopupKeptOpen: Bool = false,
 ) -> InvisibleWorkspaceWindowAction {
     if isInHiddenAppsContainer || isAppHidden { return .skip }
-    if isScratchpad { return isFocusedApp ? .skip : .hidePopupApp }
+    if isScratchpad { return (isFocusedApp || isPopupKeptOpen) ? .skip : .hidePopupApp }
     return .hideInCorner
 }
 
@@ -556,6 +589,7 @@ private func hideWindowsOfInvisibleWorkspaces(
                 isAppHidden: window.macApp.isAppHidden,
                 isScratchpad: window.scratchpad != nil,
                 isFocusedApp: focusedAppPid == window.app.pid,
+                isPopupKeptOpen: window.macApp.isPopupKeptOpen,
             ) {
                 case .skip: break
                 case .hidePopupApp:
@@ -609,9 +643,15 @@ private func hideWindowsOfInvisibleWorkspaces(
                   isAppHidden: app.isAppHidden,
                   isScratchpad: window.scratchpad != nil,
                   isFocusedApp: currentFocusedAppPid == app.pid,
+                  isPopupKeptOpen: app.isPopupKeptOpen,
               ) == .hidePopupApp
         else { continue }
-        let result = hidePopupApp(app, reason: "workspace \(currentWorkspace.name) is not visible")
+        let hasTiledWindow = app.tiledPopupWindow != nil
+        let result = hidePopupApp(
+            app,
+            reason: "workspace \(currentWorkspace.name) is not visible",
+            forInvisibleTiledWorkspace: hasTiledWindow,
+        )
         if result.didHide {
             hiddenPopupPids.insert(app.pid)
             if result.wasActive { hiddenActivePopupPids.insert(app.pid) }

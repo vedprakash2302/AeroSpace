@@ -6,10 +6,11 @@ public final class TrayMenuModel: ObservableObject {
 
     private init() {}
 
-    // Not @Published: update(trayText:trayItems:workspaces:) tells about the changes in them at once
+    // Not @Published: update(trayText:trayItems:workspaces:keptOpenPopups:) tells about the changes in them at once
     private(set) var trayText: String = ""
     private(set) var trayItems: [TrayItem] = []
     private(set) var workspaces: [WorkspaceViewModel] = []
+    private(set) var keptOpenPopups: [KeptOpenPopupViewModel] = []
     /// Is "layouting" enabled
     @Published var isEnabled: Bool = true
     @Published var experimentalUISettings: ExperimentalUISettings = ExperimentalUISettings()
@@ -19,12 +20,22 @@ public final class TrayMenuModel: ObservableObject {
 
     /// Every change notification redraws the menu bar icon, even if nothing changed. So it's sent only if something
     /// changed, and once for all of the changes
-    @MainActor func update(trayText: String, trayItems: [TrayItem], workspaces: [WorkspaceViewModel]) {
-        if self.trayText == trayText && self.trayItems == trayItems && self.workspaces == workspaces { return }
+    @MainActor func update(
+        trayText: String,
+        trayItems: [TrayItem],
+        workspaces: [WorkspaceViewModel],
+        keptOpenPopups: [KeptOpenPopupViewModel] = [],
+    ) {
+        if self.trayText == trayText && self.trayItems == trayItems && self.workspaces == workspaces &&
+            self.keptOpenPopups == keptOpenPopups
+        {
+            return
+        }
         objectWillChange.send()
         self.trayText = trayText
         self.trayItems = trayItems
         self.workspaces = workspaces
+        self.keptOpenPopups = keptOpenPopups
     }
 }
 
@@ -79,7 +90,30 @@ enum AxPermissionStatus: Equatable {
     if let mode {
         items.insert(mode, at: 0)
     }
-    TrayMenuModel.shared.update(trayText: trayText, trayItems: items, workspaces: workspaces)
+    var keptByPid: [pid_t: KeptOpenPopupViewModel] = [:]
+    for window in Workspace.all.flatMap(\.allLeafWindowsRecursive) where window.lifeStatus == .alive && window.isKeptOpenPopup {
+        let pid = window.app.pid
+        let existing = keptByPid[pid]
+        let isPinned = window.isSticky || existing?.isPinned == true
+        let workspaceName = isPinned ? nil : (existing?.workspaceName ?? window.nodeWorkspace?.name)
+        keptByPid[pid] = KeptOpenPopupViewModel(
+            pid: pid,
+            appName: window.app.displayName,
+            isPinned: isPinned,
+            workspaceName: workspaceName,
+        )
+    }
+    let keptOpenPopups = keptByPid.values.sorted { ($0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending) || ($0.appName == $1.appName && $0.pid < $1.pid) }
+    TrayMenuModel.shared.update(trayText: trayText, trayItems: items, workspaces: workspaces, keptOpenPopups: keptOpenPopups)
+}
+
+struct KeptOpenPopupViewModel: Hashable, Identifiable {
+    let pid: pid_t
+    let appName: String
+    let isPinned: Bool
+    let workspaceName: String?
+
+    var id: pid_t { pid }
 }
 
 struct WorkspaceViewModel: Hashable {

@@ -39,6 +39,7 @@ struct MenuBarLabel: View {
             color: color,
             colorScheme: menuColorScheme,
             hasWarnings: viewModel.lastReloadConfigContainedWarnings,
+            hasKeptOpenPopups: !viewModel.keptOpenPopups.isEmpty,
             trayText: viewModel.trayText,
             trayItems: viewModel.trayItems,
             workspaces: viewModel.workspaces,
@@ -60,6 +61,14 @@ struct MenuBarLabel: View {
                     .symbolRenderingMode(.monochrome)
                     .foregroundStyle(finalColor)
                     .frame(width: itemSize, height: itemSize)
+            }
+            if !viewModel.keptOpenPopups.isEmpty {
+                Image(systemName: "pin.fill")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .symbolRenderingMode(.monochrome)
+                    .foregroundStyle(finalColor)
+                    .frame(width: itemSize * 0.72, height: itemSize * 0.72)
             }
             let style = style ?? viewModel.experimentalUISettings.displayStyle
             switch style {
@@ -221,6 +230,7 @@ struct MenuBarRenderKey: Hashable {
     private let color: Color?
     private let colorScheme: ColorScheme
     private let hasWarnings: Bool
+    private let hasKeptOpenPopups: Bool
     private let trayText: String
     private let trayItems: [TrayItem]
     private let workspaces: [ShownWorkspace]
@@ -230,6 +240,7 @@ struct MenuBarRenderKey: Hashable {
         color: Color?,
         colorScheme: ColorScheme,
         hasWarnings: Bool,
+        hasKeptOpenPopups: Bool = false,
         trayText: String,
         trayItems: [TrayItem],
         workspaces: [WorkspaceViewModel],
@@ -238,6 +249,7 @@ struct MenuBarRenderKey: Hashable {
         self.color = color
         self.colorScheme = colorScheme
         self.hasWarnings = hasWarnings
+        self.hasKeptOpenPopups = hasKeptOpenPopups
         self.trayText = switch style {
             case .monospacedText, .systemText: trayText
             case .squares, .i3, .i3Ordered: ""

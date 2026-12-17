@@ -30,7 +30,13 @@ struct StickyCommand: Command {
                 case .floatingWindowsContainer: break
                 case .tilingContainer:
                     window.bindAsFloatingWindow(to: target.workspace) // Sticky windows are always floating
-                    if let size = window.lastFloatingSize { window.setAxFrame(nil, size) }
+                    if window.scratchpad != nil {
+                        if !restorePreTilingPopupFrame(window, in: target.workspace), let size = window.lastFloatingSize {
+                            window.setAxFrame(nil, size)
+                        }
+                    } else if let size = window.lastFloatingSize {
+                        window.setAxFrame(nil, size)
+                    }
                 case .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer, .macosMinimizedWindowsContainer:
                     return .fail(io.err("Can't make macOS minimized, fullscreen windows or windows of hidden apps sticky"))
                 case nil, .macosPopupWindowsContainer:
@@ -38,6 +44,36 @@ struct StickyCommand: Command {
             }
         }
         window.isSticky = newState
+        if window.scratchpad != nil {
+            clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+            for sibling in siblingScratchpadWindows(of: window) {
+                if newState {
+                    if sibling.parent is TilingContainer || sibling.nodeWorkspace != target.workspace {
+                        sibling.bindAsFloatingWindow(to: target.workspace)
+                    }
+                    sibling.isSticky = true
+                } else {
+                    sibling.isSticky = false
+                }
+            }
+            if newState { window.markAsMostRecentChild() }
+            eventLog("Pop-up \(window.logDescription) \(newState ? "pinned open" : "unpinned")")
+            if isInteractiveUserAction {
+                PopupStatusHud.shared.show(
+                    symbol: newState ? "pin.fill" : "rectangle.center.inset.filled",
+                    title: newState ? "\(window.app.displayName) pinned open" : "\(window.app.displayName) back to pop-up",
+                    subtitle: newState ? "Stays visible across apps & workspaces" : "Auto-hides when you switch away",
+                    on: target.workspace.workspaceMonitorInfo,
+                )
+            }
+        } else if isInteractiveUserAction {
+            PopupStatusHud.shared.show(
+                symbol: newState ? "pin.fill" : "pin.slash",
+                title: newState ? "\(window.app.displayName) pinned" : "\(window.app.displayName) unpinned",
+                subtitle: newState ? "Visible on every workspace" : nil,
+                on: target.workspace.workspaceMonitorInfo,
+            )
+        }
         return .succ
     }
 }

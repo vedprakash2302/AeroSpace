@@ -23,6 +23,27 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 }
                 Divider()
             }
+            if let token: RunSessionGuard = .isServerEnabled, !viewModel.keptOpenPopups.isEmpty {
+                Text("Kept Open")
+                ForEach(viewModel.keptOpenPopups) { item in
+                    let detail = item.isPinned
+                        ? "Pinned"
+                        : item.workspaceName.map { "Tiled on \($0)" } ?? "Tiled"
+                    Button {
+                        Task.startUnstructured {
+                            try await runLightSession(.menuBarButton, token) {
+                                returnKeptOpenPopupToPopupMode(pid: item.pid)
+                            }
+                        }
+                    } label: {
+                        Label(
+                            "Return \(item.appName) to Pop-up (\(detail))",
+                            systemImage: item.isPinned ? "pin.slash" : "rectangle.center.inset.filled",
+                        )
+                    }
+                }
+                Divider()
+            }
             if let token: RunSessionGuard = .isServerEnabled {
                 Text("Workspaces")
                 ForEach(viewModel.workspaces, id: \.name) { workspace in

@@ -125,6 +125,8 @@ final class WindowPanel: NSObject, NSWindowDelegate {
             case "f": perform(.placement(.float))
             case "p": perform(.placement(.pin))
             case "u": perform(.placement(.popup))
+            case "k" where state.isPopupApp: perform(.togglePopupPin)
+            case "g" where state.isPopupApp: perform(.togglePopupTile)
             case "m": perform(.fullscreen)
             case "r" where !state.isPopupApp: state.setRemembers(!state.remembers)
             default:
@@ -167,6 +169,10 @@ final class WindowPanelState: ObservableObject {
     enum Action {
         /// Tile, float or pin this window. Pop-up is a setting of the app, so it's saved for every window of the app
         case placement(Placement)
+        /// Temporarily pin a pop-up open across apps and workspaces without modifying config
+        case togglePopupPin
+        /// Temporarily tile a pop-up on the current workspace without modifying config
+        case togglePopupTile
         case fullscreen
         case send(String)
     }
@@ -225,6 +231,9 @@ final class WindowPanelState: ObservableObject {
         isPopupApp ? .popup : isSticky ? .pin : isFloating ? .float : .tile
     }
 
+    var isTemporarilyPinnedPopup: Bool { isPopupApp && isSticky }
+    var isTemporarilyTiledPopup: Bool { isPopupApp && !isFloating }
+
     var canRemember: Bool { rememberProblem(placement) == nil }
 
     /// For another window of the app, only a choice that its settings can give the next window. See: remember
@@ -256,6 +265,18 @@ final class WindowPanelState: ObservableObject {
 
     func perform(_ action: Action) async {
         if case .placement(let placement) = action, placement == .popup || isPopupApp {
+            if placement == .popup && isPopupApp && (isTemporarilyPinnedPopup || isTemporarilyTiledPopup) {
+                let windowId = windowId
+                if let token = RunSessionGuard.isServerEnabled, let pid = Window.get(byId: windowId)?.app.pid {
+                    try? await runLightSession(.menuBarButton, token) {
+                        returnKeptOpenPopupToPopupMode(pid: pid)
+                    }
+                }
+                if windowId != self.windowId { return }
+                self.problem = nil
+                refresh()
+                return
+            }
             return await changePopup(to: placement)
         }
         // The panel can be opened for another window meanwhile
@@ -267,6 +288,8 @@ final class WindowPanelState: ObservableObject {
         let canRememberAction = if case .placement(let placement) = action { rememberProblem(placement) == nil } else { true }
         let command: String = switch action {
             case .placement(let placement): command(for: placement)
+            case .togglePopupPin: "sticky"
+            case .togglePopupTile: "layout floating tiling"
             case .fullscreen: "fullscreen"
             case .send(let workspace): "move-node-to-workspace \(workspace)"
         }
@@ -303,6 +326,14 @@ final class WindowPanelState: ObservableObject {
             if let window = Window.get(byId: windowId) { summonScratchpadWindow(window, pad, to: globalFocus.workspace, frame: .configured) }
             problem = nil
         } else {
+            if let window = Window.get(byId: windowId) {
+                clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+                if placement != .pin {
+                    for sibling in siblingScratchpadWindows(of: window) {
+                        sibling.isSticky = false
+                    }
+                }
+            }
             for (name, pad) in config.scratchpads where pad.appId == app.appId {
                 config.scratchpads[name] = nil
                 forgetChosenScratchpadSize(name)
@@ -342,7 +373,7 @@ final class WindowPanelState: ObservableObject {
                     if placement == .tile && doc.behavior(of: app).layout != .tile { doc.setPlacement(.tile, of: app, knownApps: knownApps) }
                 case .placement(let placement): doc.setPlacement(placement, of: app, knownApps: knownApps)
                 case .send(let workspace): doc.setWorkspace(workspace, of: app, knownApps: knownApps)
-                case .fullscreen: break
+                case .togglePopupPin, .togglePopupTile, .fullscreen: break
             }
         }
     }
@@ -371,6 +402,21 @@ private struct WindowPanelView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
                                 .background(Capsule().fill(Color.teal.opacity(0.15)))
+                        }
+                        if state.isTemporarilyPinnedPopup {
+                            Text("Pinned open")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.orange.opacity(0.15)))
+                        } else if state.isTemporarilyTiledPopup {
+                            Text("Tiled")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.blue)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.blue.opacity(0.15)))
                         }
                     }
                     Text(subtitle)
@@ -405,6 +451,30 @@ private struct WindowPanelView: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
+
+            if state.isPopupApp {
+                HStack(spacing: 8) {
+                    ModifierToggleButton(
+                        title: "Keep open",
+                        systemImage: state.isTemporarilyPinnedPopup ? "pin.fill" : "pin",
+                        key: "K",
+                        isOn: state.isTemporarilyPinnedPopup,
+                    ) {
+                        panel.perform(.togglePopupPin)
+                    }
+                    .help("Temporarily keep this pop-up open across apps and workspaces. Doesn't change your config")
+
+                    ModifierToggleButton(
+                        title: "Tile for now",
+                        systemImage: "rectangle.split.2x1",
+                        key: "G",
+                        isOn: state.isTemporarilyTiledPopup,
+                    ) {
+                        panel.perform(.togglePopupTile)
+                    }
+                    .help("Temporarily tile this pop-up on the current workspace. Doesn't change your config")
+                }
+            }
 
             ModifierToggleButton(
                 title: "Fill screen",
@@ -446,6 +516,8 @@ private struct WindowPanelView: View {
         .padding(18)
         .frame(width: 500)
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.placement)
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isSticky)
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFloating)
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFullscreen)
         .animation(.easeOut(duration: 0.14), value: state.remembers)
 

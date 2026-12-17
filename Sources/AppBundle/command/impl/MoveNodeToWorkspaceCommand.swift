@@ -44,6 +44,7 @@ func moveWindowToWorkspace(_ window: Window, _ targetWorkspace: Workspace, _ io:
             scratchpad,
             to: targetWorkspace,
             reposition: focusFollowsWindow || targetWorkspace.isVisible,
+            keepSticky: window.isSticky,
         )
     }
     let targetContainer: NonLeafTreeNodeObject = window.isFloating

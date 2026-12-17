@@ -817,4 +817,197 @@ struct ScratchpadTest {
         assertEquals(globalFocus.workspace, workspaceA)
         assertEquals(globalFocus.windowOrNil, normalOnA)
     }
+
+    @Test func testPinningPopupKeepsItOpenAcrossAppsAndWorkspacesAndSyncsSiblings() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        _ = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        _ = TestWindow.new(id: 2, parent: workspaceB.rootTilingContainer, app: .other)
+        let edge1 = TestWindow.new(id: 3, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let edge2 = TestWindow.new(id: 4, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        _ = edge1.focusWindow()
+        #expect(!TestApp.shared.isPopupKeptOpen)
+
+        // Pin via `sticky` toggle: pins both siblings and keeps app open
+        _ = await parseCommand("sticky").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(edge1.isSticky)
+        #expect(edge2.isSticky)
+        #expect(TestApp.shared.isPopupKeptOpen)
+        #expect(TestApp.shared.hasPinnedPopupWindow)
+
+        // Switching to another workspace moves pinned pop-ups along and never hides them
+        _ = workspaceB.focusWorkspace()
+        moveStickyWindowsToVisibleWorkspaces()
+        assertEquals(edge1.nodeWorkspace, workspaceB)
+        assertEquals(edge2.nodeWorkspace, workspaceB)
+        assertEquals(
+            actionForWindowOnInvisibleWorkspace(
+                isInHiddenAppsContainer: false,
+                isAppHidden: false,
+                isScratchpad: true,
+                isFocusedApp: false,
+                isPopupKeptOpen: TestApp.shared.isPopupKeptOpen,
+            ),
+            .skip,
+        )
+
+        // Clicking / focusing the pinned pop-up preserves `isSticky` instead of calling summonScratchpadWindow
+        onNativeFocusChangedForScratchpads(from: nil, to: edge1)
+        #expect(edge1.isSticky)
+        #expect(edge2.isSticky)
+
+        // Unpin via `sticky` toggle: clears both siblings and returns to normal pop-up behavior
+        _ = edge1.focusWindow()
+        _ = await parseCommand("sticky").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(!edge1.isSticky)
+        #expect(!edge2.isSticky)
+        #expect(!TestApp.shared.isPopupKeptOpen)
+    }
+
+    @Test func testTilingPopupKeepsItOpenOnVisibleWorkspaceAndTransitionsCleanlyWithPin() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        _ = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        _ = TestWindow.new(id: 2, parent: workspaceB.rootTilingContainer, app: .other)
+        let edge1 = TestWindow.new(id: 3, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let edge2 = TestWindow.new(id: 4, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        _ = edge1.focusWindow()
+
+        // Tile pop-up: kept open while workspace A is visible, and clicking it does not float it back
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(edge1.parent is TilingContainer)
+        #expect(TestApp.shared.isPopupKeptOpen)
+        onNativeFocusChangedForScratchpads(from: nil, to: edge1)
+        #expect(edge1.parent is TilingContainer)
+
+        // Switching to workspace B makes workspace A invisible: no longer kept open right now, so workspace hide hides it
+        _ = workspaceB.focusWorkspace()
+        #expect(!TestApp.shared.isPopupKeptOpen)
+        #expect(TestApp.shared.isPopupKeptOpenOnAnyWorkspace)
+        assertEquals(
+            actionForWindowOnInvisibleWorkspace(
+                isInHiddenAppsContainer: false,
+                isAppHidden: false,
+                isScratchpad: true,
+                isFocusedApp: false,
+                isPopupKeptOpen: TestApp.shared.isPopupKeptOpen,
+            ),
+            .hidePopupApp,
+        )
+
+        // Back to workspace A: transition Tiled -> Pinned floats & pins both siblings
+        _ = edge1.focusWindow()
+        _ = await parseCommand("sticky").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(edge1.isFloating && edge1.isSticky)
+        #expect(edge2.isFloating && edge2.isSticky)
+
+        // Transition Pinned -> Tiled unpins siblings too
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(edge1.parent is TilingContainer && !edge1.isSticky)
+        #expect(!edge2.isSticky)
+
+        // Transition Tiled -> Floating returns to normal pop-up
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(edge1.isFloating)
+        #expect(!TestApp.shared.isPopupKeptOpen)
+        #expect(!TestApp.shared.isPopupKeptOpenOnAnyWorkspace)
+    }
+
+    @Test func testTiledPopupHiddenForInvisibleWorkspaceRemainsWorkspaceMemberUntilExplicitCmdH() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        _ = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspaceB.rootTilingContainer, app: .shared)
+        _ = workspaceA.focusWorkspace()
+
+        // Hidden only because workspace B is invisible: still a member of workspace B for user & focus restoration
+        TestApp.shared.isAppHidden = true
+        markTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
+        #expect(edge.isTiledPopupHiddenForInvisibleWorkspace)
+        #expect(edge.isKeptOpenPopup)
+        #expect(!edge.isHiddenPopup)
+        assertEquals(workspaceB.windowsForUser, [edge])
+        #expect(!workspaceB.isEmptyForUser)
+        assertEquals(workspaceB.toLiveFocus().windowOrNil, edge)
+
+        // Also works when automatically-unhide-macos-hidden-apps = false moved it to MacosHiddenAppsWindowsContainer
+        enterMacOsNativeUnconventionalState(
+            window: edge,
+            container: workspaceB.macOsNativeHiddenAppsWindowsContainer,
+            adaptiveWeight: WEIGHT_DOESNT_MATTER,
+        )
+        #expect(edge.isTiledPopupHiddenForInvisibleWorkspace)
+        #expect(edge.isKeptOpenPopup)
+        #expect(!edge.isHiddenPopup)
+        assertEquals(workspaceB.toLiveFocus().windowOrNil, edge)
+
+        // Explicit Cmd-H clears invisible-workspace flag and unpins so it is skipped as a hidden pop-up
+        edge.isSticky = true
+        _ = handleNativePopupHide(pid: TestApp.shared.pid, focusedWorkspace: nil, wasAlreadyHiddenByAeroSpace: false)
+        #expect(!edge.isSticky)
+        #expect(!edge.isTiledPopupHiddenForInvisibleWorkspace)
+        #expect(!edge.isKeptOpenPopup)
+        #expect(edge.isHiddenPopup)
+    }
+
+    @Test func testReturnKeptOpenPopupToPopupModeHandlesPinnedTiledAndHiddenTiled() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let other = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspaceA.rootTilingContainer, app: .shared)
+        _ = edge.focusWindow()
+
+        // Tiled -> return to pop-up floats it back
+        #expect(edge.isKeptOpenPopup)
+        returnKeptOpenPopupToPopupMode(pid: TestApp.shared.pid)
+        #expect(edge.isFloating)
+        #expect(!edge.isKeptOpenPopup)
+
+        // Pinned -> return to pop-up unpins it
+        edge.isSticky = true
+        #expect(edge.isKeptOpenPopup)
+        returnKeptOpenPopupToPopupMode(pid: TestApp.shared.pid)
+        #expect(!edge.isSticky)
+        #expect(!edge.isKeptOpenPopup)
+
+        // Hidden-for-invisible-workspace in MacosHiddenAppsWindowsContainer -> resets layoutReason to floating
+        _ = other.focusWindow()
+        edge.bind(to: workspaceB.rootTilingContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
+        TestApp.shared.isAppHidden = true
+        markTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
+        enterMacOsNativeUnconventionalState(
+            window: edge,
+            container: workspaceB.macOsNativeHiddenAppsWindowsContainer,
+            adaptiveWeight: WEIGHT_DOESNT_MATTER,
+        )
+        #expect(edge.isTiledPopupHiddenForInvisibleWorkspace)
+        returnKeptOpenPopupToPopupMode(pid: TestApp.shared.pid)
+        #expect(!edge.isTiledPopupHiddenForInvisibleWorkspace)
+        assertEquals(edge.layoutReason, .macos(prevParentKind: .floatingWindowsContainer))
+        #expect(edge.isHiddenPopup)
+    }
+
+    @Test func testDismissingAnotherPopupReturnsFocusToKeptOpenPopupOverUnrelatedFloatingWindow() {
+        let edgePad = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let whatsappPad = Scratchpad(appId: TestApp.other.rawAppBundleId!, widthPercent: 60, heightPercent: 60)
+        config.scratchpads["edge"] = edgePad
+        config.scratchpads["whatsapp"] = whatsappPad
+        let workspace = Workspace.get(byName: "a")
+        _ = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspace.rootTilingContainer, app: .shared)
+        let whatsapp = TestWindow.new(id: 3, parent: Workspace.get(byName: "b").floatingWindowsContainer, app: .other)
+
+        // Focus tiled Edge, summon WhatsApp over it, then dismiss WhatsApp: focus must return to Edge
+        _ = edge.focusWindow()
+        summonScratchpadWindow(whatsapp, whatsappPad, to: workspace)
+        _ = whatsapp.focusWindow()
+        TestApp.other.isAppHidden = true
+        let next = updateFocusAfterDismissingPopup(workspace: workspace, dismissedPid: TestApp.other.pid, wasActive: true)
+        assertEquals(next.windowOrNil, edge)
+        assertEquals(globalFocus.windowOrNil, edge)
+    }
 }

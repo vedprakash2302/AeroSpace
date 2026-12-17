@@ -82,16 +82,16 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
 
 @MainActor func setFocus(to newFocus: LiveFocus) -> Bool {
     if _focus == newFocus.frozen {
-        if let window = newFocus.windowOrNil, window.scratchpad == nil, !window.isHiddenPopup {
+        if let window = newFocus.windowOrNil, (window.scratchpad == nil || window.isKeptOpenPopup), !window.isHiddenPopup {
             lastNonPopupFocusedWindowByWorkspace[newFocus.workspace.name] = window.windowId
         }
         return true
     }
     let oldFocus = globalFocus
-    if let oldWindow = oldFocus.windowOrNil, oldWindow.scratchpad == nil, !oldWindow.isHiddenPopup {
+    if let oldWindow = oldFocus.windowOrNil, (oldWindow.scratchpad == nil || oldWindow.isKeptOpenPopup), !oldWindow.isHiddenPopup {
         lastNonPopupFocusedWindowByWorkspace[oldFocus.workspace.name] = oldWindow.windowId
     }
-    if let window = newFocus.windowOrNil, window.scratchpad == nil, !window.isHiddenPopup {
+    if let window = newFocus.windowOrNil, (window.scratchpad == nil || window.isKeptOpenPopup), !window.isHiddenPopup {
         lastNonPopupFocusedWindowByWorkspace[newFocus.workspace.name] = window.windowId
     }
     // Normalize mruWindow when focus away from a workspace

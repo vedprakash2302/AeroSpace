@@ -72,22 +72,59 @@ struct LayoutCommand: Command {
                     case .tilingContainer:
                         return .succ // Nothing to do
                     case .floatingWindowsContainer(let container):
+                        guard let workspace = container.nodeWorkspace else { return .fail(io.err(bugPrompt())) }
+                        if window.scratchpad != nil {
+                            rememberPreTilingPopupFrame(window, in: workspace)
+                            clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+                            for sibling in siblingScratchpadWindows(of: window) {
+                                sibling.isSticky = false
+                            }
+                        }
                         window.isSticky = false // Sticky windows are always floating
                         forgetFloatingFill(window)
                         window.lastFloatingSize = (try? await window.getAxSize(.nonCancellable)) ?? window.lastFloatingSize
-                        guard let workspace = container.nodeWorkspace else { return .fail(io.err(bugPrompt())) }
                         do {
                             try await window.relayoutWindow(on: workspace, .nonCancellable, forceTile: true)
                         } catch {
                             return .fail(io.err(bugPrompt()))
+                        }
+                        if window.scratchpad != nil {
+                            eventLog("Pop-up \(window.logDescription) tiled on workspace \(workspace.name)")
+                            if isInteractiveUserAction {
+                                PopupStatusHud.shared.show(
+                                    symbol: "rectangle.split.2x1",
+                                    title: "\(window.app.displayName) tiled",
+                                    subtitle: "Stays open on workspace \(workspace.name)",
+                                    on: workspace.workspaceMonitorInfo,
+                                )
+                            }
                         }
                         return .succ
                 }
             case .floating:
                 guard let window = target.windowOrNil else { return .fail(io.err(noWindowIsFocused)) }
                 let workspace = target.workspace
+                let wasTiledPopup = window.scratchpad != nil && window.parent is TilingContainer
+                if window.scratchpad != nil {
+                    clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+                }
                 window.bindAsFloatingWindow(to: workspace)
-                if let size = window.lastFloatingSize { window.setAxFrame(nil, size) }
+                if wasTiledPopup {
+                    if !restorePreTilingPopupFrame(window, in: workspace), let size = window.lastFloatingSize {
+                        window.setAxFrame(nil, size)
+                    }
+                    eventLog("Pop-up \(window.logDescription) floated back to pop-up")
+                    if isInteractiveUserAction && !window.app.isPopupKeptOpenOnAnyWorkspace {
+                        PopupStatusHud.shared.show(
+                            symbol: "rectangle.center.inset.filled",
+                            title: "\(window.app.displayName) back to pop-up",
+                            subtitle: "Auto-hides when you switch away",
+                            on: workspace.workspaceMonitorInfo,
+                        )
+                    }
+                } else if let size = window.lastFloatingSize {
+                    window.setAxFrame(nil, size)
+                }
                 return .succ
         }
     }

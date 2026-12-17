@@ -21,6 +21,45 @@ struct ScratchpadCommand: Command {
             return .succ
         }
         let focus = globalFocus
+        if let keptOpenWindow = app.keptOpenPopupWindowCandidate {
+            let isPinned = keptOpenWindow.isSticky
+            clearTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
+            if focus.windowOrNil?.app.pid == app.pid && !app.isAppHidden {
+                PopupStatusHud.shared.show(
+                    symbol: isPinned ? "pin.fill" : "rectangle.split.2x1",
+                    title: isPinned ? "\(app.displayName) is pinned open" : "\(app.displayName) is tiled",
+                    subtitle: isPinned ? "Press Pin again to return to pop-up" : "Float it to return to pop-up",
+                    on: focus.workspace.workspaceMonitorInfo,
+                )
+                return .succ
+            }
+            clearSuppressedFallbackAfterPopupHide()
+            if app.isAppHidden {
+                guard app.unhideApp() else { return .fail(io.err("Failed to unhide '\(name)'")) }
+                if !config.automaticallyUnhideMacosHiddenApps {
+                    try? await syncWindowsOfApp(pid: app.pid, isHidden: false)
+                }
+            }
+            if isPinned && keptOpenWindow.nodeWorkspace?.isVisible != true {
+                bindPinnedPopupToWorkspace(keptOpenWindow, to: focus.workspace)
+            }
+            let focusBefore = globalFocus.windowOrNil
+            let workspaceBefore = focus.workspace
+            _ = keptOpenWindow.focusWindow()
+            if keptOpenWindow.nodeWorkspace == workspaceBefore {
+                let (_, activePids) = hidePopups(
+                    otherThan: app,
+                    reason: "focus moved to \(keptOpenWindow.logDescription)",
+                )
+                if !activePids.isEmpty {
+                    suppressFallbackActivationAfterPopupHide(hiddenPids: activePids, expectedFocusWindowId: keptOpenWindow.windowId)
+                }
+            }
+            if focusBefore == globalFocus.windowOrNil && !nsApp.isActive {
+                keptOpenWindow.nativeFocus()
+            }
+            return .succ
+        }
         if focus.windowOrNil?.app.pid == app.pid && !app.isAppHidden { // Shown and focused => dismiss
             let result = hidePopupApp(app, reason: "dismissed")
             guard result.didHide else { return .fail(io.err("Failed to hide '\(name)'")) }
@@ -53,6 +92,92 @@ struct ScratchpadCommand: Command {
     }
 }
 
+/// Pop-up apps that AeroSpace hid only because their tiled workspace became invisible (not dismissed by the user),
+/// so switching back to that workspace restores and unhides them automatically
+@MainActor private var tiledPopupAppsHiddenForInvisibleWorkspace: Set<pid_t> = []
+
+@MainActor func markTiledPopupHiddenForInvisibleWorkspace(pid: pid_t) {
+    tiledPopupAppsHiddenForInvisibleWorkspace.insert(pid)
+}
+
+@MainActor func clearTiledPopupHiddenForInvisibleWorkspace(pid: pid_t) {
+    tiledPopupAppsHiddenForInvisibleWorkspace.remove(pid)
+}
+
+@MainActor func isTiledPopupHiddenForInvisibleWorkspace(pid: pid_t) -> Bool {
+    tiledPopupAppsHiddenForInvisibleWorkspace.contains(pid)
+}
+
+@MainActor func resetTiledPopupHiddenForInvisibleWorkspace() {
+    tiledPopupAppsHiddenForInvisibleWorkspace = []
+}
+
+/// Floating rect + monitor visible area of a pop-up window right before it was temporarily tiled, so floating it back
+/// restores its position and size cleanly
+@MainActor private var preTilingPopupFrames: [OpaqueWindowId: (rect: Rect, area: Rect)] = [:]
+
+@MainActor func resetPreTilingPopupFrames() {
+    preTilingPopupFrames = [:]
+}
+
+@MainActor func rememberPreTilingPopupFrame(_ window: Window, in workspace: Workspace) {
+    guard window.scratchpad != nil else { return }
+    if let macWindow = window as? MacWindow, let current = currentPopupFrame(macWindow) {
+        preTilingPopupFrames[window.windowId] = current
+    } else if let observed = window.lastObservedFloatingRect {
+        preTilingPopupFrames[window.windowId] = (observed, workspace.workspaceMonitorInfo.visibleRect)
+    }
+}
+
+@MainActor @discardableResult func restorePreTilingPopupFrame(_ window: Window, in workspace: Workspace) -> Bool {
+    guard let saved = preTilingPopupFrames.removeValue(forKey: window.windowId) else { return false }
+    let restored = keptPopupFrame(saved.rect, from: saved.area, in: workspace.workspaceMonitorInfo.visibleRect)
+    if let macWindow = window as? MacWindow {
+        macWindow.placeOnVisibleWorkspace(restored)
+    } else {
+        window.setAxFrame(restored.topLeftCorner, restored.size)
+    }
+    return true
+}
+
+extension AbstractApp {
+    var displayName: String {
+        if let name, !name.isEmpty { return name }
+        return rawAppBundleId ?? "Window"
+    }
+
+    /// Whether any alive visible window of this pop-up app is currently pinned (`isSticky`)
+    @MainActor var hasPinnedPopupWindow: Bool {
+        guard !isAppHidden else { return false }
+        return Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
+            $0.app.pid == pid && $0.lifeStatus == .alive && $0.scratchpad != nil && $0.isSticky
+        }
+    }
+
+    /// Alive tiled window of this pop-up app, if any (visible, or hidden only because its workspace is invisible)
+    @MainActor var tiledPopupWindow: Window? {
+        Workspace.all.flatMap(\.allLeafWindowsRecursive).first {
+            $0.app.pid == pid && $0.lifeStatus == .alive && $0.scratchpad != nil &&
+                (($0.parent is TilingContainer && !isAppHidden) || $0.isTiledPopupHiddenForInvisibleWorkspace)
+        }
+    }
+
+    /// Whether this pop-up app should NOT be auto-hidden right now: pinned windows stay open across every workspace,
+    /// and tiled windows stay open while their workspace is visible
+    @MainActor var isPopupKeptOpen: Bool {
+        Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
+            $0.app.pid == pid && $0.isKeptOpenPopupRightNow
+        }
+    }
+
+    /// Whether this pop-up app has any kept-open window (pinned, or tiled on any workspace — visible or invisible)
+    @MainActor var isPopupKeptOpenOnAnyWorkspace: Bool {
+        Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
+            $0.app.pid == pid && $0.lifeStatus == .alive && $0.isKeptOpenPopup
+        }
+    }
+}
+
 extension MacApp {
     @MainActor var isScratchpadApp: Bool {
         isScratchpadBundleId(rawAppBundleId, in: config.scratchpads)
@@ -61,6 +186,28 @@ extension MacApp {
     @MainActor var scratchpadWindowCandidate: MacWindow? {
         let windows = MacWindow.allWindows.filter { $0.macApp === self && $0.lifeStatus == .alive && !($0.parent is MacosPopupWindowsContainer) }
         return windows.first { $0.windowId == lastFocusedNativeWindowOpaqueId } ?? windows.first
+    }
+
+    @MainActor var pinnedPopupWindowCandidate: MacWindow? {
+        guard !isAppHidden else { return nil }
+        let windows = MacWindow.allWindows.filter {
+            $0.macApp === self && $0.lifeStatus == .alive && $0.scratchpad != nil && $0.isSticky &&
+                !($0.parent is MacosPopupWindowsContainer) && !($0.parent is MacosMinimizedWindowsContainer) &&
+                !($0.parent is MacosFullscreenWindowsContainer)
+        }
+        return windows.first { $0.windowId == lastFocusedNativeWindowOpaqueId } ?? windows.first
+    }
+
+    @MainActor var tiledPopupWindowCandidate: MacWindow? {
+        let windows = MacWindow.allWindows.filter {
+            $0.macApp === self && $0.lifeStatus == .alive && $0.scratchpad != nil &&
+                (($0.parent is TilingContainer && !isAppHidden) || $0.isTiledPopupHiddenForInvisibleWorkspace)
+        }
+        return windows.first { $0.windowId == lastFocusedNativeWindowOpaqueId } ?? windows.first
+    }
+
+    @MainActor var keptOpenPopupWindowCandidate: MacWindow? {
+        pinnedPopupWindowCandidate ?? tiledPopupWindowCandidate
     }
 }
 
@@ -77,15 +224,46 @@ extension Window {
         return config.scratchpads.first { $0.value.appId == appId }.map { ($0.key, $0.value) }
     }
 
+    /// Whether `self` is a tiled pop-up currently hidden only because its workspace is invisible
+    /// (works under both `automatically-unhide-macos-hidden-apps = true` and `false`)
+    @MainActor var isTiledPopupHiddenForInvisibleWorkspace: Bool {
+        guard scratchpad != nil, app.isAppHidden,
+              tiledPopupAppsHiddenForInvisibleWorkspace.contains(app.pid)
+        else { return false }
+        if parent is TilingContainer { return true }
+        if parent is MacosHiddenAppsWindowsContainer, case .macos(prevParentKind: .tilingContainer) = layoutReason {
+            return true
+        }
+        return false
+    }
+
+    /// A pop-up window that is currently kept open temporarily — either pinned (`isSticky`) across workspaces,
+    /// or tiled into a workspace's tiling container
+    @MainActor var isKeptOpenPopup: Bool {
+        guard scratchpad != nil else { return false }
+        if isTiledPopupHiddenForInvisibleWorkspace { return true }
+        guard !app.isAppHidden else { return false }
+        return isSticky || parent is TilingContainer
+    }
+
+    /// A pop-up window that must NOT be auto-hidden right now when focus moves to another app
+    @MainActor var isKeptOpenPopupRightNow: Bool {
+        guard scratchpad != nil, lifeStatus == .alive, !app.isAppHidden else { return false }
+        if isSticky { return true }
+        return parent is TilingContainer && nodeWorkspace?.isVisible == true
+    }
+
     /// A hidden pop-up stays in the workspace where it was last shown, but it isn't on that workspace for the user: it's
     /// shown over whichever workspace is focused when it's summoned
     @MainActor var isHiddenPopup: Bool {
         guard scratchpad != nil else { return false }
         return switch parent {
-            case is MacosHiddenAppsWindowsContainer: true
+            case is MacosHiddenAppsWindowsContainer: !isTiledPopupHiddenForInvisibleWorkspace
             // With automatically-unhide-macos-hidden-apps, windows of hidden apps stay in their workspace container
-            // (floating or manually tiled)
-            case is FloatingWindowsContainer, is TilingContainer: app.isAppHidden
+            // (floating or manually tiled). A tiled pop-up hidden only because its workspace is invisible still
+            // belongs to that workspace and unhides automatically when the workspace becomes visible again
+            case is FloatingWindowsContainer: app.isAppHidden
+            case is TilingContainer: app.isAppHidden && !isTiledPopupHiddenForInvisibleWorkspace
             default: false
         }
     }
@@ -137,6 +315,57 @@ enum PopupFrame {
         }
 }
 
+/// Moves a pinned pop-up window (and any non-minimized, non-fullscreen siblings of the same app) to `workspace`
+/// while preserving `isSticky = true`
+@MainActor func bindPinnedPopupToWorkspace(_ window: Window, to workspace: Workspace) {
+    for sibling in siblingScratchpadWindows(of: window) {
+        if sibling.nodeWorkspace != workspace || !sibling.isFloating {
+            sibling.bindAsFloatingWindow(to: workspace)
+        }
+        sibling.isSticky = true
+    }
+    if window.nodeWorkspace != workspace || !window.isFloating {
+        window.bindAsFloatingWindow(to: workspace)
+    }
+    window.isSticky = true
+}
+
+/// Returns a temporarily kept-open pop-up app (pinned or tiled) back to normal pop-up mode without editing config.
+/// If another app is currently focused, hides the pop-up right away
+@MainActor func returnKeptOpenPopupToPopupMode(pid: pid_t) {
+    clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
+    let windows = Workspace.all
+        .flatMap(\.allLeafWindowsRecursive)
+        .filter { $0.app.pid == pid && $0.lifeStatus == .alive && $0.scratchpad != nil }
+    guard !windows.isEmpty else { return }
+    let app = windows[0].app
+    for window in windows {
+        window.isSticky = false
+        if window.parent is TilingContainer, let workspace = window.nodeWorkspace {
+            window.bindAsFloatingWindow(to: workspace)
+            if !restorePreTilingPopupFrame(window, in: workspace), let size = window.lastFloatingSize {
+                window.setAxFrame(nil, size)
+            }
+        } else if window.parent is MacosHiddenAppsWindowsContainer, case .macos(prevParentKind: .tilingContainer) = window.layoutReason {
+            window.layoutReason = .macos(prevParentKind: .floatingWindowsContainer)
+            window.prevTilingSlot = nil
+        }
+    }
+    eventLog("Pop-up \(app.displayName) returned to pop-up mode")
+    if globalFocus.windowOrNil?.app.pid != pid {
+        if let macApp = app as? MacApp, !macApp.isAppHidden {
+            _ = hidePopupApp(macApp, reason: "returned to pop-up")
+        }
+    } else {
+        PopupStatusHud.shared.show(
+            symbol: "rectangle.center.inset.filled",
+            title: "\(app.displayName) back to pop-up",
+            subtitle: "Auto-hides when you switch away",
+            on: globalFocus.workspace.workspaceMonitorInfo,
+        )
+    }
+}
+
 /// Moves non-minimized, non-fullscreen sibling windows of `window`'s pop-up app to `workspace` so macOS's app-wide
 /// show/hide never leaves a sibling behind on an invisible workspace
 @MainActor func moveSiblingScratchpadWindows(
@@ -144,6 +373,7 @@ enum PopupFrame {
     _ scratchpad: Scratchpad,
     to workspace: Workspace,
     reposition: Bool = true,
+    keepSticky: Bool = false,
 ) {
     let name = window.namedScratchpad?.name
     let area = workspace.workspaceMonitorInfo.visibleRect
@@ -155,6 +385,7 @@ enum PopupFrame {
         if sibling.nodeWorkspace != workspace || !sibling.isFloating {
             moveScratchpadWindow(sibling, to: workspace)
         }
+        if keepSticky { sibling.isSticky = true }
         if let name, popupConfigSizes[sibling.windowId] == nil {
             popupConfigSizes[sibling.windowId] = (name, scratchpad.appId, scratchpad.widthPercent, scratchpad.heightPercent)
         }
@@ -173,6 +404,7 @@ enum PopupFrame {
 /// Takes the pop-up's window (and any non-minimized sibling windows of the same app) to the focused workspace,
 /// see: PopupFrame. A window whose frame isn't known goes to the middle at its size from the config
 @MainActor func summonScratchpadWindow(_ window: Window, _ scratchpad: Scratchpad, to workspace: Workspace, frame: PopupFrame = .kept) {
+    clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
     let name = window.namedScratchpad?.name
     let frame = popupFrameToShow(window, name, scratchpad, asked: frame)
     forgetStalePopupWindows()
@@ -211,6 +443,9 @@ enum PopupFrame {
 @MainActor func forgetStalePopupWindows() {
     popupConfigSizes = popupConfigSizes.filter { windowId, last in
         Window.get(byId: windowId) != nil && config.scratchpads[last.name]?.appId == last.appId
+    }
+    preTilingPopupFrames = preTilingPopupFrames.filter { windowId, _ in
+        Window.get(byId: windowId)?.scratchpad != nil
     }
 }
 
@@ -303,10 +538,14 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     if isUnitTest || config.scratchpads.isEmpty { return }
     for window in MacWindow.allWindows {
         guard window.scratchpad != nil, window.lifeStatus == .alive, let workspace = window.nodeWorkspace else { continue }
+        // Don't disturb a pop-up that was already known and intentionally kept open (pinned or tiled)
+        if window.isSticky || (window.parent is TilingContainer && popupConfigSizes[window.windowId] != nil) {
+            continue
+        }
         if !window.isFloating && window.windowParentCases?.kind == .tilingContainer {
             moveScratchpadWindow(window, to: workspace)
         }
-        if !window.macApp.nsApp.isActive && !window.macApp.isAppHidden {
+        if !window.macApp.nsApp.isActive && !window.macApp.isAppHidden && !window.macApp.isPopupKeptOpen {
             window.macApp.hideApp()
         }
     }
@@ -367,7 +606,14 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
     now: ContinuousClock.Instant = .now,
 ) -> LiveFocus? {
     clearCachedNativeFocus(forPid: pid)
-    guard !wasAlreadyHiddenByAeroSpace, let workspace = focusedWorkspace else { return nil }
+    guard !wasAlreadyHiddenByAeroSpace else { return nil }
+    // Explicit user hide (Cmd-H / Dock Hide): drop temporary keep-open state so the hidden pop-up isn't stuck pinned
+    // or treated as only workspace-hidden
+    clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
+    for window in Workspace.all.flatMap(\.allLeafWindowsRecursive) where window.app.pid == pid && window.scratchpad != nil {
+        window.isSticky = false
+    }
+    guard let workspace = focusedWorkspace else { return nil }
     let nextFocus = updateFocusAfterDismissingPopup(
         workspace: workspace,
         dismissedPid: pid,
@@ -385,10 +631,15 @@ struct HidePopupResult {
 
 /// Hides a single pop-up app, remembering its resized frame and logging why. Distinguishes whether the hide succeeded
 /// from whether the app was active when hidden
-@MainActor func hidePopupApp(_ app: MacApp, reason: String) -> HidePopupResult {
+@MainActor func hidePopupApp(_ app: MacApp, reason: String, forInvisibleTiledWorkspace: Bool = false) -> HidePopupResult {
     guard !app.isAppHidden else { return HidePopupResult(didHide: false, wasActive: false) }
     let wasActive = app.nsApp.isActive
     guard app.hideApp() else { return HidePopupResult(didHide: false, wasActive: false) }
+    if forInvisibleTiledWorkspace {
+        markTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
+    } else {
+        clearTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
+    }
     clearCachedNativeFocus(forPid: app.pid)
     clearRecentlyLaunchedScratchpadApp(app.rawAppBundleId)
     rememberScratchpadSize(appId: app.rawAppBundleId)
@@ -418,7 +669,7 @@ struct HidePopupResult {
 ) -> (hidAny: Bool, activePids: Set<pid_t>) {
     var hidAny = false
     var activePids: Set<pid_t> = []
-    for other in MacApp.allAppsMap.values where other.pid != pid && !excludingPids.contains(other.pid) && other.isScratchpadApp && !other.isAppHidden {
+    for other in MacApp.allAppsMap.values where other.pid != pid && !excludingPids.contains(other.pid) && other.isScratchpadApp && !other.isAppHidden && !other.isPopupKeptOpen {
         let result = hidePopupApp(other, reason: reason)
         if result.didHide {
             hidAny = true
@@ -456,21 +707,31 @@ func shouldHidePopupsOnAppActivation(
 /// 2. Focusing another app hides any unhidden scratchpad apps ("click away")
 @MainActor func onNativeFocusChangedForScratchpads(from prevNativeFocused: Window?, to nativeFocused: Window?) {
     if let nativeFocused, let scratchpad = nativeFocused.scratchpad {
+        clearTiledPopupHiddenForInvisibleWorkspace(pid: nativeFocused.app.pid)
         if let macApp = nativeFocused.app as? MacApp, macApp.isAppHidden {
             macApp.setOptimisticHidden(false, ttl: .milliseconds(250))
         }
-        let workspace = globalFocus.workspace
-        // Already shown here, where it stays. Unless it wasn't shown as the pop-up yet, its size was set since, it's in
-        // the corner, or a sibling window of the same pop-up app is still on another workspace or in the corner
-        let siblingsInPlace = siblingScratchpadWindows(of: nativeFocused).allSatisfy {
-            $0.isFloating && $0.nodeWorkspace == workspace && ($0 as? MacWindow)?.isHiddenInCorner != true
-        }
-        let isInPlace = nativeFocused.isFloating && nativeFocused.nodeWorkspace == workspace &&
-            (nativeFocused as? MacWindow)?.isHiddenInCorner != true &&
-            siblingsInPlace &&
-            popupFrameToShow(nativeFocused, nativeFocused.namedScratchpad?.name, scratchpad, asked: .kept) == .kept
-        if !isInPlace {
-            summonScratchpadWindow(nativeFocused, scratchpad, to: workspace)
+        if nativeFocused.isSticky || nativeFocused.app.hasPinnedPopupWindow {
+            // Keep pinned pop-up open in place without stripping `isSticky`
+            if nativeFocused.nodeWorkspace?.isVisible != true {
+                bindPinnedPopupToWorkspace(nativeFocused, to: globalFocus.workspace)
+            }
+        } else if nativeFocused.parent is TilingContainer || nativeFocused.app.tiledPopupWindow != nil {
+            // Keep temporarily tiled pop-up in its workspace tiling container
+        } else {
+            let workspace = globalFocus.workspace
+            // Already shown here, where it stays. Unless it wasn't shown as the pop-up yet, its size was set since, it's in
+            // the corner, or a sibling window of the same pop-up app is still on another workspace or in the corner
+            let siblingsInPlace = siblingScratchpadWindows(of: nativeFocused).allSatisfy {
+                $0.isFloating && $0.nodeWorkspace == workspace && ($0 as? MacWindow)?.isHiddenInCorner != true
+            }
+            let isInPlace = nativeFocused.isFloating && nativeFocused.nodeWorkspace == workspace &&
+                (nativeFocused as? MacWindow)?.isHiddenInCorner != true &&
+                siblingsInPlace &&
+                popupFrameToShow(nativeFocused, nativeFocused.namedScratchpad?.name, scratchpad, asked: .kept) == .kept
+            if !isInPlace {
+                summonScratchpadWindow(nativeFocused, scratchpad, to: workspace)
+            }
         }
     }
     if let nativeFocused, let focusedApp = nativeFocused.app as? MacApp {

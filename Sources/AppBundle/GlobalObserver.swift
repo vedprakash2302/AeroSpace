@@ -39,6 +39,7 @@ enum GlobalObserver {
         guard let pid = nsApp?.processIdentifier else { return }
         switch name {
             case NSWorkspace.didActivateApplicationNotification:
+                clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
                 MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
                 if nsApp?.bundleIdentifier != lockScreenAppBundleId, nsApp?.activationPolicy == .regular {
                     noteAppActivatedForFallbackSuppression(pid: pid)
@@ -71,10 +72,13 @@ enum GlobalObserver {
                 }
                 focusedBorderAppState.appHidden(pid)
             case NSWorkspace.didUnhideApplicationNotification:
+                clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
                 MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
                 clearSuppressedFallback(forUnhiddenPid: pid)
                 focusedBorderAppState.appUnhidden(pid)
-            case NSWorkspace.didTerminateApplicationNotification: focusedBorderAppState.appTerminated(pid)
+            case NSWorkspace.didTerminateApplicationNotification:
+                clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
+                focusedBorderAppState.appTerminated(pid)
             default: break
         }
     }

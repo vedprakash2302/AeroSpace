@@ -18,13 +18,33 @@ struct FocusAppCommand: Command {
         }
         let pid = nsApp.processIdentifier
         if let scratchpad = config.scratchpads.values.first(where: { $0.appId == nsApp.bundleIdentifier }) {
-            guard let window = (try? await MacApp.getOrRegister(nsApp))?.scratchpadWindowCandidate else {
+            guard let macApp = try? await MacApp.getOrRegister(nsApp),
+                  let window = macApp.keptOpenPopupWindowCandidate ?? macApp.scratchpadWindowCandidate
+            else {
                 markScratchpadAppLaunched(scratchpad.appId)
                 MacApp.activateNow(nsApp) // Let the app open a window
                 return .succ
             }
             clearSuppressedFallbackAfterPopupHide()
             resetClosedWindowsCache()
+            if window.isKeptOpenPopup {
+                clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
+                if macApp.isAppHidden {
+                    guard macApp.unhideApp() else {
+                        return .fail(io.err("Failed to unhide '\(query)'"))
+                    }
+                    if !config.automaticallyUnhideMacosHiddenApps {
+                        try? await syncWindowsOfApp(pid: pid, isHidden: false)
+                    }
+                }
+                if window.isSticky && window.nodeWorkspace?.isVisible != true {
+                    bindPinnedPopupToWorkspace(window, to: globalFocus.workspace)
+                }
+                let focusBefore = globalFocus.windowOrNil
+                _ = window.focusWindow()
+                if focusBefore == globalFocus.windowOrNil && !nsApp.isActive { window.nativeFocus() }
+                return .succ
+            }
             guard await showScratchpadWindow(window, scratchpad, to: globalFocus.workspace) else {
                 return .fail(io.err("Failed to unhide '\(query)'"))
             }

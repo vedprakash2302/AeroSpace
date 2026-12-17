@@ -76,6 +76,8 @@ func setUpWorkspacesForTests() {
     closedTiles = [:]
     resetLastNonPopupFocusedWindows()
     clearSuppressedFallbackAfterPopupHide()
+    resetTiledPopupHiddenForInvisibleWorkspace()
+    resetPreTilingPopupFrames()
 
     global_layoutForNextDetectedWindow = nil
 }

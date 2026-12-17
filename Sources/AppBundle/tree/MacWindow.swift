@@ -354,8 +354,21 @@ func runOnWindowDetected(ifConventional window: Window) async {
         case .tilingContainer, .floatingWindowsContainer, .macosMinimizedWindowsContainer,
              .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer:
             if let scratchpad = window.scratchpad { // Scratchpad apps don't participate in on-window-detected callbacks
-                summonScratchpadWindow(window, scratchpad, to: globalFocus.workspace, frame: .configured)
+                if window.app.hasPinnedPopupWindow {
+                    // App is temporarily pinned open: float the new window on the focused workspace and keep it pinned
+                    window.bindAsFloatingWindow(to: globalFocus.workspace)
+                    window.isSticky = true
+                    return
+                }
+                if let tiledWorkspace = window.app.tiledPopupWindow?.nodeWorkspace {
+                    // App is temporarily tiled: keep the tiled sibling intact and float this extra window beside it
+                    window.bindAsFloatingWindow(to: tiledWorkspace)
+                    if tiledWorkspace.isVisible { return }
+                } else {
+                    summonScratchpadWindow(window, scratchpad, to: globalFocus.workspace, frame: .configured)
+                }
                 if let app = window.app as? MacApp,
+                   !app.isPopupKeptOpen,
                    shouldHideDetectedPopup(
                        isStartup: isStartup,
                        isActive: app.nsApp.isActive,
@@ -372,7 +385,7 @@ func runOnWindowDetected(ifConventional window: Window) async {
                         Task.startUnstructured { @MainActor in
                             try await Task.sleep(for: .milliseconds(500))
                             guard TrayMenuModel.shared.isEnabled, !app.nsApp.isTerminated, app.isScratchpadApp,
-                                  !app.isAppHidden,
+                                  !app.isAppHidden, !app.isPopupKeptOpen,
                                   shouldHideDetectedPopup(
                                       isStartup: false,
                                       isActive: app.nsApp.isActive,
