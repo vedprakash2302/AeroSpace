@@ -168,14 +168,16 @@ struct ScratchpadCommand: Command {
     return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
 }
 
-/// PIDs of pop-up apps currently kept open (pinned anywhere, or tiled on a visible workspace), computed in one O(W) pass
+/// PIDs of pop-up apps currently kept open (pinned anywhere, or tiled on a visible workspace), computed in one O(W) pass.
+/// Non-dead windows in `MacosFullscreenWindowsContainer` count even when `.invisible` (on another macOS Space)
+/// so switching Spaces and activating another app never auto-hides a kept-open fullscreen pop-up
 @MainActor func keptOpenPopupPidsRightNow() -> Set<pid_t> {
     guard !config.scratchpads.isEmpty else { return [] }
     var pids: Set<pid_t> = []
     for workspace in Workspace.all {
         let isVisible = workspace.isVisible
         for window in workspace.allLeafWindowsRecursive
-            where window.lifeStatus == .alive && window.scratchpad != nil && !window.app.isAppHidden
+            where window.isPresentForPopupKeepOpen && window.scratchpad != nil && !window.app.isAppHidden
         {
             if window.isSticky || (isVisible && (window.parent is TilingContainer || window.isTemporarilyTiledPopupInNativeFullscreen)) {
                 pids.insert(window.app.pid)
@@ -229,7 +231,7 @@ extension AbstractApp {
     @MainActor var isPopupKeptOpenOnAnyWorkspace: Bool {
         guard !config.scratchpads.isEmpty else { return false }
         return Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
-            $0.app.pid == pid && $0.lifeStatus == .alive && $0.isKeptOpenPopup
+            $0.app.pid == pid && $0.isPresentForPopupKeepOpen && $0.isKeptOpenPopup
         }
     }
 }
@@ -340,9 +342,15 @@ extension Window {
         return isSticky || parent is TilingContainer || isTemporarilyTiledPopupInNativeFullscreen
     }
 
+    /// Whether `self` counts as present for pop-up keep-open tracking (alive, or a non-dead native-fullscreen window
+    /// currently `.invisible` on another macOS Space)
+    @MainActor var isPresentForPopupKeepOpen: Bool {
+        lifeStatus == .alive || (lifeStatus == .invisible && parent is MacosFullscreenWindowsContainer)
+    }
+
     /// A pop-up window that must NOT be auto-hidden right now when focus moves to another app
     @MainActor var isKeptOpenPopupRightNow: Bool {
-        guard scratchpad != nil, lifeStatus == .alive, !app.isAppHidden else { return false }
+        guard scratchpad != nil, isPresentForPopupKeepOpen, !app.isAppHidden else { return false }
         if isSticky { return true }
         return (parent is TilingContainer || isTemporarilyTiledPopupInNativeFullscreen) && nodeWorkspace?.isVisible == true
     }
@@ -486,13 +494,17 @@ enum PopupFrame {
     }
 }
 
-/// Clears `isSticky` on any native-fullscreen windows of `pid` without moving them out of fullscreen
-@MainActor func clearStickyOnFullscreenPopupWindows(pid: pid_t) {
+/// Updates temporary pin/tile state on native-fullscreen windows of `pid` without moving them out of fullscreen
+@MainActor func resetFullscreenPopupWindows(pid: pid_t, clearSticky: Bool, clearTilingLayout: Bool) {
     for window in Workspace.all.flatMap(\.allLeafWindowsRecursive)
         where window.app.pid == pid && window.lifeStatus != .dead && window.scratchpad != nil
             && window.parent is MacosFullscreenWindowsContainer
     {
-        window.isSticky = false
+        if clearSticky { window.isSticky = false }
+        if clearTilingLayout {
+            clearTemporarilyTiledPopup(window.windowId)
+            normalizeUnconventionalPopupReturnLayout(window)
+        }
     }
 }
 
@@ -980,7 +992,7 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
     guard !config.scratchpads.isEmpty else { return false }
     return Workspace.all.contains { workspace in
         !workspace.isVisible && workspace.allLeafWindowsRecursive.contains {
-            $0.app.pid == app.pid && $0.lifeStatus == .alive && $0.scratchpad != nil && (
+            $0.app.pid == app.pid && $0.isPresentForPopupKeepOpen && $0.scratchpad != nil && (
                 $0.parent is TilingContainer
                     || $0.isTemporarilyTiledPopupInFullscreenContainer
                     || $0.isTiledPopupHiddenForInvisibleWorkspace

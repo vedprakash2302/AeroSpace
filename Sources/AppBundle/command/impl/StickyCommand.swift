@@ -67,9 +67,10 @@ struct StickyCommand: Command {
             }
             if newState {
                 resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: true)
+                resetFullscreenPopupWindows(pid: window.app.pid, clearSticky: false, clearTilingLayout: true)
             } else {
                 resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
-                clearStickyOnFullscreenPopupWindows(pid: window.app.pid)
+                resetFullscreenPopupWindows(pid: window.app.pid, clearSticky: true, clearTilingLayout: false)
             }
             if newState { window.markAsMostRecentChild() }
             eventLog("Pop-up \(window.logDescription) \(newState ? "pinned open" : "unpinned")")

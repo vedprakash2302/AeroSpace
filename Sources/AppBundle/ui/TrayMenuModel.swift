@@ -91,7 +91,7 @@ enum AxPermissionStatus: Equatable {
         items.insert(mode, at: 0)
     }
     var keptByPid: [pid_t: KeptOpenPopupViewModel] = [:]
-    for window in Workspace.all.flatMap(\.allLeafWindowsRecursive) where window.lifeStatus == .alive && window.isKeptOpenPopup {
+    for window in Workspace.all.flatMap(\.allLeafWindowsRecursive) where window.isPresentForPopupKeepOpen && window.isKeptOpenPopup {
         let pid = window.app.pid
         let existing = keptByPid[pid]
         let isPinned = window.isSticky || existing?.isPinned == true

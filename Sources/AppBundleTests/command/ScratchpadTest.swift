@@ -2118,10 +2118,62 @@ struct ScratchpadTest {
         enterMacOsNativeUnconventionalState(window: fullscreenSibling, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
 
         resetMinimizedPopupWindows(pid: TestApp.shared.pid, clearTilingLayout: false)
-        clearStickyOnFullscreenPopupWindows(pid: TestApp.shared.pid)
+        resetFullscreenPopupWindows(pid: TestApp.shared.pid, clearSticky: true, clearTilingLayout: false)
         #expect(!minimizedSibling.isSticky)
         #expect(!fullscreenSibling.isSticky)
         #expect(minimizedSibling.parent is MacosMinimizedWindowsContainer)
         #expect(fullscreenSibling.parent is MacosFullscreenWindowsContainer)
+    }
+
+    @Test func testInvisibleNativeFullscreenPinnedPopupRetainsHideExemptionAcrossSpaces() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let editor = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        edge.isSticky = true
+        enterMacOsNativeUnconventionalState(window: edge, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+
+        // Switching back to the desktop Space causes AX to mark the native-fullscreen window `.invisible`:
+        // its PID must stay in `keptOpenPopupPidsRightNow()` so activating another app never auto-hides it
+        edge.lifeStatus = .invisible
+        _ = editor.focusWindow()
+        #expect(keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+        #expect(edge.isKeptOpenPopupRightNow)
+        #expect(TestApp.shared.isPopupKeptOpen)
+        #expect(TestApp.shared.isPopupKeptOpenOnAnyWorkspace)
+
+        // Once closed (`.dead`), it no longer exempts the app
+        edge.lifeStatus = .dead
+        #expect(!keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+    }
+
+    @Test func testPinningSiblingNormalizesFullscreenFormerTileReturnLayout() async throws {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let windowA = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
+        let windowB = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = windowA.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: windowA, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        assertEquals(windowA.layoutReason, .macos(prevParentKind: .tilingContainer))
+        #expect(isTemporarilyTiledPopup(windowA.windowId))
+
+        // Pinning floating sibling B clears A's tile marker and normalizes A's return layout without removing A from fullscreen
+        _ = windowB.focusWindow()
+        _ = await parseCommand("sticky on").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(windowB.isSticky)
+        #expect(windowA.parent is MacosFullscreenWindowsContainer)
+        #expect(!isTemporarilyTiledPopup(windowA.windowId))
+        assertEquals(windowA.layoutReason, .macos(prevParentKind: .floatingWindowsContainer))
+        #expect(windowA.prevTilingSlot == nil)
+
+        // Unpinning B before A exits fullscreen means A returns floating (not re-tiled) upon exiting fullscreen
+        _ = await parseCommand("sticky off").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        if case .macos(let prevKind) = windowA.layoutReason {
+            try await exitMacOsNativeUnconventionalState(window: windowA, prevParentKind: prevKind, workspace: workspace, .nonCancellable)
+        }
+        #expect(windowA.isFloating)
+        #expect(!windowA.isSticky)
+        #expect(!TestApp.shared.isPopupKeptOpen)
     }
 }

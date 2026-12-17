@@ -343,7 +343,7 @@ final class WindowPanelState: ObservableObject {
                         sibling.isSticky = false
                     }
                     resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
-                    clearStickyOnFullscreenPopupWindows(pid: window.app.pid)
+                    resetFullscreenPopupWindows(pid: window.app.pid, clearSticky: true, clearTilingLayout: false)
                 }
             }
             for (name, pad) in config.scratchpads where pad.appId == app.appId {
