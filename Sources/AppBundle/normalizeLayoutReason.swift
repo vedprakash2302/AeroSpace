@@ -114,7 +114,9 @@ import Common
 /// minimized, native fullscreen), remembering where it was so that ``exitMacOsNativeUnconventionalState`` can put it back
 @MainActor func enterMacOsNativeUnconventionalState(window: Window, container: NonLeafTreeNodeObject, adaptiveWeight: CGFloat) {
     guard let parent = window.windowParentCases else { return }
-    if container === macosMinimizedWindowsContainer, let workspace = window.nodeWorkspace {
+    let workspaceBefore = window.nodeWorkspace
+    let prevMru = container is MacosHiddenAppsWindowsContainer ? workspaceBefore?.mostRecentWindowInMruOrder : nil
+    if container === macosMinimizedWindowsContainer, let workspace = workspaceBefore {
         window.workspaceBeforeMinimized = workspace.name
     }
     switch parent.kind {
@@ -128,6 +130,10 @@ import Common
             }
     }
     window.bind(to: container, adaptiveWeight: adaptiveWeight, index: INDEX_BIND_LAST)
+    // Hiding a window into the hidden-apps container must not promote it above the workspace's actually focused window
+    if let prevMru, prevMru !== window, prevMru.nodeWorkspace == workspaceBefore {
+        prevMru.markAsMostRecentChild()
+    }
 }
 
 @MainActor func exitMacOsNativeUnconventionalState(
@@ -136,6 +142,8 @@ import Common
     workspace: Workspace,
     _ cm: CancellationMode,
 ) async throws {
+    let wasHiddenAppContainer = window.parent is MacosHiddenAppsWindowsContainer
+    let prevMru = wasHiddenAppContainer ? workspace.mostRecentWindowInMruOrder : nil
     window.layoutReason = .standard
     window.workspaceBeforeMinimized = nil
     let prevTilingSlot = window.prevTilingSlot
@@ -156,6 +164,9 @@ import Common
                 break
             }
             try await window.relayoutWindow(on: workspace, cm)
+    }
+    if let prevMru, prevMru !== window, prevMru.nodeWorkspace == workspace {
+        prevMru.markAsMostRecentChild()
     }
 }
 

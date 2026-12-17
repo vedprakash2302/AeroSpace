@@ -458,14 +458,16 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
         }
     }
     let focusedAppPid = globalFocus.windowOrNil?.app.pid
+    let keptOpenPopupPids = keptOpenPopupPidsRightNow()
     let isHidingWindows = Workspace.all.contains { workspace in
         !workspace.isVisible && workspace.allLeafWindowsRecursive.contains {
-            switch actionForWindowOnInvisibleWorkspace(
+            let isScratchpad = $0.scratchpad != nil
+            return switch actionForWindowOnInvisibleWorkspace(
                 isInHiddenAppsContainer: $0.parent is MacosHiddenAppsWindowsContainer,
                 isAppHidden: $0.app.isAppHidden,
-                isScratchpad: $0.scratchpad != nil,
+                isScratchpad: isScratchpad,
                 isFocusedApp: focusedAppPid == $0.app.pid,
-                isPopupKeptOpen: $0.app.isPopupKeptOpen,
+                isPopupKeptOpen: isScratchpad && keptOpenPopupPids.contains($0.app.pid),
             ) {
                 case .skip: false
                 case .hidePopupApp: true
@@ -578,18 +580,20 @@ private func hideWindowsOfInvisibleWorkspaces(
     expectedFocusWindowId: OpaqueWindowId?,
 ) async throws -> Set<pid_t> {
     let focusedAppPid = globalFocus.windowOrNil?.app.pid
+    let keptOpenPopupPids = keptOpenPopupPidsRightNow()
     var toHide: [(window: MacWindow, corner: OptimalHideCorner)] = []
     var popupsToHide: [MacWindow] = []
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
         for node in workspace.allLeafWindowsRecursive {
             let window = node as! MacWindow // todo as!
+            let isScratchpad = window.scratchpad != nil
             switch actionForWindowOnInvisibleWorkspace(
                 isInHiddenAppsContainer: window.parent is MacosHiddenAppsWindowsContainer,
                 isAppHidden: window.macApp.isAppHidden,
-                isScratchpad: window.scratchpad != nil,
+                isScratchpad: isScratchpad,
                 isFocusedApp: focusedAppPid == window.app.pid,
-                isPopupKeptOpen: window.macApp.isPopupKeptOpen,
+                isPopupKeptOpen: isScratchpad && keptOpenPopupPids.contains(window.app.pid),
             ) {
                 case .skip: break
                 case .hidePopupApp:
@@ -631,27 +635,24 @@ private func hideWindowsOfInvisibleWorkspaces(
     // Revalidate after the await loop above in case another session summoned or focused the pop-up meanwhile, and
     // deduplicate by PID only after a live window passes validation
     let currentFocusedAppPid = globalFocus.windowOrNil?.app.pid
+    let currentKeptOpenPopupPids = keptOpenPopupPidsRightNow()
     var hiddenPopupPids: Set<pid_t> = []
     var hiddenActivePopupPids: Set<pid_t> = []
     for window in popupsToHide {
         let app = window.macApp
+        let isScratchpad = window.scratchpad != nil
         guard !hiddenPopupPids.contains(app.pid),
               window.lifeStatus == .alive,
               let currentWorkspace = window.nodeWorkspace, !currentWorkspace.isVisible,
               actionForWindowOnInvisibleWorkspace(
                   isInHiddenAppsContainer: window.parent is MacosHiddenAppsWindowsContainer,
                   isAppHidden: app.isAppHidden,
-                  isScratchpad: window.scratchpad != nil,
+                  isScratchpad: isScratchpad,
                   isFocusedApp: currentFocusedAppPid == app.pid,
-                  isPopupKeptOpen: app.isPopupKeptOpen,
+                  isPopupKeptOpen: isScratchpad && currentKeptOpenPopupPids.contains(app.pid),
               ) == .hidePopupApp
         else { continue }
-        let hasTiledWindow = app.tiledPopupWindow != nil
-        let result = hidePopupApp(
-            app,
-            reason: "workspace \(currentWorkspace.name) is not visible",
-            forInvisibleTiledWorkspace: hasTiledWindow,
-        )
+        let result = hidePopupApp(app, reason: "workspace \(currentWorkspace.name) is not visible")
         if result.didHide {
             hiddenPopupPids.insert(app.pid)
             if result.wasActive { hiddenActivePopupPids.insert(app.pid) }

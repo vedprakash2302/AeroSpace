@@ -89,6 +89,7 @@ struct LayoutCommand: Command {
                             return .fail(io.err(bugPrompt()))
                         }
                         if window.scratchpad != nil {
+                            markTemporarilyTiledPopup(window.windowId)
                             eventLog("Pop-up \(window.logDescription) tiled on workspace \(workspace.name)")
                             if isInteractiveUserAction {
                                 PopupStatusHud.shared.show(
@@ -107,6 +108,7 @@ struct LayoutCommand: Command {
                 let wasTiledPopup = window.scratchpad != nil && window.parent is TilingContainer
                 if window.scratchpad != nil {
                     clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+                    clearTemporarilyTiledPopup(window.windowId)
                 }
                 window.bindAsFloatingWindow(to: workspace)
                 if wasTiledPopup {

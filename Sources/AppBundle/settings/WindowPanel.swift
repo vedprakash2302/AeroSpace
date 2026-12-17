@@ -185,6 +185,7 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var isSticky = false
     @Published private(set) var isFullscreen = false
     @Published private(set) var isPopupApp = false
+    @Published private(set) var appHasKeptOpenPopup = false
     /// The app's pop-up in the config. See: isPopupApp
     var popupName: String? { SettingsModel.shared.doc.scratchpadName(appId: app.appId) }
     /// When the panel opened, so that remembering doesn't change what the checkbox says
@@ -220,6 +221,7 @@ final class WindowPanelState: ObservableObject {
         isSticky = window.isSticky
         isFullscreen = window.isFullscreen || isFilledFloatingWindow(window)
         extraWindow = window.extraWindow
+        appHasKeptOpenPopup = isPopupApp && window.app.isPopupKeptOpenOnAnyWorkspace
     }
 
     /// Docked as a call, or another window of the app whose title says it's a call. The main window never is
@@ -265,7 +267,7 @@ final class WindowPanelState: ObservableObject {
 
     func perform(_ action: Action) async {
         if case .placement(let placement) = action, placement == .popup || isPopupApp {
-            if placement == .popup && isPopupApp && (isTemporarilyPinnedPopup || isTemporarilyTiledPopup) {
+            if placement == .popup && isPopupApp && (isTemporarilyPinnedPopup || isTemporarilyTiledPopup || appHasKeptOpenPopup) {
                 let windowId = windowId
                 if let token = RunSessionGuard.isServerEnabled, let pid = Window.get(byId: windowId)?.app.pid {
                     try? await runLightSession(.menuBarButton, token) {
@@ -500,7 +502,12 @@ private struct WindowPanelView: View {
             Divider().opacity(0.5)
 
             if state.isPopupApp, let name = state.popupName {
-                PopupSizeControls(model: SettingsModel.shared, name: name, windowId: state.windowId)
+                PopupSizeControls(
+                    model: SettingsModel.shared,
+                    name: name,
+                    windowId: state.windowId,
+                    isTiled: state.isTemporarilyTiledPopup,
+                )
             }
 
             AppShortcutRow(model: SettingsModel.shared, app: state.app, isPopup: state.isPopupApp)
@@ -559,15 +566,24 @@ private struct WindowPanelView: View {
     }
 }
 
-/// The size of the app's pop-up. The pop-up on the screen follows
+/// The size of the app's pop-up. The pop-up on the screen follows (without cancelling pin or tile keep-open state)
 private struct PopupSizeControls: View {
     @ObservedObject var model: SettingsModel
     let name: String
     let windowId: OpaqueWindowId
+    let isTiled: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Pop-up size").font(.callout.weight(.semibold))
+            HStack {
+                Text("Pop-up size").font(.callout.weight(.semibold))
+                if isTiled {
+                    Spacer()
+                    Text("Applies when floating")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             PopupSizeSlider(title: "Width", value: binding(\.widthPercent))
             PopupSizeSlider(title: "Height", value: binding(\.heightPercent))
         }
@@ -590,7 +606,7 @@ private struct PopupSizeControls: View {
                 model.edit { $0.setScratchpad(name, pad) }
                 config.scratchpads[name] = pad // Until the saved config is reloaded
                 if let window = Window.get(byId: windowId), let workspace = window.nodeWorkspace {
-                    summonScratchpadWindow(window, pad, to: workspace, frame: .resized)
+                    resizeScratchpadWindowInPlace(window, to: pad, in: workspace)
                 }
             },
         )

@@ -46,8 +46,10 @@ struct StickyCommand: Command {
         window.isSticky = newState
         if window.scratchpad != nil {
             clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+            if newState { clearTemporarilyTiledPopup(window.windowId) }
             for sibling in siblingScratchpadWindows(of: window) {
                 if newState {
+                    clearTemporarilyTiledPopup(sibling.windowId)
                     if sibling.parent is TilingContainer || sibling.nodeWorkspace != target.workspace {
                         sibling.bindAsFloatingWindow(to: target.workspace)
                     }

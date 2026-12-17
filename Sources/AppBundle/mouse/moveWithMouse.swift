@@ -64,7 +64,7 @@ func moveFloatingWindow(_ window: Window, to targetWorkspace: Workspace) {
     guard targetWorkspace != window.nodeWorkspace else { return }
     let wasFocused = globalFocus.windowOrNil == window
     if let scratchpad = window.scratchpad {
-        moveSiblingScratchpadWindows(of: window, scratchpad, to: targetWorkspace, reposition: true)
+        moveSiblingScratchpadWindows(of: window, scratchpad, to: targetWorkspace, reposition: true, keepSticky: window.isSticky)
     }
     window.bindAsFloatingWindow(to: targetWorkspace)
     if wasFocused {

@@ -68,6 +68,15 @@ extension TreeNode {
         self as? Window ?? mostRecentChild?.mostRecentWindowRecursive
     }
 
+    /// Most recently used window under this node, skipping empty containers (e.g. a lazily created hidden-apps container)
+    var mostRecentWindowInMruOrder: Window? {
+        if let window = self as? Window { return window }
+        for child in _mruChildren {
+            if let window = child.mostRecentWindowInMruOrder { return window }
+        }
+        return nil
+    }
+
     /// Most recently used window under this node, skipping hidden pop-ups so switching to a workspace never unhides a
     /// pop-up the user didn't summon
     @MainActor var mostRecentNonHiddenPopupWindowRecursive: Window? {
