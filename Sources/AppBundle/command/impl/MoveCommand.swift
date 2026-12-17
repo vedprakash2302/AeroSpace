@@ -34,7 +34,7 @@ struct MoveCommand: Command {
                             return .succ
                     }
                 } else {
-                    return moveOut(tilingWindow: currentWindow, direction: direction, io, args, env)
+                    return await moveOut(tilingWindow: currentWindow, direction: direction, io, args, env)
                 }
             case .floatingWindowsContainer: // floating window
                 return .fail(io.err("moving floating windows isn't yet supported")) // todo
@@ -53,7 +53,7 @@ struct MoveCommand: Command {
     _ args: MoveCmdArgs,
     _ direction: CardinalDirection,
     _ env: CmdEnv,
-) -> BinaryExitCode {
+) async -> BinaryExitCode {
     switch args.boundaries {
         case .workspace:
             switch args.boundariesAction {
@@ -73,7 +73,7 @@ struct MoveCommand: Command {
                     .with(\.windowId, window.windowId)
                     .with(\.focusFollowsWindow, globalFocus.windowOrNil == window)
 
-                return MoveNodeToMonitorCommand(args: moveNodeToMonitorArgs).run(env, io)
+                return await MoveNodeToMonitorCommand(args: moveNodeToMonitorArgs).run(env, io)
             } else {
                 return hitAllMonitorsOuterFrameBoundaries(window, workspace, args, direction)
             }
@@ -103,7 +103,7 @@ private let moveOutMacosUnconventionalWindow = "moving macOS fullscreen, minimiz
     _ io: CmdIo,
     _ args: MoveCmdArgs,
     _ env: CmdEnv,
-) -> BinaryExitCode {
+) async -> BinaryExitCode {
     let proposedSibling = window.parents.first(where: { proposedSibling in
         return switch proposedSibling.parent?.cases {
             case .tilingContainer(let proposedParent):
@@ -132,7 +132,7 @@ private let moveOutMacosUnconventionalWindow = "moving macOS fullscreen, minimiz
             window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: ownIndex + direction.insertionOffset)
             return .succ
         case .workspace(let parent):
-            return hitWorkspaceBoundaries(window, parent, io, args, direction, env)
+            return await hitWorkspaceBoundaries(window, parent, io, args, direction, env)
     }
 }
 

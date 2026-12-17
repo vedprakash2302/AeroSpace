@@ -5,7 +5,7 @@ struct MoveNodeToMonitorCommand: Command {
     let args: MoveNodeToMonitorCmdArgs
     /*conforms*/ let shouldResetClosedWindowsCache = true
 
-    func run(_ env: CmdEnv, _ io: CmdIo) -> BinaryExitCode {
+    func run(_ env: CmdEnv, _ io: CmdIo) async -> BinaryExitCode {
         guard let target = args.resolveTargetOrReportError(env, io) else { return .fail }
         guard let window = target.windowOrNil else {
             return .fail(io.err(noWindowIsFocused))
@@ -20,7 +20,7 @@ struct MoveNodeToMonitorCommand: Command {
                     .map { dir in dir.isPositive && targetWs.rootTilingContainer.orientation == dir.orientation }
                     ? 0
                     : INDEX_BIND_LAST
-                return moveWindowToWorkspace(
+                return await moveWindowToWorkspace(
                     window,
                     targetWs,
                     io,

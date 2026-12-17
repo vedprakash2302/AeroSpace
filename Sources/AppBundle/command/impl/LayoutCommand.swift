@@ -75,7 +75,11 @@ struct LayoutCommand: Command {
                         guard let workspace = container.nodeWorkspace else { return .fail(io.err(bugPrompt())) }
                         if window.scratchpad != nil {
                             rememberPreTilingPopupFrame(window, in: workspace)
-                            clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+                            if workspace.isVisible {
+                                clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+                            } else if window.app.isAppHidden {
+                                markTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+                            }
                             clearStickyOnAllPopupWindows(pid: window.app.pid)
                         }
                         window.isSticky = false // Sticky windows are always floating

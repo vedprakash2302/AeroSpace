@@ -197,6 +197,10 @@ import Common
                 try await window.relayoutWindow(on: workspace, cm)
         }
     }
+    if window.scratchpad != nil && window.isFloating && workspace.isVisible && !window.app.isAppHidden {
+        window.isFullscreen = false
+        _ = restorePreTilingPopupFrame(window, in: workspace)
+    }
     if let prevMru, prevMru !== window, prevMru.nodeWorkspace == workspace {
         prevMru.markAsMostRecentChild()
     }
