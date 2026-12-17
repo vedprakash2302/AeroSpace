@@ -65,7 +65,9 @@ struct StickyCommand: Command {
                     sibling.isSticky = false
                 }
             }
-            if !newState {
+            if newState {
+                resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: true)
+            } else {
                 resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
             }
             if newState { window.markAsMostRecentChild() }

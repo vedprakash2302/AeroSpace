@@ -82,7 +82,8 @@ final class MacWindow: Window {
         macApp.setNativeFullscreen(windowId, value)
     }
 
-    func setNativeMinimized(_ value: Bool) {
+    @MainActor
+    override func setNativeMinimized(_ value: Bool) {
         macApp.setNativeMinimized(windowId, value)
     }
 

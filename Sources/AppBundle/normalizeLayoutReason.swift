@@ -148,30 +148,36 @@ import Common
     window.workspaceBeforeMinimized = nil
     let prevTilingSlot = window.prevTilingSlot
     window.prevTilingSlot = nil
-    switch prevParentKind {
-        case .floatingWindowsContainer:
-            window.bindAsFloatingWindow(to: workspace)
-        case .tilingContainer:
-            if let prevTilingSlot, window.bindToPrevTilingSlot(prevTilingSlot, workspace: workspace) {
-                break
-            }
-            try await window.relayoutWindow(on: workspace, cm, forceTile: true)
-        case .macosPopupWindowsContainer: // Since the window was minimized/fullscreened it was mistakenly detected as popup. Relayout the window
-            if window.scratchpad != nil && !isTemporarilyTiledPopup(window.windowId) {
+    if window.scratchpad != nil && window.app.hasPinnedPopupWindow(excluding: window) {
+        clearTemporarilyTiledPopup(window.windowId)
+        window.bindAsFloatingWindow(to: workspace.workspaceMonitorInfo.visibleWorkspace)
+        window.isSticky = true
+    } else {
+        switch prevParentKind {
+            case .floatingWindowsContainer:
                 window.bindAsFloatingWindow(to: workspace)
-            } else {
+            case .tilingContainer:
+                if let prevTilingSlot, window.bindToPrevTilingSlot(prevTilingSlot, workspace: workspace) {
+                    break
+                }
+                try await window.relayoutWindow(on: workspace, cm, forceTile: true)
+            case .macosPopupWindowsContainer: // Since the window was minimized/fullscreened it was mistakenly detected as popup. Relayout the window
+                if window.scratchpad != nil && !isTemporarilyTiledPopup(window.windowId) {
+                    window.bindAsFloatingWindow(to: workspace)
+                } else {
+                    try await window.relayoutWindow(on: workspace, cm)
+                }
+            // The window was moved by macos-native-fullscreen/macos-native-minimize commands, which only record prevTilingSlot
+            case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer:
+                if window.scratchpad != nil && !isTemporarilyTiledPopup(window.windowId) {
+                    window.bindAsFloatingWindow(to: workspace)
+                    break
+                }
+                if let prevTilingSlot, window.bindToPrevTilingSlot(prevTilingSlot, workspace: workspace) {
+                    break
+                }
                 try await window.relayoutWindow(on: workspace, cm)
-            }
-        // The window was moved by macos-native-fullscreen/macos-native-minimize commands, which only record prevTilingSlot
-        case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer:
-            if window.scratchpad != nil && !isTemporarilyTiledPopup(window.windowId) {
-                window.bindAsFloatingWindow(to: workspace)
-                break
-            }
-            if let prevTilingSlot, window.bindToPrevTilingSlot(prevTilingSlot, workspace: workspace) {
-                break
-            }
-            try await window.relayoutWindow(on: workspace, cm)
+        }
     }
     if let prevMru, prevMru !== window, prevMru.nodeWorkspace == workspace {
         prevMru.markAsMostRecentChild()

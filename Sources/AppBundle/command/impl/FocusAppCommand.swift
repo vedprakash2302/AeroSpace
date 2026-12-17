@@ -28,21 +28,9 @@ struct FocusAppCommand: Command {
             clearSuppressedFallbackAfterPopupHide()
             resetClosedWindowsCache()
             if shouldFocusPopupWindowInPlace(window) {
-                clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
-                if macApp.isAppHidden {
-                    guard macApp.unhideApp() else {
-                        return .fail(io.err("Failed to unhide '\(query)'"))
-                    }
-                    if !config.automaticallyUnhideMacosHiddenApps {
-                        try? await syncWindowsOfApp(pid: pid, isHidden: false)
-                    }
+                guard await focusPopupWindowInPlace(window, nsApp: nsApp, hideOtherPopups: false) else {
+                    return .fail(io.err("Failed to unhide '\(query)'"))
                 }
-                if window.isSticky && window.nodeWorkspace?.isVisible != true {
-                    bindPinnedPopupToWorkspace(window, to: globalFocus.workspace)
-                }
-                let focusBefore = globalFocus.windowOrNil
-                _ = window.focusWindow()
-                if focusBefore == globalFocus.windowOrNil && !nsApp.isActive { window.nativeFocus() }
                 return .succ
             }
             guard await showScratchpadWindow(window, scratchpad, to: globalFocus.workspace) else {

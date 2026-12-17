@@ -1808,4 +1808,129 @@ struct ScratchpadTest {
         #expect(!TestApp.shared.isAppHidden)
         #expect(TestApp.shared.isPopupKeptOpen)
     }
+
+    @Test func testFocusPopupWindowInPlaceUnminimizesMinimizedTiledPopupWithoutDiscardingTile() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let edge = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: edge, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        assertEquals(edge.layoutReason, .macos(prevParentKind: .tilingContainer))
+        #expect(edge.prevTilingSlot != nil)
+
+        // Command-driven restore (`focus-app` / `scratchpad`) explicitly unminimizes via AX while keeping the saved tile
+        #expect(shouldFocusPopupWindowInPlace(edge))
+        let ok = await focusPopupWindowInPlace(edge)
+        #expect(ok)
+        assertEquals(edge.requestedNativeMinimized, false)
+        #expect(edge.parent is MacosMinimizedWindowsContainer)
+        assertEquals(edge.layoutReason, .macos(prevParentKind: .tilingContainer))
+        #expect(edge.prevTilingSlot != nil)
+        #expect(isTemporarilyTiledPopup(edge.windowId))
+    }
+
+    @Test func testNativeReactivationBeforeSyncWindowsOfAppPreservesParkedTileForSelfAndFloatingSibling() async throws {
+        config.automaticallyUnhideMacosHiddenApps = false
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let editor = TestWindow.new(id: 1, parent: workspaceB.rootTilingContainer, app: .other)
+        let windowA = TestWindow.new(id: 2, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let windowB = TestWindow.new(id: 3, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        _ = windowA.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(windowA.parent is TilingContainer)
+        #expect(isTemporarilyTiledPopup(windowA.windowId))
+
+        // Switch to B so Edge is hidden into MacosHiddenAppsWindowsContainer on A
+        _ = editor.focusWindow()
+        TestApp.shared.isAppHidden = true
+        markTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
+        try await syncWindowsOfApp(pid: TestApp.shared.pid, isHidden: true)
+        #expect(windowA.parent is MacosHiddenAppsWindowsContainer)
+        assertEquals(windowA.layoutReason, .macos(prevParentKind: .tilingContainer))
+        #expect(windowB.parent is MacosHiddenAppsWindowsContainer)
+
+        // Dock reactivation delivers native focus to parked tile A BEFORE async syncWindowsOfApp(isHidden: false) runs
+        TestApp.shared.isAppHidden = false
+        onNativeFocusChangedForScratchpads(from: editor, to: windowA)
+        #expect(windowA.parent is MacosHiddenAppsWindowsContainer)
+        assertEquals(windowA.layoutReason, .macos(prevParentKind: .tilingContainer))
+        #expect(isTemporarilyTiledPopup(windowA.windowId))
+
+        // Same when floating sibling B receives native focus while tile A is still parked in MacosHiddenAppsWindowsContainer
+        onNativeFocusChangedForScratchpads(from: editor, to: windowB)
+        #expect(windowA.parent is MacosHiddenAppsWindowsContainer)
+        assertEquals(windowA.layoutReason, .macos(prevParentKind: .tilingContainer))
+        #expect(isTemporarilyTiledPopup(windowA.windowId))
+
+        // When syncWindowsOfApp(isHidden: false) catches up, A returns tiled on A and B returns floating on A
+        try await syncWindowsOfApp(pid: TestApp.shared.pid, isHidden: false)
+        #expect(windowA.parent is TilingContainer)
+        assertEquals(windowA.nodeWorkspace, workspaceA)
+        #expect(windowB.isFloating)
+        assertEquals(windowB.nodeWorkspace, workspaceA)
+    }
+
+    @Test func testTiledNativeFullscreenPopupPreservesInvisibleWorkspaceRestoreMarkerAcrossAutomaticHide() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let editor = TestWindow.new(id: 1, parent: workspaceB.rootTilingContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: edge, container: workspaceA.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        #expect(edge.isTemporarilyTiledPopupInFullscreenContainer)
+
+        // Switch away to workspace B so workspace A becomes invisible
+        _ = editor.focusWindow()
+        #expect(!workspaceA.isVisible)
+        #expect(shouldPreserveTiledPopupAcrossAutomaticHide(of: TestApp.shared))
+
+        // After automatic hide, the restore marker remains recognized so returning to A auto-unhides Edge
+        TestApp.shared.isAppHidden = true
+        markTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
+        #expect(edge.isTiledPopupHiddenForInvisibleWorkspace)
+        #expect(edge.isKeptOpenPopup)
+    }
+
+    @Test func testRestoringMinimizedTileWhileSiblingIsPinnedNeverCreatesStickyTile() async throws {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let windowA = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
+        let windowB = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = windowA.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: windowA, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        assertEquals(windowA.layoutReason, .macos(prevParentKind: .tilingContainer))
+
+        // Pinning sibling B normalizes minimized A's saved tiling return layout to floating
+        _ = windowB.focusWindow()
+        _ = await parseCommand("sticky on").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(windowB.isSticky)
+        assertEquals(windowA.layoutReason, .macos(prevParentKind: .floatingWindowsContainer))
+        #expect(!isTemporarilyTiledPopup(windowA.windowId))
+
+        // Even with a stale `.tilingContainer` return reason, restoring A from Dock before normalizeLayoutReason
+        // defers to normalization and reconciles A as floating + sticky (never a sticky tile)
+        windowA.layoutReason = .macos(prevParentKind: .tilingContainer)
+        onNativeFocusChangedForScratchpads(from: windowB, to: windowA)
+        #expect(windowA.parent is MacosMinimizedWindowsContainer)
+        #expect(!windowA.isSticky)
+
+        if case .macos(let prevKind) = windowA.layoutReason {
+            try await exitMacOsNativeUnconventionalState(
+                window: windowA,
+                prevParentKind: prevKind,
+                workspace: workspaceAfterMinimized(windowA),
+                .nonCancellable,
+            )
+        }
+        #expect(windowA.isFloating)
+        #expect(windowA.isSticky)
+        #expect(!(windowA.parent is TilingContainer))
+        assertEquals(windowA.layoutReason, .standard)
+    }
 }

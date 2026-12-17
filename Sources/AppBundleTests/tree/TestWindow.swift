@@ -5,6 +5,7 @@ import Common
 final class TestWindow: Window, CustomStringConvertible {
     private var _rect: Rect?
     var isMacosFullscreenForTest = false
+    var requestedNativeMinimized: Bool? = nil
     var titleForTests: String? = nil
     /// Like an app that keeps its window at least this big
     var minSizeForTests: CGSize? = nil
@@ -37,6 +38,11 @@ final class TestWindow: Window, CustomStringConvertible {
         let app = app as! TestApp
         appForTests = app
         app.focusedWindow = self
+    }
+
+    @MainActor
+    override func setNativeMinimized(_ value: Bool) {
+        requestedNativeMinimized = value
     }
 
     override func closeAxWindow() {
