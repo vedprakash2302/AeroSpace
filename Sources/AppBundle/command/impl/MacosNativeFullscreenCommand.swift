@@ -34,8 +34,7 @@ struct MacosNativeFullscreenCommand: Command {
             return .fail(io.err(windowIsntPartOfTree(window)))
         }
         if newState { // Enter fullscreen
-            window.prevTilingSlot = PrevTilingSlot(window)
-            window.bind(to: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
+            enterMacOsNativeUnconventionalState(window: window, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
         } else { // Exit fullscreen
             switch window.layoutReason {
                 case .macos(let prevParentKind):
@@ -50,10 +49,14 @@ struct MacosNativeFullscreenCommand: Command {
                         return .fail(io.err(bugPrompt()))
                     }
                 default:
-                    do {
-                        try await window.relayoutWindow(on: workspace, .nonCancellable)
-                    } catch {
-                        return .fail(io.err(bugPrompt()))
+                    if window.scratchpad != nil && !isTemporarilyTiledPopup(window.windowId) {
+                        window.bindAsFloatingWindow(to: workspace)
+                    } else {
+                        do {
+                            try await window.relayoutWindow(on: workspace, .nonCancellable)
+                        } catch {
+                            return .fail(io.err(bugPrompt()))
+                        }
                     }
             }
         }

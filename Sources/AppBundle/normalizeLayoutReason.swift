@@ -157,9 +157,17 @@ import Common
             }
             try await window.relayoutWindow(on: workspace, cm, forceTile: true)
         case .macosPopupWindowsContainer: // Since the window was minimized/fullscreened it was mistakenly detected as popup. Relayout the window
-            try await window.relayoutWindow(on: workspace, cm)
+            if window.scratchpad != nil && !isTemporarilyTiledPopup(window.windowId) {
+                window.bindAsFloatingWindow(to: workspace)
+            } else {
+                try await window.relayoutWindow(on: workspace, cm)
+            }
         // The window was moved by macos-native-fullscreen/macos-native-minimize commands, which only record prevTilingSlot
         case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer:
+            if window.scratchpad != nil && !isTemporarilyTiledPopup(window.windowId) {
+                window.bindAsFloatingWindow(to: workspace)
+                break
+            }
             if let prevTilingSlot, window.bindToPrevTilingSlot(prevTilingSlot, workspace: workspace) {
                 break
             }

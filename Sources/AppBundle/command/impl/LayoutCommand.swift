@@ -113,6 +113,7 @@ struct LayoutCommand: Command {
                 }
                 window.bindAsFloatingWindow(to: workspace)
                 if wasTiledPopup {
+                    window.isFullscreen = false
                     if !restorePreTilingPopupFrame(window, in: workspace), let size = window.lastFloatingSize {
                         window.setAxFrame(nil, size)
                     }

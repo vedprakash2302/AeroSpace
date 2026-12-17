@@ -1319,7 +1319,7 @@ struct ScratchpadTest {
         _ = edge.focusWindow()
         _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
         #expect(isTemporarilyTiledPopup(edge.windowId))
-        floatNewlyConfiguredScratchpadTiles([editor, edge])
+        floatNewlyConfiguredScratchpadTiles([editor, edge], previousScratchpadAppIds: [TestApp.shared.rawAppBundleId!])
         #expect(edge.parent is TilingContainer)
         #expect(keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
     }
@@ -1504,5 +1504,119 @@ struct ScratchpadTest {
         _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
         #expect(mainEdge.parent is TilingContainer)
         #expect(!minimizedTile.isSticky)
+    }
+
+    @Test func testNativeFullscreenPopupsNeverBecomeUnintentionalKeptOpenTiles() async throws {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        _ = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+
+        // Case 1: Floating pop-up entering native fullscreen records .floatingWindowsContainer and exits floating
+        let edge = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        enterMacOsNativeUnconventionalState(window: edge, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        assertEquals(edge.layoutReason, .macos(prevParentKind: .floatingWindowsContainer))
+        if case .macos(let prevKind) = edge.layoutReason {
+            try await exitMacOsNativeUnconventionalState(window: edge, prevParentKind: prevKind, workspace: workspace, .nonCancellable)
+        }
+        #expect(edge.isFloating)
+        #expect(!TestApp.shared.isPopupKeptOpen)
+
+        // Case 2: Post-normalization `.macos(prevParentKind: .macosFullscreenWindowsContainer)` is normalized to floating
+        // on config reload and never tiles an unmarked pop-up on exit
+        edge.bind(to: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
+        edge.layoutReason = .macos(prevParentKind: .macosFullscreenWindowsContainer)
+        floatNewlyConfiguredScratchpadTiles([edge], previousScratchpadAppIds: [TestApp.shared.rawAppBundleId!])
+        assertEquals(edge.layoutReason, .macos(prevParentKind: .floatingWindowsContainer))
+
+        // Direct exit with `.macosFullscreenWindowsContainer` on an unmarked pop-up also floats instead of tiling
+        edge.layoutReason = .macos(prevParentKind: .macosFullscreenWindowsContainer)
+        try await exitMacOsNativeUnconventionalState(
+            window: edge,
+            prevParentKind: .macosFullscreenWindowsContainer,
+            workspace: workspace,
+            .nonCancellable,
+        )
+        #expect(edge.isFloating)
+        #expect(!TestApp.shared.isPopupKeptOpen)
+    }
+
+    @Test func testReturningFloatingOrPinningTiledPopupAfterFillScreenPreservesFrameAcrossLayout() async throws {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        _ = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let savedRect = Rect(topLeftX: 120, topLeftY: 100, width: 640, height: 480)
+        let edge = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, rect: savedRect, app: .shared)
+        edge.lastObservedFloatingRect = savedRect
+
+        // Path 1: Tile -> Fill screen -> Return to Pop-up -> layoutWorkspace()
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = await parseCommand("fullscreen on").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(edge.isFullscreen)
+        returnKeptOpenPopupToPopupMode(pid: TestApp.shared.pid)
+        #expect(!edge.isFullscreen)
+        try await workspace.layoutWorkspace()
+        var rectAfterLayout = try #require(try await edge.getAxRect(.nonCancellable))
+        assertEquals(rectAfterLayout.topLeftCorner, savedRect.topLeftCorner)
+        assertEquals(rectAfterLayout.size, savedRect.size)
+
+        // Path 2: Tile -> Fill screen -> layout floating -> layoutWorkspace()
+        edge.lastObservedFloatingRect = savedRect
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = await parseCommand("fullscreen on").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(edge.isFullscreen)
+        _ = await parseCommand("layout floating").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(!edge.isFullscreen)
+        try await workspace.layoutWorkspace()
+        rectAfterLayout = try #require(try await edge.getAxRect(.nonCancellable))
+        assertEquals(rectAfterLayout.topLeftCorner, savedRect.topLeftCorner)
+        assertEquals(rectAfterLayout.size, savedRect.size)
+
+        // Path 3: Tile -> Fill screen -> Pin (sticky) -> layoutWorkspace()
+        edge.lastObservedFloatingRect = savedRect
+        _ = edge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = await parseCommand("fullscreen on").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(edge.isFullscreen)
+        _ = await parseCommand("sticky on").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        #expect(!edge.isFullscreen)
+        #expect(edge.isSticky)
+        try await workspace.layoutWorkspace()
+        rectAfterLayout = try #require(try await edge.getAxRect(.nonCancellable))
+        assertEquals(rectAfterLayout.topLeftCorner, savedRect.topLeftCorner)
+        assertEquals(rectAfterLayout.size, savedRect.size)
+    }
+
+    @Test func testConfigReloadClearsInheritedPinAndFloatsInvisibleTileOfNewlyConfiguredPopup() {
+        let workspace = Workspace.get(byName: "a")
+        let editor = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let pinnedOrdinary = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        pinnedOrdinary.isSticky = true
+        let invisibleTile = TestWindow.new(id: 3, parent: workspace.rootTilingContainer, app: .shared)
+        invisibleTile.lifeStatus = .invisible
+        _ = editor.focusWindow()
+
+        // Newly add the app to [scratchpad] (it was NOT in previousScratchpadAppIds):
+        // inherited ordinary pin is cleared and the invisible tile on another Space is floated too
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        floatNewlyConfiguredScratchpadTiles([editor, pinnedOrdinary, invisibleTile], previousScratchpadAppIds: [])
+        #expect(!pinnedOrdinary.isSticky)
+        #expect(invisibleTile.isFloating)
+        #expect(!keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+
+        // When the invisible window becomes alive again, it is floating and does not exempt the app from auto-hide
+        invisibleTile.lifeStatus = .alive
+        #expect(invisibleTile.isFloating)
+        #expect(!keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
+
+        // Conversely, an intentional pin on an ALREADY-configured pop-up survives reload
+        pinnedOrdinary.isSticky = true
+        floatNewlyConfiguredScratchpadTiles(
+            [editor, pinnedOrdinary, invisibleTile],
+            previousScratchpadAppIds: [TestApp.shared.rawAppBundleId!],
+        )
+        #expect(pinnedOrdinary.isSticky)
+        #expect(keptOpenPopupPidsRightNow().contains(TestApp.shared.pid))
     }
 }

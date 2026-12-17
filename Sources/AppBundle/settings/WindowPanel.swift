@@ -325,7 +325,15 @@ final class WindowPanelState: ObservableObject {
         if placement == .popup {
             guard let name = popupName, let pad = model.doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
             config.scratchpads[name] = pad
-            if let window = Window.get(byId: windowId) { summonScratchpadWindow(window, pad, to: globalFocus.workspace, frame: .configured) }
+            if let window = Window.get(byId: windowId) {
+                let allAppWindows = Workspace.all.flatMap(\.allLeafWindowsRecursive)
+                    + macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self)
+                floatNewlyConfiguredScratchpadTiles(
+                    allAppWindows.filter { $0.app.pid == window.app.pid },
+                    previousScratchpadAppIds: [],
+                )
+                summonScratchpadWindow(window, pad, to: globalFocus.workspace, frame: .configured)
+            }
             problem = nil
         } else {
             if let window = Window.get(byId: windowId) {

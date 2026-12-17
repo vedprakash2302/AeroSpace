@@ -31,6 +31,7 @@ struct StickyCommand: Command {
                 case .tilingContainer:
                     window.bindAsFloatingWindow(to: target.workspace) // Sticky windows are always floating
                     if window.scratchpad != nil {
+                        window.isFullscreen = false
                         if !restorePreTilingPopupFrame(window, in: target.workspace), let size = window.lastFloatingSize {
                             window.setAxFrame(nil, size)
                         }
@@ -51,6 +52,7 @@ struct StickyCommand: Command {
                 if newState {
                     clearTemporarilyTiledPopup(sibling.windowId)
                     if sibling.parent is TilingContainer {
+                        sibling.isFullscreen = false
                         sibling.bindAsFloatingWindow(to: target.workspace)
                         if !restorePreTilingPopupFrame(sibling, in: target.workspace), let size = sibling.lastFloatingSize {
                             sibling.setAxFrame(nil, size)

@@ -53,6 +53,7 @@ struct ReloadConfigResult {
     if parseResult.allowReloadConfig && !args.dryRun {
         TrayMenuModel.shared.lastReloadConfigContainedWarnings = containsWarnings
         resetHotKeys()
+        let previousScratchpadAppIds = Set(config.scratchpads.values.map(\.appId))
         config = parseResult.config
         configUrl = result.configUrl
         await activateMode_nonCancellable(activeMode)
@@ -60,7 +61,7 @@ struct ReloadConfigResult {
         if forceConfigUrl == nil { syncStartAtLogin() }
         syncFocusFollowsMouse(config)
         syncConfigFileWatcher()
-        syncScratchpadsAfterConfigReload()
+        syncScratchpadsAfterConfigReload(previousScratchpadAppIds: previousScratchpadAppIds)
         SettingsModel.shared.onConfigReloaded()
     }
 
