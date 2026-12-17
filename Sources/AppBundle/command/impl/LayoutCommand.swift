@@ -115,7 +115,7 @@ struct LayoutCommand: Command {
                 window.bindAsFloatingWindow(to: workspace)
                 if window.scratchpad != nil {
                     let stillHasTiledWindow = Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
-                        $0.app.pid == window.app.pid && $0.lifeStatus == .alive && $0.scratchpad != nil && (
+                        $0.app.pid == window.app.pid && $0.isPresentForPopupKeepOpen && $0.scratchpad != nil && (
                             $0.parent is TilingContainer ||
                             $0.isTemporarilyTiledPopupInFullscreenContainer ||
                             ($0.parent is MacosHiddenAppsWindowsContainer && isTemporarilyTiledPopup($0.windowId))

@@ -2176,4 +2176,54 @@ struct ScratchpadTest {
         #expect(!windowA.isSticky)
         #expect(!TestApp.shared.isPopupKeptOpen)
     }
+
+    @Test func testInvisibleNativeFullscreenTilePreventsShortcutDismissAndAutoUnhidesOnWorkspaceReturn() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        let editorA = TestWindow.new(id: 1, parent: workspaceA.rootTilingContainer, app: .other)
+        let editorB = TestWindow.new(id: 2, parent: workspaceB.rootTilingContainer, app: .other)
+        let fullscreenTile = TestWindow.new(id: 3, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        let floatingSibling = TestWindow.new(id: 4, parent: workspaceA.floatingWindowsContainer, app: .shared)
+
+        _ = fullscreenTile.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        enterMacOsNativeUnconventionalState(window: fullscreenTile, container: workspaceA.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        fullscreenTile.lifeStatus = .invisible
+
+        // Focusing floating sibling on the desktop Space: shortcut sees app-wide tiled state and shows HUD instead of dismissing
+        _ = floatingSibling.focusWindow()
+        assertEquals(focusedKeptOpenPopupKind(of: TestApp.shared), .tiled)
+        #expect(shouldFocusPopupWindowInPlace(floatingSibling))
+
+        // Switch from A to B while the fullscreen tile is `.invisible`: automatic hide preserves the restore marker
+        _ = editorB.focusWindow()
+        #expect(!workspaceA.isVisible)
+        #expect(shouldPreserveTiledPopupAcrossAutomaticHide(of: TestApp.shared))
+        TestApp.shared.isAppHidden = true
+        markTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
+
+        // Returning to workspace A triggers auto-unhide even though the fullscreen tile is `.invisible`
+        _ = editorA.focusWindow()
+        #expect(workspaceA.isVisible)
+        #expect(shouldAutoUnhideTiledPopupOnVisibleWorkspace(fullscreenTile))
+    }
+
+    @Test func testNewDesktopWindowInheritsPinFromInvisibleNativeFullscreenPinnedWindow() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        _ = workspace.focusWorkspace()
+        let fullscreenPinned = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
+        fullscreenPinned.isSticky = true
+        enterMacOsNativeUnconventionalState(window: fullscreenPinned, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+        fullscreenPinned.lifeStatus = .invisible
+
+        #expect(TestApp.shared.hasPinnedPopupWindow)
+        let newDesktopWindow = TestWindow.new(id: 2, parent: workspace.rootTilingContainer, app: .shared)
+        await runOnWindowDetected(ifConventional: newDesktopWindow)
+        #expect(newDesktopWindow.isFloating)
+        #expect(newDesktopWindow.isSticky)
+        _ = newDesktopWindow.focusWindow()
+        assertEquals(focusedKeptOpenPopupKind(of: TestApp.shared), .pinned)
+    }
 }

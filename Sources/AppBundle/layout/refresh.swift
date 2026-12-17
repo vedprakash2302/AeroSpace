@@ -446,10 +446,7 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
         var unhiddenPids: Set<pid_t> = []
         for (window, workspaceName) in tiledPopupsToUnhide {
             let app = window.macApp
-            guard window.lifeStatus == .alive,
-                  window.nodeWorkspace?.isVisible == true,
-                  window.isTiledPopupHiddenForInvisibleWorkspace
-            else { continue }
+            guard shouldAutoUnhideTiledPopupOnVisibleWorkspace(window) else { continue }
             clearTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
             if app.isAppHidden && unhiddenPids.insert(app.pid).inserted {
                 app.unhideApp()
