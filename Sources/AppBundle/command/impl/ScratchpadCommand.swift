@@ -448,10 +448,25 @@ enum PopupFrame {
         where window.app.pid == pid && window.lifeStatus != .dead && window.scratchpad != nil
     {
         window.isSticky = false
-        clearTemporarilyTiledPopup(window.windowId)
         if clearTilingLayout {
+            clearTemporarilyTiledPopup(window.windowId)
             normalizeUnconventionalPopupReturnLayout(window)
         }
+    }
+}
+
+/// Hides a pop-up app right away if it is no longer kept open and is not effectively focused (e.g. after
+/// `sticky off --window-id`, `layout floating --window-id`, or "Return to Pop-up" while another app is active)
+@MainActor func hidePopupAppIfInactive(_ app: any AbstractApp, reason: String, frontmostPid: pid_t? = nil) {
+    guard !app.isAppHidden,
+          !app.isPopupKeptOpen,
+          !isPopupAppEffectivelyFocused(pid: app.pid, app: app, frontmostPid: frontmostPid)
+    else { return }
+    if let macApp = app as? MacApp {
+        _ = hidePopupApp(macApp, reason: reason, isExplicitDismiss: true)
+    } else {
+        clearTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
+        _ = app.hideApp()
     }
 }
 
@@ -471,9 +486,7 @@ enum PopupFrame {
     }
     eventLog("Pop-up \(app.displayName) returned to pop-up mode")
     if !staysVisible {
-        if let macApp = app as? MacApp, !macApp.isAppHidden {
-            _ = hidePopupApp(macApp, reason: "returned to pop-up", isExplicitDismiss: true)
-        }
+        hidePopupAppIfInactive(app, reason: "returned to pop-up", frontmostPid: frontmostPid)
     } else {
         PopupStatusHud.shared.show(
             symbol: "rectangle.center.inset.filled",
@@ -935,8 +948,11 @@ func shouldHidePopupsOnAppActivation(
             if nativeFocused.nodeWorkspace?.isVisible != true {
                 bindPinnedPopupToWorkspace(nativeFocused, to: globalFocus.workspace)
             }
-        } else if nativeFocused.parent is TilingContainer || nativeFocused.app.tiledPopupWindow != nil {
-            // Keep temporarily tiled pop-up in its workspace tiling container
+        } else if nativeFocused.parent is MacosFullscreenWindowsContainer
+            || nativeFocused.parent is TilingContainer
+            || nativeFocused.app.tiledPopupWindow != nil
+        {
+            // Keep temporarily tiled pop-ups and natively fullscreen pop-ups in their existing container & return layout
         } else {
             let workspace = globalFocus.workspace
             // Already shown here, where it stays. Unless it wasn't shown as the pop-up yet, its size was set since, it's in

@@ -70,11 +70,23 @@ struct StickyCommand: Command {
             }
             if newState { window.markAsMostRecentChild() }
             eventLog("Pop-up \(window.logDescription) \(newState ? "pinned open" : "unpinned")")
-            if isInteractiveUserAction {
+            if !newState {
+                let staysVisible = window.app.isPopupKeptOpen || isPopupAppEffectivelyFocused(pid: window.app.pid, app: window.app)
+                if !staysVisible {
+                    hidePopupAppIfInactive(window.app, reason: "unpinned")
+                } else if isInteractiveUserAction {
+                    PopupStatusHud.shared.show(
+                        symbol: "rectangle.center.inset.filled",
+                        title: "\(window.app.displayName) back to pop-up",
+                        subtitle: "Auto-hides when you switch away",
+                        on: target.workspace.workspaceMonitorInfo,
+                    )
+                }
+            } else if isInteractiveUserAction {
                 PopupStatusHud.shared.show(
-                    symbol: newState ? "pin.fill" : "rectangle.center.inset.filled",
-                    title: newState ? "\(window.app.displayName) pinned open" : "\(window.app.displayName) back to pop-up",
-                    subtitle: newState ? "Stays visible across apps & workspaces" : "Auto-hides when you switch away",
+                    symbol: "pin.fill",
+                    title: "\(window.app.displayName) pinned open",
+                    subtitle: "Stays visible across apps & workspaces",
                     on: target.workspace.workspaceMonitorInfo,
                 )
             }

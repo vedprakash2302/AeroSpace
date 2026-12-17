@@ -107,18 +107,37 @@ struct LayoutCommand: Command {
                 guard let window = target.windowOrNil else { return .fail(io.err(noWindowIsFocused)) }
                 let workspace = target.workspace
                 let wasTiledPopup = window.scratchpad != nil && window.parent is TilingContainer
+                let prevMru = wasTiledPopup ? workspace.mostRecentWindowInMruOrder : nil
                 if window.scratchpad != nil {
-                    clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
                     clearTemporarilyTiledPopup(window.windowId)
                 }
                 window.bindAsFloatingWindow(to: workspace)
+                if window.scratchpad != nil {
+                    let stillHasTiledWindow = Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
+                        $0.app.pid == window.app.pid && $0.lifeStatus == .alive && $0.scratchpad != nil && (
+                            $0.parent is TilingContainer ||
+                            ($0.parent is MacosHiddenAppsWindowsContainer && isTemporarilyTiledPopup($0.windowId))
+                        )
+                    }
+                    if !stillHasTiledWindow {
+                        clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
+                    }
+                }
                 if wasTiledPopup {
                     window.isFullscreen = false
-                    if !restorePreTilingPopupFrame(window, in: workspace), let size = window.lastFloatingSize {
-                        window.setAxFrame(nil, size)
+                    let staysVisible = window.app.isPopupKeptOpen || isPopupAppEffectivelyFocused(pid: window.app.pid, app: window.app)
+                    if staysVisible {
+                        if !restorePreTilingPopupFrame(window, in: workspace), let size = window.lastFloatingSize {
+                            window.setAxFrame(nil, size)
+                        }
+                    }
+                    if let prevMru, prevMru !== window, prevMru.nodeWorkspace == workspace {
+                        prevMru.markAsMostRecentChild()
                     }
                     eventLog("Pop-up \(window.logDescription) floated back to pop-up")
-                    if isInteractiveUserAction && !window.app.isPopupKeptOpenOnAnyWorkspace {
+                    if !staysVisible {
+                        hidePopupAppIfInactive(window.app, reason: "floated back to pop-up")
+                    } else if isInteractiveUserAction && !window.app.isPopupKeptOpenOnAnyWorkspace {
                         PopupStatusHud.shared.show(
                             symbol: "rectangle.center.inset.filled",
                             title: "\(window.app.displayName) back to pop-up",

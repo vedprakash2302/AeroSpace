@@ -8,6 +8,10 @@ final class TestApp: AbstractApp {
     let execPath: String? = nil
     let bundlePath: String? = nil
     @MainActor var isAppHidden: Bool = false
+    @MainActor @discardableResult func hideApp() -> Bool {
+        isAppHidden = true
+        return true
+    }
     @MainActor @discardableResult func unhideApp() -> Bool {
         isAppHidden = false
         return true
