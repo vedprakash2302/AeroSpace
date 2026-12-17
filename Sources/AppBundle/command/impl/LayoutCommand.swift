@@ -80,6 +80,7 @@ struct LayoutCommand: Command {
                                 sibling.isSticky = false
                             }
                             resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
+                            clearStickyOnFullscreenPopupWindows(pid: window.app.pid)
                         }
                         window.isSticky = false // Sticky windows are always floating
                         forgetFloatingFill(window)

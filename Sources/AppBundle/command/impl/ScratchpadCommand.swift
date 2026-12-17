@@ -470,17 +470,30 @@ enum PopupFrame {
     }
 }
 
+/// Clears `isSticky` on any native-fullscreen windows of `pid` without moving them out of fullscreen
+@MainActor func clearStickyOnFullscreenPopupWindows(pid: pid_t) {
+    for window in Workspace.all.flatMap(\.allLeafWindowsRecursive)
+        where window.app.pid == pid && window.lifeStatus != .dead && window.scratchpad != nil
+            && window.parent is MacosFullscreenWindowsContainer
+    {
+        window.isSticky = false
+    }
+}
+
 /// Whether `focus-app` / `scratchpad` should focus `window` in place instead of summoning it as a floating pop-up
-/// (true for kept-open pop-ups, windows currently in macOS native fullscreen, and minimized intentionally tiled pop-ups)
+/// (true for kept-open pop-ups, windows in macOS native fullscreen, parked tiles in `MacosHiddenAppsWindowsContainer`,
+/// and minimized pinned or intentionally tiled pop-ups)
 @MainActor func shouldFocusPopupWindowInPlace(_ window: Window) -> Bool {
     window.isKeptOpenPopup
         || window.parent is MacosFullscreenWindowsContainer
-        || (window.parent is MacosMinimizedWindowsContainer && isTemporarilyTiledPopup(window.windowId))
+        || window.isTemporarilyTiledPopupInHiddenAppsContainer
+        || (window.parent is MacosMinimizedWindowsContainer && (window.isSticky || isTemporarilyTiledPopup(window.windowId)))
 }
 
-/// Focuses a kept-open, natively fullscreen, or minimized-tiled pop-up window in place without summoning/floating it.
-/// Unhides the app if hidden, and requests AX unminimize (leaving parent & saved tiling slot intact for
-/// `normalizeLayoutReason`) when the window is in `MacosMinimizedWindowsContainer`. Returns `false` if unhiding fails
+/// Focuses a kept-open, natively fullscreen, parked-tiled, or minimized kept-open pop-up window in place without
+/// summoning/floating it. Unhides the app if hidden, restores hidden-container windows when needed, and requests AX
+/// unminimize (leaving parent & saved tiling slot intact for `normalizeLayoutReason`) when minimized.
+/// Returns `false` if unhiding fails
 @MainActor func focusPopupWindowInPlace(
     _ window: Window,
     nsApp: NSRunningApplication? = nil,
@@ -493,6 +506,8 @@ enum PopupFrame {
         if !config.automaticallyUnhideMacosHiddenApps {
             try? await syncWindowsOfApp(pid: app.pid, isHidden: false)
         }
+    } else if !config.automaticallyUnhideMacosHiddenApps && window.parent is MacosHiddenAppsWindowsContainer {
+        try? await syncWindowsOfApp(pid: app.pid, isHidden: false)
     }
     if window.parent is MacosMinimizedWindowsContainer {
         window.setNativeMinimized(false)
@@ -1046,7 +1061,7 @@ func shouldHidePopupsOnAppActivation(
         }
         if nativeFocused.parent is MacosFullscreenWindowsContainer
             || (nativeFocused.parent is MacosMinimizedWindowsContainer
-                && (isTemporarilyTiledPopup(nativeFocused.windowId) || nativeFocused.app.hasPinnedPopupWindow))
+                && (nativeFocused.isSticky || isTemporarilyTiledPopup(nativeFocused.windowId) || nativeFocused.app.hasPinnedPopupWindow))
             || nativeFocused.isTemporarilyTiledPopupInHiddenAppsContainer
         {
             // Preserve native container & saved return layout until normalizeLayoutReason / syncWindowsOfApp reconciles it

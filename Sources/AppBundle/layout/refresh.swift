@@ -468,6 +468,7 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
                 isScratchpad: isScratchpad,
                 isFocusedApp: focusedAppPid == $0.app.pid,
                 isPopupKeptOpen: isScratchpad && keptOpenPopupPids.contains($0.app.pid),
+                isSticky: $0.isSticky,
             ) {
                 case .skip: false
                 case .hidePopupApp: true
@@ -568,9 +569,14 @@ func actionForWindowOnInvisibleWorkspace(
     isScratchpad: Bool,
     isFocusedApp: Bool,
     isPopupKeptOpen: Bool = false,
+    isSticky: Bool = false,
 ) -> InvisibleWorkspaceWindowAction {
     if isInHiddenAppsContainer || isAppHidden { return .skip }
-    if isScratchpad { return (isFocusedApp || isPopupKeptOpen) ? .skip : .hidePopupApp }
+    if isScratchpad {
+        if isSticky { return .skip }
+        if isPopupKeptOpen { return .hideInCorner }
+        return isFocusedApp ? .skip : .hidePopupApp
+    }
     return .hideInCorner
 }
 
@@ -594,6 +600,7 @@ private func hideWindowsOfInvisibleWorkspaces(
                 isScratchpad: isScratchpad,
                 isFocusedApp: focusedAppPid == window.app.pid,
                 isPopupKeptOpen: isScratchpad && keptOpenPopupPids.contains(window.app.pid),
+                isSticky: window.isSticky,
             ) {
                 case .skip: break
                 case .hidePopupApp:
@@ -650,6 +657,7 @@ private func hideWindowsOfInvisibleWorkspaces(
                   isScratchpad: isScratchpad,
                   isFocusedApp: currentFocusedAppPid == app.pid,
                   isPopupKeptOpen: isScratchpad && currentKeptOpenPopupPids.contains(app.pid),
+                  isSticky: window.isSticky,
               ) == .hidePopupApp
         else { continue }
         let result = hidePopupApp(app, reason: "workspace \(currentWorkspace.name) is not visible")

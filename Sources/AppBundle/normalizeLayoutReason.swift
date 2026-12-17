@@ -36,8 +36,13 @@ import Common
 
 /// A minimized window comes back to the workspace it was on, also if the workspace was removed meanwhile for being empty.
 /// Focusing it, e.g. from the Dock, goes there. A pinned window follows its monitor: it comes back to the workspace that
-/// the monitor shows
+/// the monitor shows. A pop-up window whose sibling was moved to another workspace rejoins its tiled sibling's workspace
 @MainActor func workspaceAfterMinimized(_ window: Window) -> Workspace {
+    if window.scratchpad != nil && !window.isSticky,
+       let tiledWorkspace = window.app.tiledPopupWindow(excluding: window)?.nodeWorkspace
+    {
+        return tiledWorkspace
+    }
     guard let name = window.workspaceBeforeMinimized else { return globalFocus.workspace }
     let workspace = Workspace.get(byName: name)
     return window.isSticky ? workspace.workspaceMonitorInfo.visibleWorkspace : workspace
@@ -79,7 +84,11 @@ import Common
                 }
             case .macos(let prevParentKind):
                 if !isMacosFullscreen && !isMacosMinimized && !isMacosWindowOfHiddenApp {
+                    let wasHiddenAppContainer = window.parent is MacosHiddenAppsWindowsContainer
                     try await exitMacOsNativeUnconventionalState(window: window, prevParentKind: prevParentKind, workspace: workspace, .cancellable)
+                    if wasHiddenAppContainer && !(window.parent is MacosHiddenAppsWindowsContainer) && isKnownNativeFocused(window) {
+                        _ = window.focusWindow()
+                    }
                 }
         }
     }
@@ -104,6 +113,9 @@ import Common
                     }
                 case .macos(let prevParentKind) where !isHidden && window.parent is MacosHiddenAppsWindowsContainer:
                     try await exitMacOsNativeUnconventionalState(window: window, prevParentKind: prevParentKind, workspace: workspace, .cancellable)
+                    if !(window.parent is MacosHiddenAppsWindowsContainer) && isKnownNativeFocused(window) {
+                        _ = window.focusWindow()
+                    }
                 default: break
             }
         }
