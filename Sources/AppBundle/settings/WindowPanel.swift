@@ -342,12 +342,15 @@ final class WindowPanelState: ObservableObject {
                     for sibling in siblingScratchpadWindows(of: window) {
                         sibling.isSticky = false
                     }
+                    resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: false)
+                    clearStickyOnFullscreenPopupWindows(pid: window.app.pid)
                 }
             }
             for (name, pad) in config.scratchpads where pad.appId == app.appId {
                 config.scratchpads[name] = nil
                 forgetChosenScratchpadSize(name)
             }
+            forgetStalePopupWindows()
             let problem = await model.run(command(for: placement), windowId: windowId)
             if windowId != self.windowId { return } // The panel was opened for another window meanwhile
             self.problem = problem

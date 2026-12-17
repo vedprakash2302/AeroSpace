@@ -34,15 +34,21 @@ struct FocusCommand: Command {
                 }
             case .windowId(let windowId):
                 if let windowToFocus = Window.get(byId: windowId) {
+                    let hasParkedTiledPopup = windowToFocus.scratchpad != nil
+                        && windowToFocus.parent is MacosHiddenAppsWindowsContainer
+                        && (windowToFocus.isTemporarilyTiledPopupInHiddenAppsContainer
+                            || windowToFocus.app.tiledPopupWindow != nil)
                     if windowToFocus.scratchpad != nil,
                        !(windowToFocus.parent is MacosMinimizedWindowsContainer),
-                       isTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid)
+                       isTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid) || hasParkedTiledPopup
                     {
-                        // App was hidden only because its tiled workspace is invisible: unhide in place without
-                        // summoning floating siblings to the current workspace and destroying the tile
+                        // App was hidden for its invisible tiled workspace (or is mid-reactivation before
+                        // syncWindowsOfApp catches up): restore in place without summoning and destroying the tile
                         clearTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid)
-                        guard windowToFocus.app.unhideApp() else {
-                            return .fail(io.err("Failed to unhide window with ID \(windowId)"))
+                        if windowToFocus.app.isAppHidden {
+                            guard windowToFocus.app.unhideApp() else {
+                                return .fail(io.err("Failed to unhide window with ID \(windowId)"))
+                            }
                         }
                         if !config.automaticallyUnhideMacosHiddenApps {
                             try? await syncWindowsOfApp(pid: windowToFocus.app.pid, isHidden: false)

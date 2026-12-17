@@ -128,6 +128,9 @@ import Common
     guard let parent = window.windowParentCases else { return }
     let workspaceBefore = window.nodeWorkspace
     let prevMru = container is MacosHiddenAppsWindowsContainer ? workspaceBefore?.mostRecentWindowInMruOrder : nil
+    let wasKeptOpenPopup = container === macosMinimizedWindowsContainer
+        && window.scratchpad != nil
+        && (window.isSticky || window.parent is TilingContainer || window.isTemporarilyTiledPopupInNativeFullscreen)
     if container === macosMinimizedWindowsContainer, let workspace = workspaceBefore {
         window.workspaceBeforeMinimized = workspace.name
     }
@@ -145,6 +148,9 @@ import Common
     // Hiding a window into the hidden-apps container must not promote it above the workspace's actually focused window
     if let prevMru, prevMru !== window, prevMru.nodeWorkspace == workspaceBefore {
         prevMru.markAsMostRecentChild()
+    }
+    if wasKeptOpenPopup {
+        hideRemainingPopupSiblingsIfInactive(app: window.app, reason: "last kept-open window minimized")
     }
 }
 

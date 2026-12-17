@@ -246,28 +246,28 @@ extension MacApp {
 
     @MainActor var pinnedPopupWindowCandidate: MacWindow? {
         guard !isAppHidden else { return nil }
-        let windows = MacWindow.allWindows.filter {
-            $0.macApp === self && $0.lifeStatus == .alive && $0.scratchpad != nil && $0.isSticky &&
-                !($0.parent is MacosPopupWindowsContainer) && !($0.parent is MacosMinimizedWindowsContainer) &&
-                !($0.parent is MacosFullscreenWindowsContainer)
-        }
+        let windows = MacWindow.allWindows.filter { $0.macApp === self && $0.isPinnedPopupCandidate }
         return windows.first { $0.windowId == lastFocusedNativeWindowOpaqueId } ?? windows.first
     }
 
     @MainActor var tiledPopupWindowCandidate: MacWindow? {
-        let windows = MacWindow.allWindows.filter {
-            $0.macApp === self && $0.lifeStatus == .alive && $0.scratchpad != nil &&
-                (($0.parent is TilingContainer && !isAppHidden)
-                    || $0.isTiledPopupHiddenForInvisibleWorkspace
-                    || $0.isTemporarilyTiledPopupInHiddenAppsContainer
-                    || $0.isTemporarilyTiledPopupInNativeFullscreen)
-        }
+        let windows = MacWindow.allWindows.filter { $0.macApp === self && $0.isTiledPopupCandidate }
         return windows.first { $0.windowId == lastFocusedNativeWindowOpaqueId } ?? windows.first
     }
 
     @MainActor var keptOpenPopupWindowCandidate: MacWindow? {
         pinnedPopupWindowCandidate ?? tiledPopupWindowCandidate
     }
+}
+
+/// Selects the active kept-open window candidate (preferring pinned windows over tiled windows, and `lastFocusedId`)
+@MainActor func selectKeptOpenPopupWindow(from windows: [Window], lastFocusedId: OpaqueWindowId? = nil) -> Window? {
+    let pinned = windows.filter(\.isPinnedPopupCandidate)
+    if let match = pinned.first(where: { $0.windowId == lastFocusedId }) ?? pinned.first {
+        return match
+    }
+    let tiled = windows.filter(\.isTiledPopupCandidate)
+    return tiled.first(where: { $0.windowId == lastFocusedId }) ?? tiled.first
 }
 
 func isScratchpadBundleId(_ bundleId: String?, in scratchpads: [String: Scratchpad]) -> Bool {
@@ -313,6 +313,22 @@ extension Window {
     /// Whether `self` is an intentionally tiled pop-up currently visible in macOS native fullscreen
     @MainActor var isTemporarilyTiledPopupInNativeFullscreen: Bool {
         !app.isAppHidden && isTemporarilyTiledPopupInFullscreenContainer
+    }
+
+    /// Whether `self` is a valid pinned pop-up candidate for shortcut / focus-app keep-open handling
+    /// (includes pinned windows currently in macOS native fullscreen so the shortcut shows the pinned HUD instead of hiding)
+    @MainActor var isPinnedPopupCandidate: Bool {
+        lifeStatus == .alive && scratchpad != nil && !app.isAppHidden && isSticky &&
+            !(parent is MacosPopupWindowsContainer) && !(parent is MacosMinimizedWindowsContainer)
+    }
+
+    /// Whether `self` is a valid tiled pop-up candidate for shortcut / focus-app keep-open handling
+    @MainActor var isTiledPopupCandidate: Bool {
+        lifeStatus == .alive && scratchpad != nil &&
+            ((parent is TilingContainer && !app.isAppHidden)
+                || isTiledPopupHiddenForInvisibleWorkspace
+                || isTemporarilyTiledPopupInHiddenAppsContainer
+                || isTemporarilyTiledPopupInNativeFullscreen)
     }
 
     /// A pop-up window that is currently kept open temporarily — either pinned (`isSticky`) across workspaces,
@@ -527,7 +543,7 @@ enum PopupFrame {
         }
         return true
     }
-    if window.isSticky && window.nodeWorkspace?.isVisible != true {
+    if window.isSticky && !(window.parent is MacosFullscreenWindowsContainer) && window.nodeWorkspace?.isVisible != true {
         bindPinnedPopupToWorkspace(window, to: globalFocus.workspace)
     }
     let focusBefore = globalFocus.windowOrNil
@@ -550,6 +566,18 @@ enum PopupFrame {
     return true
 }
 
+/// If `app` has live pop-up siblings on any workspace while no longer kept open and not effectively focused, hides it
+/// right away (used when the last kept-open window closes or is minimized in the background)
+@MainActor func hideRemainingPopupSiblingsIfInactive(app: any AbstractApp, reason: String) {
+    guard !app.isAppHidden else { return }
+    let hasLiveSiblings = Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
+        $0.app.pid == app.pid && $0.lifeStatus == .alive && $0.scratchpad != nil
+    }
+    if hasLiveSiblings {
+        hidePopupAppIfInactive(app, reason: reason)
+    }
+}
+
 /// Cleans up temporary tile state for a closed pop-up window and, if it was the app's last kept-open window while
 /// another app is focused, hides any remaining live pop-up siblings right away
 @MainActor func recheckPopupKeepOpenAfterWindowRemoved(
@@ -559,13 +587,8 @@ enum PopupFrame {
 ) {
     clearTemporarilyTiledPopup(windowId)
     _ = preTilingPopupFrames.removeValue(forKey: windowId)
-    guard wasKeptOpenPopup, !app.isAppHidden else { return }
-    let hasLiveSiblings = Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
-        $0.app.pid == app.pid && $0.lifeStatus == .alive && $0.scratchpad != nil
-    }
-    if hasLiveSiblings {
-        hidePopupAppIfInactive(app, reason: "last kept-open window closed")
-    }
+    guard wasKeptOpenPopup else { return }
+    hideRemainingPopupSiblingsIfInactive(app: app, reason: "last kept-open window closed")
 }
 
 /// Hides a pop-up app right away if it is no longer kept open and is not effectively focused (e.g. after

@@ -1488,6 +1488,7 @@ struct ScratchpadTest {
         let workspace = Workspace.get(byName: "a")
         let mainEdge = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
         let minimizedTile = TestWindow.new(id: 2, parent: workspace.rootTilingContainer, app: .shared)
+        _ = mainEdge.focusWindow()
         markTemporarilyTiledPopup(minimizedTile.windowId)
         enterMacOsNativeUnconventionalState(window: minimizedTile, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
         assertEquals(minimizedTile.layoutReason, .macos(prevParentKind: .tilingContainer))
@@ -1879,18 +1880,29 @@ struct ScratchpadTest {
         assertEquals(globalFocus.workspace, workspaceA)
         #expect(workspaceA.isVisible)
 
-        // Also verify `focusPopupWindowInPlace` restores a parked tile directly when called during the same race window
-        _ = editor.focusWindow()
-        TestApp.shared.isAppHidden = true
-        markTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
-        try await syncWindowsOfApp(pid: TestApp.shared.pid, isHidden: true)
-        TestApp.shared.isAppHidden = false
-        #expect(windowA.parent is MacosHiddenAppsWindowsContainer)
-        #expect(shouldFocusPopupWindowInPlace(windowA))
-        #expect(await focusPopupWindowInPlace(windowA))
-        #expect(windowA.parent is TilingContainer)
-        assertEquals(globalFocus.windowOrNil, windowA)
-        assertEquals(globalFocus.workspace, workspaceA)
+        // Also verify `focus --window-id` during the same race window (marker already cleared synchronously on activation,
+        // before async syncWindowsOfApp runs) restores both the parked tile AND parked floating sibling in place on A
+        for target in [windowA, windowB] {
+            _ = editor.focusWindow()
+            TestApp.shared.isAppHidden = true
+            markTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
+            try await syncWindowsOfApp(pid: TestApp.shared.pid, isHidden: true)
+            // Simulate synchronous activation clearing the marker & hidden flag before syncWindowsOfApp runs
+            clearTiledPopupHiddenForInvisibleWorkspace(pid: TestApp.shared.pid)
+            TestApp.shared.isAppHidden = false
+            #expect(windowA.parent is MacosHiddenAppsWindowsContainer)
+            #expect(windowB.parent is MacosHiddenAppsWindowsContainer)
+
+            let result = await parseCommand("focus --window-id \(target.windowId)").cmdOrDie.run(.defaultEnv, .emptyStdin)
+            assertEquals(result.exitCode.rawValue, 0)
+            #expect(windowA.parent is TilingContainer)
+            assertEquals(windowA.nodeWorkspace, workspaceA)
+            #expect(windowB.isFloating)
+            assertEquals(windowB.nodeWorkspace, workspaceA)
+            assertEquals(globalFocus.windowOrNil, target)
+            assertEquals(globalFocus.workspace, workspaceA)
+            #expect(workspaceA.isVisible)
+        }
     }
 
     @Test func testTiledNativeFullscreenPopupPreservesInvisibleWorkspaceRestoreMarkerAcrossAutomaticHide() async {
@@ -2039,5 +2051,77 @@ struct ScratchpadTest {
         #expect(windowB.parent is TilingContainer)
         #expect(!windowA.isSticky)
         #expect(windowA.parent is MacosFullscreenWindowsContainer)
+    }
+
+    @Test func testPinnedPopupInNativeFullscreenIsSelectedAsKeptOpenCandidateAndStaysInFullscreen() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspaceA = Workspace.get(byName: "a")
+        let workspaceB = Workspace.get(byName: "b")
+        _ = TestWindow.new(id: 1, parent: workspaceB.rootTilingContainer, app: .other)
+        let edge = TestWindow.new(id: 2, parent: workspaceA.floatingWindowsContainer, app: .shared)
+        edge.isSticky = true
+        enterMacOsNativeUnconventionalState(window: edge, container: workspaceA.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+
+        // Shortcut / focus-app candidate selection recognizes pinned native-fullscreen window so shortcut shows HUD instead of hiding
+        #expect(edge.isPinnedPopupCandidate)
+        assertEquals(selectKeptOpenPopupWindow(from: [edge]), edge)
+        #expect(edge.isKeptOpenPopup)
+
+        // Focusing in place from another workspace keeps the pinned window inside MacosFullscreenWindowsContainer
+        _ = workspaceB.focusWorkspace()
+        #expect(await focusPopupWindowInPlace(edge))
+        #expect(edge.parent is MacosFullscreenWindowsContainer)
+        #expect(edge.isSticky)
+    }
+
+    @Test func testMinimizingLastBackgroundTileHidesFloatingSiblingWithoutClearingMinimizedTileState() async {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let editor = TestWindow.new(id: 1, parent: workspace.rootTilingContainer, app: .other)
+        let tiledEdge = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        let floatingSibling = TestWindow.new(id: 3, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = tiledEdge.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = editor.focusWindow()
+
+        // Minimizing the last background tile hides the inactive floating sibling while preserving tile state on minimized window
+        enterMacOsNativeUnconventionalState(window: tiledEdge, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        #expect(TestApp.shared.isAppHidden)
+        #expect(floatingSibling.isFloating)
+        #expect(tiledEdge.parent is MacosMinimizedWindowsContainer)
+        assertEquals(tiledEdge.layoutReason, .macos(prevParentKind: .tilingContainer))
+        #expect(tiledEdge.prevTilingSlot != nil)
+        #expect(isTemporarilyTiledPopup(tiledEdge.windowId))
+
+        // When another tiled sibling still remains on the workspace, minimizing one tile keeps the app visible
+        TestApp.shared.isAppHidden = false
+        let tiledEdge2 = TestWindow.new(id: 4, parent: workspace.floatingWindowsContainer, app: .shared)
+        let tiledEdge3 = TestWindow.new(id: 5, parent: workspace.floatingWindowsContainer, app: .shared)
+        _ = tiledEdge2.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = tiledEdge3.focusWindow()
+        _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        _ = editor.focusWindow()
+        enterMacOsNativeUnconventionalState(window: tiledEdge2, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        #expect(!TestApp.shared.isAppHidden)
+        #expect(TestApp.shared.isPopupKeptOpen)
+    }
+
+    @Test func testLeavingPopupPermanentlyClearsMinimizedAndFullscreenSiblingPinsWithoutMovingThem() {
+        config.scratchpads["edge"] = Scratchpad(appId: TestApp.shared.rawAppBundleId!, widthPercent: 70, heightPercent: 70)
+        let workspace = Workspace.get(byName: "a")
+        let minimizedSibling = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, app: .shared)
+        let fullscreenSibling = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
+        minimizedSibling.isSticky = true
+        fullscreenSibling.isSticky = true
+        enterMacOsNativeUnconventionalState(window: minimizedSibling, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        enterMacOsNativeUnconventionalState(window: fullscreenSibling, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
+
+        resetMinimizedPopupWindows(pid: TestApp.shared.pid, clearTilingLayout: false)
+        clearStickyOnFullscreenPopupWindows(pid: TestApp.shared.pid)
+        #expect(!minimizedSibling.isSticky)
+        #expect(!fullscreenSibling.isSticky)
+        #expect(minimizedSibling.parent is MacosMinimizedWindowsContainer)
+        #expect(fullscreenSibling.parent is MacosFullscreenWindowsContainer)
     }
 }
