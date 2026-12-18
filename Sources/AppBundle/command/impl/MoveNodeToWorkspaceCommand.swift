@@ -52,14 +52,8 @@ func moveWindowToWorkspace(_ window: Window, _ targetWorkspace: Workspace, _ io:
         window.prevTilingSlot = nil
         window.bind(to: targetWorkspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
         guard focusFollowsWindow else { return .succ }
-        if window.scratchpad != nil { clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid) }
-        if window.app.isAppHidden {
-            guard window.app.unhideApp() else {
-                return .fail(io.err("Failed to unhide window with ID \(window.windowId)"))
-            }
-        }
-        if !config.automaticallyUnhideMacosHiddenApps {
-            try? await syncWindowsOfApp(pid: window.app.pid, isHidden: false)
+        guard await unhidePopupAppInPlace(window.app) else {
+            return .fail(io.err("Failed to unhide window with ID \(window.windowId)"))
         }
         return .from(bool: window.focusWindow())
     }
@@ -68,8 +62,7 @@ func moveWindowToWorkspace(_ window: Window, _ targetWorkspace: Workspace, _ io:
         : targetWorkspace.rootTilingContainer
     window.bind(to: targetContainer, adaptiveWeight: WEIGHT_AUTO, index: index)
     if focusFollowsWindow && window.scratchpad != nil && window.app.isAppHidden {
-        clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
-        guard window.app.unhideApp() else {
+        guard await unhidePopupAppInPlace(window.app, syncHiddenContainer: false) else {
             return .fail(io.err("Failed to unhide window with ID \(window.windowId)"))
         }
     }

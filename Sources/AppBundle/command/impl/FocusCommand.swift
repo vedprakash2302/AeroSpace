@@ -34,24 +34,16 @@ struct FocusCommand: Command {
                 }
             case .windowId(let windowId):
                 if let windowToFocus = Window.get(byId: windowId) {
-                    let hasParkedTiledPopup = windowToFocus.scratchpad != nil
-                        && windowToFocus.parent is MacosHiddenAppsWindowsContainer
-                        && (windowToFocus.isTemporarilyTiledPopupInHiddenAppsContainer
-                            || windowToFocus.app.tiledPopupWindow != nil)
+                    let isParkedWithTiledPopup = windowToFocus.parent is MacosHiddenAppsWindowsContainer
+                        && (windowToFocus.isParkedTiledPopup || windowToFocus.app.tiledPopupWindow != nil)
                     if windowToFocus.scratchpad != nil,
                        !(windowToFocus.parent is MacosMinimizedWindowsContainer),
-                       isTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid) || hasParkedTiledPopup
+                       isTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid) || isParkedWithTiledPopup
                     {
                         // App was hidden for its invisible tiled workspace (or is mid-reactivation before
                         // syncWindowsOfApp catches up): restore in place without summoning and destroying the tile
-                        clearTiledPopupHiddenForInvisibleWorkspace(pid: windowToFocus.app.pid)
-                        if windowToFocus.app.isAppHidden {
-                            guard windowToFocus.app.unhideApp() else {
-                                return .fail(io.err("Failed to unhide window with ID \(windowId)"))
-                            }
-                        }
-                        if !config.automaticallyUnhideMacosHiddenApps {
-                            try? await syncWindowsOfApp(pid: windowToFocus.app.pid, isHidden: false)
+                        guard await unhidePopupAppInPlace(windowToFocus.app) else {
+                            return .fail(io.err("Failed to unhide window with ID \(windowId)"))
                         }
                     } else if windowToFocus.isHiddenPopup {
                         if windowToFocus.parent is MacosFullscreenWindowsContainer {

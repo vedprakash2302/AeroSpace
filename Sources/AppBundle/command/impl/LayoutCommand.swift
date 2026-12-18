@@ -119,14 +119,7 @@ struct LayoutCommand: Command {
                 }
                 window.bindAsFloatingWindow(to: workspace)
                 if window.scratchpad != nil {
-                    let stillHasTiledWindow = Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
-                        $0.app.pid == window.app.pid && $0.isPresentForPopupKeepOpen && $0.scratchpad != nil && (
-                            $0.parent is TilingContainer ||
-                            $0.isTemporarilyTiledPopupInFullscreenContainer ||
-                            ($0.parent is MacosHiddenAppsWindowsContainer && isTemporarilyTiledPopup($0.windowId))
-                        )
-                    }
-                    if !stillHasTiledWindow {
+                    if window.app.tiledPopupWindow == nil {
                         clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
                     }
                 }
@@ -145,12 +138,7 @@ struct LayoutCommand: Command {
                     if !staysVisible {
                         hidePopupAppIfInactive(window.app, reason: "floated back to pop-up")
                     } else if isInteractiveUserAction && !window.app.isPopupKeptOpenOnAnyWorkspace {
-                        PopupStatusHud.shared.show(
-                            symbol: "rectangle.center.inset.filled",
-                            title: "\(window.app.displayName) back to pop-up",
-                            subtitle: "Auto-hides when you switch away",
-                            on: workspace.workspaceMonitorInfo,
-                        )
+                        showReturnedToPopupHud(appName: window.app.displayName, on: workspace.workspaceMonitorInfo)
                     }
                 } else if let size = window.lastFloatingSize {
                     window.setAxFrame(nil, size)

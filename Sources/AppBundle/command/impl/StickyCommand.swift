@@ -27,26 +27,19 @@ struct StickyCommand: Command {
         }
         if newState {
             switch window.windowParentCases {
-                case .floatingWindowsContainer:
+                case .floatingWindowsContainer, .tilingContainer:
                     if window.scratchpad != nil && window.app.isAppHidden {
                         guard window.app.unhideApp() else {
                             return .fail(io.err("Failed to unhide window with ID \(window.windowId)"))
                         }
                     }
-                case .tilingContainer:
-                    if window.scratchpad != nil && window.app.isAppHidden {
-                        guard window.app.unhideApp() else {
-                            return .fail(io.err("Failed to unhide window with ID \(window.windowId)"))
+                    if window.parent is TilingContainer {
+                        if window.scratchpad != nil {
+                            floatTiledPopupAndRestoreFrame(window, on: target.workspace)
+                        } else {
+                            window.bindAsFloatingWindow(to: target.workspace) // Sticky windows are always floating
+                            if let size = window.lastFloatingSize { window.setAxFrame(nil, size) }
                         }
-                    }
-                    window.bindAsFloatingWindow(to: target.workspace) // Sticky windows are always floating
-                    if window.scratchpad != nil {
-                        window.isFullscreen = false
-                        if !restorePreTilingPopupFrame(window, in: target.workspace), let size = window.lastFloatingSize {
-                            window.setAxFrame(nil, size)
-                        }
-                    } else if let size = window.lastFloatingSize {
-                        window.setAxFrame(nil, size)
                     }
                 case .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer, .macosMinimizedWindowsContainer:
                     return .fail(io.err("Can't make macOS minimized, fullscreen windows or windows of hidden apps sticky"))
@@ -57,53 +50,20 @@ struct StickyCommand: Command {
         window.isSticky = newState
         if window.scratchpad != nil {
             clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
-            if newState { clearTemporarilyTiledPopup(window.windowId) }
             if newState {
-                for sibling in siblingScratchpadWindows(of: window) {
-                    clearTemporarilyTiledPopup(sibling.windowId)
-                    if sibling.parent is TilingContainer {
-                        sibling.isFullscreen = false
-                        sibling.bindAsFloatingWindow(to: target.workspace)
-                        if !restorePreTilingPopupFrame(sibling, in: target.workspace), let size = sibling.lastFloatingSize {
-                            sibling.setAxFrame(nil, size)
-                        }
-                    } else if sibling.nodeWorkspace != target.workspace {
-                        sibling.bindAsFloatingWindow(to: target.workspace)
-                    }
-                    sibling.isSticky = true
-                }
-                for other in Workspace.all.flatMap(\.allLeafWindowsRecursive)
-                    where other !== window && other.app.pid == window.app.pid && other.lifeStatus == .invisible && other.scratchpad != nil
-                {
-                    clearTemporarilyTiledPopup(other.windowId)
-                    if other.parent is TilingContainer, let ws = other.nodeWorkspace {
-                        other.isFullscreen = false
-                        other.bindAsFloatingWindow(to: ws)
-                        other.isSticky = true
-                    } else if other.parent is MacosFullscreenWindowsContainer || other.parent is MacosHiddenAppsWindowsContainer {
-                        normalizeUnconventionalPopupReturnLayout(other)
-                    } else {
-                        other.isSticky = true
-                    }
-                }
-                resetMinimizedPopupWindows(pid: window.app.pid, clearTilingLayout: true)
-                resetFullscreenPopupWindows(pid: window.app.pid, clearSticky: false, clearTilingLayout: true)
+                clearTemporarilyTiledPopup(window.windowId)
+                syncPopupSiblingsForPin(of: window, on: target.workspace)
+                window.markAsMostRecentChild()
             } else {
                 clearStickyOnAllPopupWindows(pid: window.app.pid)
             }
-            if newState { window.markAsMostRecentChild() }
             eventLog("Pop-up \(window.logDescription) \(newState ? "pinned open" : "unpinned")")
             if !newState {
                 let staysVisible = window.app.isPopupKeptOpen || isPopupAppEffectivelyFocused(pid: window.app.pid, app: window.app)
                 if !staysVisible {
                     hidePopupAppIfInactive(window.app, reason: "unpinned")
                 } else if isInteractiveUserAction {
-                    PopupStatusHud.shared.show(
-                        symbol: "rectangle.center.inset.filled",
-                        title: "\(window.app.displayName) back to pop-up",
-                        subtitle: "Auto-hides when you switch away",
-                        on: target.workspace.workspaceMonitorInfo,
-                    )
+                    showReturnedToPopupHud(appName: window.app.displayName, on: target.workspace.workspaceMonitorInfo)
                 }
             } else if isInteractiveUserAction {
                 PopupStatusHud.shared.show(

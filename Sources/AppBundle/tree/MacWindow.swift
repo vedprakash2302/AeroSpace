@@ -98,7 +98,7 @@ final class MacWindow: Window {
         markWindowAsReallyClosedIfScreenIsUnlocked(windowId)
         // While the screen is locked, windows only seem closed. See: closedWindowsCache
         if !isScreenLocked() { rememberTileOfClosedWindow(self) }
-        let wasKeptOpenPopup = scratchpad != nil && (isSticky || parent is TilingContainer || isTemporarilyTiledPopupInNativeFullscreen)
+        let wasKeptOpenPopup = isKeptOpenPopup
         let parent = unbindFromParent().parent
         let deadWindowWorkspace = parent.nodeWorkspace
         let focus = globalFocus

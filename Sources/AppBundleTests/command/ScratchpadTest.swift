@@ -1762,7 +1762,7 @@ struct ScratchpadTest {
         enterMacOsNativeUnconventionalState(window: edge, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
 
         // Intentionally tiled pop-up in native fullscreen stays kept-open and is focused in place by focus-app / scratchpad
-        #expect(edge.isTemporarilyTiledPopupInNativeFullscreen)
+        #expect(edge.isTiledPopup)
         #expect(edge.isKeptOpenPopup)
         #expect(edge.isKeptOpenPopupRightNow)
         #expect(shouldFocusPopupWindowInPlace(edge))
@@ -1772,7 +1772,7 @@ struct ScratchpadTest {
         // An ordinary (non-tiled) floating pop-up in native fullscreen is NOT kept-open, but is still focused in place
         let ordinaryPopup = TestWindow.new(id: 2, parent: workspace.floatingWindowsContainer, app: .shared)
         enterMacOsNativeUnconventionalState(window: ordinaryPopup, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
-        #expect(!ordinaryPopup.isTemporarilyTiledPopupInNativeFullscreen)
+        #expect(!ordinaryPopup.isTiledPopup)
         #expect(!ordinaryPopup.isKeptOpenPopup)
         #expect(shouldFocusPopupWindowInPlace(ordinaryPopup))
     }
@@ -1914,7 +1914,7 @@ struct ScratchpadTest {
         _ = edge.focusWindow()
         _ = await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
         enterMacOsNativeUnconventionalState(window: edge, container: workspaceA.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
-        #expect(edge.isTemporarilyTiledPopupInFullscreenContainer)
+        #expect(edge.isTiledPopup)
 
         // Switch away to workspace B so workspace A becomes invisible
         _ = editor.focusWindow()
@@ -2117,8 +2117,7 @@ struct ScratchpadTest {
         enterMacOsNativeUnconventionalState(window: minimizedSibling, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
         enterMacOsNativeUnconventionalState(window: fullscreenSibling, container: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1)
 
-        resetMinimizedPopupWindows(pid: TestApp.shared.pid, clearTilingLayout: false)
-        resetFullscreenPopupWindows(pid: TestApp.shared.pid, clearSticky: true, clearTilingLayout: false)
+        clearStickyOnAllPopupWindows(pid: TestApp.shared.pid)
         #expect(!minimizedSibling.isSticky)
         #expect(!fullscreenSibling.isSticky)
         #expect(minimizedSibling.parent is MacosMinimizedWindowsContainer)

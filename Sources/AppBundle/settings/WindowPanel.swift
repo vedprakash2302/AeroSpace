@@ -219,7 +219,7 @@ final class WindowPanelState: ObservableObject {
         guard let window = Window.get(byId: windowId) else { return }
         workspace = window.nodeWorkspace?.name ?? ""
         isFloating = window.isFloating
-        isTiled = window.parent is TilingContainer || window.isTemporarilyTiledPopupInFullscreenContainer
+        isTiled = window.parent is TilingContainer || window.isTiledPopup
         isSticky = window.isSticky
         isFullscreen = window.isFullscreen || isFilledFloatingWindow(window)
         extraWindow = window.extraWindow

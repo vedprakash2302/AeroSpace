@@ -132,9 +132,7 @@ import Common
     guard let parent = window.windowParentCases else { return }
     let workspaceBefore = window.nodeWorkspace
     let prevMru = container is MacosHiddenAppsWindowsContainer ? workspaceBefore?.mostRecentWindowInMruOrder : nil
-    let wasKeptOpenPopup = container === macosMinimizedWindowsContainer
-        && window.scratchpad != nil
-        && (window.isSticky || window.parent is TilingContainer || window.isTemporarilyTiledPopupInNativeFullscreen)
+    let wasKeptOpenPopup = container === macosMinimizedWindowsContainer && window.isKeptOpenPopup
     if container === macosMinimizedWindowsContainer, let workspace = workspaceBefore {
         window.workspaceBeforeMinimized = workspace.name
     }
