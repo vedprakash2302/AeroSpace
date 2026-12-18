@@ -33,13 +33,6 @@ struct ScratchpadCommand: Command {
                             : "Turn off Keep live to return to pop-up",
                         on: focus.workspace.workspaceMonitorInfo,
                     )
-                case .pinned:
-                    PopupStatusHud.shared.show(
-                        symbol: "pin.fill",
-                        title: "\(app.displayName) is pinned open",
-                        subtitle: "Press Pin again to return to pop-up",
-                        on: focus.workspace.workspaceMonitorInfo,
-                    )
                 case .tiled:
                     PopupStatusHud.shared.show(
                         symbol: "rectangle.split.2x1",
@@ -183,7 +176,6 @@ enum PopupFrame {
     _ scratchpad: Scratchpad,
     to workspace: Workspace,
     reposition: Bool = true,
-    keepSticky: Bool = false,
     preserveTiledSiblings: Bool = false,
 ) {
     let name = window.namedScratchpad?.name
@@ -216,7 +208,6 @@ enum PopupFrame {
         if sibling.nodeWorkspace != workspace || !sibling.isFloating {
             moveScratchpadWindow(sibling, to: workspace)
         }
-        if keepSticky { sibling.isSticky = true }
         if let name, popupConfigSizes[sibling.windowId] == nil {
             popupConfigSizes[sibling.windowId] = (name, scratchpad.appId, scratchpad.widthPercent, scratchpad.heightPercent)
         }
@@ -371,7 +362,7 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     for window in windows {
         guard window.scratchpad != nil, window.lifeStatus != .dead else { continue }
         let wasAlreadyScratchpad = window.app.rawAppBundleId.map { previousScratchpadAppIds.contains($0) } ?? false
-        if wasAlreadyScratchpad && (window.isSticky || isTemporarilyTiledPopup(window.windowId) || window.isKeptLive) {
+        if wasAlreadyScratchpad && (isTemporarilyTiledPopup(window.windowId) || window.isKeptLive) {
             continue
         }
         window.isSticky = false
@@ -583,18 +574,12 @@ func shouldHidePopupsOnAppActivation(
             macApp.setOptimisticHidden(false, ttl: .milliseconds(250))
         }
         if nativeFocused.parent is MacosFullscreenWindowsContainer
-            || (nativeFocused.parent is MacosMinimizedWindowsContainer
-                && (nativeFocused.isSticky || isTemporarilyTiledPopup(nativeFocused.windowId) || nativeFocused.app.hasPinnedPopupWindow))
+            || (nativeFocused.parent is MacosMinimizedWindowsContainer && isTemporarilyTiledPopup(nativeFocused.windowId))
             || nativeFocused.isParkedTiledPopup
         {
             // Preserve native container & saved return layout until normalizeLayoutReason / syncWindowsOfApp reconciles it
         } else if nativeFocused.isKeptLive {
             // Keep live pop-up in place on its workspace without summoning or changing its layout/frame
-        } else if nativeFocused.isSticky || nativeFocused.app.hasPinnedPopupWindow {
-            // Keep pinned pop-up open in place without stripping `isSticky`
-            if nativeFocused.nodeWorkspace?.isVisible != true {
-                bindPinnedPopupToWorkspace(nativeFocused, to: globalFocus.workspace)
-            }
         } else if nativeFocused.parent is TilingContainer || nativeFocused.app.tiledPopupWindow != nil {
             // Keep temporarily tiled pop-up in its workspace tiling container
         } else {

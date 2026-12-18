@@ -497,7 +497,6 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
                 isScratchpad: isScratchpad,
                 isFocusedApp: focusedAppPid == $0.app.pid,
                 isPopupKeptOpen: isScratchpad && keptOpenPopupPids.contains($0.app.pid),
-                isSticky: $0.isSticky,
                 isKeptLive: $0.isKeptLive,
             ) {
                 case .skip: false
@@ -653,12 +652,10 @@ func actionForWindowOnInvisibleWorkspace(
     isScratchpad: Bool,
     isFocusedApp: Bool,
     isPopupKeptOpen: Bool = false,
-    isSticky: Bool = false,
     isKeptLive: Bool = false,
 ) -> InvisibleWorkspaceWindowAction {
     if isInHiddenAppsContainer || isAppHidden || isKeptLive { return .skip }
     if isScratchpad {
-        if isSticky { return .skip }
         if isPopupKeptOpen { return .hideInCorner }
         return isFocusedApp ? .skip : .hidePopupApp
     }
@@ -685,7 +682,6 @@ private func hideWindowsOfInvisibleWorkspaces(
                 isScratchpad: isScratchpad,
                 isFocusedApp: focusedAppPid == window.app.pid,
                 isPopupKeptOpen: isScratchpad && keptOpenPopupPids.contains(window.app.pid),
-                isSticky: window.isSticky,
                 isKeptLive: window.isKeptLive,
             ) {
                 case .skip: break
@@ -743,7 +739,6 @@ private func hideWindowsOfInvisibleWorkspaces(
                   isScratchpad: isScratchpad,
                   isFocusedApp: currentFocusedAppPid == app.pid,
                   isPopupKeptOpen: isScratchpad && currentKeptOpenPopupPids.contains(app.pid),
-                  isSticky: window.isSticky,
                   isKeptLive: window.isKeptLive,
               ) == .hidePopupApp
         else { continue }

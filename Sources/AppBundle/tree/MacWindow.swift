@@ -359,12 +359,6 @@ func runOnWindowDetected(ifConventional window: Window) async {
             if let scratchpad = window.scratchpad { // Scratchpad apps don't participate in on-window-detected callbacks
                 // Exclude `window` itself: a newly detected conventional window starts bound to a tiling container
                 // before `runOnWindowDetected` runs
-                if window.app.hasPinnedPopupWindow(excluding: window) {
-                    // App is temporarily pinned open: float the new window on the focused workspace and keep it pinned
-                    window.bindAsFloatingWindow(to: globalFocus.workspace)
-                    window.isSticky = true
-                    return
-                }
                 if let tiledWorkspace = window.app.tiledPopupWindow(excluding: window)?.nodeWorkspace {
                     // App is temporarily tiled: keep the tiled sibling intact and float this extra window beside it
                     window.bindAsFloatingWindow(to: tiledWorkspace)

@@ -69,7 +69,6 @@ func moveFloatingWindow(_ window: Window, to targetWorkspace: Workspace) {
             scratchpad,
             to: targetWorkspace,
             reposition: true,
-            keepSticky: window.isSticky,
             preserveTiledSiblings: true,
         )
     }

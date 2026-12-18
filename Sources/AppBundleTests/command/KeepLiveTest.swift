@@ -334,11 +334,11 @@ struct KeepLiveTest {
         assertEquals(tiledEntry?.isManual, false)
         assertEquals(tiledEntry?.isAutoDetected, true)
 
-        // Pinning the pop-up puts it into keptOpenPopups as well
-        await parseCommand("sticky on").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        // Temporarily tiling the pop-up puts it into keptOpenPopups (Tiled Pop-ups) as well
+        await parseCommand("layout floating tiling").cmdOrDie.run(.defaultEnv, .emptyStdin)
         updateTrayText()
         assertEquals(TrayMenuModel.shared.keptOpenPopups.count, 1)
-        assertEquals(TrayMenuModel.shared.keptOpenPopups.first?.isPinned, true)
+        assertEquals(TrayMenuModel.shared.keptOpenPopups.first?.workspaceName, ws.name)
     }
 
     // MARK: - Empirical WindowServer auto-detection signals

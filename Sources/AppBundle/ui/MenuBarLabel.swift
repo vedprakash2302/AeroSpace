@@ -72,7 +72,7 @@ struct MenuBarLabel: View {
                     .frame(width: itemSize * 0.72, height: itemSize * 0.72)
             }
             if !viewModel.keptOpenPopups.isEmpty {
-                Image(systemName: "pin.fill")
+                Image(systemName: "rectangle.split.2x1")
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .symbolRenderingMode(.monochrome)

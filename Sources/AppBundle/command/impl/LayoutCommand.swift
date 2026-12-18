@@ -85,7 +85,6 @@ struct LayoutCommand: Command {
                             } else if window.app.isAppHidden {
                                 markTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
                             }
-                            clearStickyOnAllPopupWindows(pid: window.app.pid)
                         }
                         window.isSticky = false // Sticky windows are always floating
                         forgetFloatingFill(window)

@@ -96,17 +96,15 @@ enum AxPermissionStatus: Equatable {
     var keptByPid: [pid_t: KeptOpenPopupViewModel] = [:]
     var keptLiveWindows: [KeptLiveWindowViewModel] = []
     for window in Workspace.all.flatMap(\.allLeafWindowsRecursive) {
-        if window.isPresentForPopupKeepOpen && window.isPinnedOrTiledPopup {
+        if window.isPresentForPopupKeepOpen && window.isActiveTiledPopup {
             let pid = window.app.pid
-            let existing = keptByPid[pid]
-            let isPinned = window.isSticky || existing?.isPinned == true
-            let workspaceName = isPinned ? nil : (existing?.workspaceName ?? window.nodeWorkspace?.name)
-            keptByPid[pid] = KeptOpenPopupViewModel(
-                pid: pid,
-                appName: window.app.displayName,
-                isPinned: isPinned,
-                workspaceName: workspaceName,
-            )
+            if keptByPid[pid] == nil {
+                keptByPid[pid] = KeptOpenPopupViewModel(
+                    pid: pid,
+                    appName: window.app.displayName,
+                    workspaceName: window.nodeWorkspace?.name,
+                )
+            }
         }
         if window.isKeptLive {
             keptLiveWindows.append(
@@ -147,7 +145,6 @@ struct KeptLiveWindowViewModel: Hashable, Identifiable {
 struct KeptOpenPopupViewModel: Hashable, Identifiable {
     let pid: pid_t
     let appName: String
-    let isPinned: Bool
     let workspaceName: String?
 
     var id: pid_t { pid }

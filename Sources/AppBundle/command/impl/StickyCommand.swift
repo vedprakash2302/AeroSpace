@@ -25,21 +25,27 @@ struct StickyCommand: Command {
                     return .succ(io.err(msg))
             }
         }
+        if window.scratchpad != nil {
+            if newState {
+                if isInteractiveUserAction {
+                    PopupStatusHud.shared.show(
+                        symbol: "pin.slash",
+                        title: "\(window.app.displayName) is a pop-up",
+                        subtitle: "Use Keep live or Tile for now",
+                        on: target.workspace.workspaceMonitorInfo,
+                    )
+                }
+                return .fail(io.err("Pop-up windows can't be pinned. Use 'keep-live' to keep a window live for sharing, or 'layout tiling' to tile it for now"))
+            }
+            window.isSticky = false
+            return .succ
+        }
         if newState {
             switch window.windowParentCases {
                 case .floatingWindowsContainer, .tilingContainer:
-                    if window.scratchpad != nil && window.app.isAppHidden {
-                        guard window.app.unhideApp() else {
-                            return .fail(io.err("Failed to unhide window with ID \(window.windowId)"))
-                        }
-                    }
                     if window.parent is TilingContainer {
-                        if window.scratchpad != nil {
-                            floatTiledPopupAndRestoreFrame(window, on: target.workspace)
-                        } else {
-                            window.bindAsFloatingWindow(to: target.workspace) // Sticky windows are always floating
-                            if let size = window.lastFloatingSize { window.setAxFrame(nil, size) }
-                        }
+                        window.bindAsFloatingWindow(to: target.workspace) // Sticky windows are always floating
+                        if let size = window.lastFloatingSize { window.setAxFrame(nil, size) }
                     }
                 case .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer, .macosMinimizedWindowsContainer:
                     return .fail(io.err("Can't make macOS minimized, fullscreen windows or windows of hidden apps sticky"))
@@ -48,32 +54,7 @@ struct StickyCommand: Command {
             }
         }
         window.isSticky = newState
-        if window.scratchpad != nil {
-            clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)
-            if newState {
-                clearTemporarilyTiledPopup(window.windowId)
-                syncPopupSiblingsForPin(of: window, on: target.workspace)
-                window.markAsMostRecentChild()
-            } else {
-                clearStickyOnAllPopupWindows(pid: window.app.pid)
-            }
-            eventLog("Pop-up \(window.logDescription) \(newState ? "pinned open" : "unpinned")")
-            if !newState {
-                let staysVisible = window.app.isPopupKeptOpen || isPopupAppEffectivelyFocused(pid: window.app.pid, app: window.app)
-                if !staysVisible {
-                    hidePopupAppIfInactive(window.app, reason: "unpinned")
-                } else if isInteractiveUserAction && !window.app.isPopupKeptOpenOnAnyWorkspace {
-                    showReturnedToPopupHud(appName: window.app.displayName, on: target.workspace.workspaceMonitorInfo)
-                }
-            } else if isInteractiveUserAction {
-                PopupStatusHud.shared.show(
-                    symbol: "pin.fill",
-                    title: "\(window.app.displayName) pinned open",
-                    subtitle: "Stays visible across apps & workspaces",
-                    on: target.workspace.workspaceMonitorInfo,
-                )
-            }
-        } else if isInteractiveUserAction {
+        if isInteractiveUserAction {
             PopupStatusHud.shared.show(
                 symbol: newState ? "pin.fill" : "pin.slash",
                 title: newState ? "\(window.app.displayName) pinned" : "\(window.app.displayName) unpinned",
