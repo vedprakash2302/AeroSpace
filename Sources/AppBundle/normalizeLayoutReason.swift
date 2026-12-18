@@ -59,7 +59,7 @@ import Common
     }
 }
 
-@MainActor private func _normalizeLayoutReason(
+@MainActor func _normalizeLayoutReason(
     workspace: Workspace,
     windows: [Window],
     _ windowStates: [OpaqueWindowId: MacosWindowNativeState],
@@ -69,7 +69,7 @@ import Common
         guard let state = windowStates[window.windowId] else { continue }
         let isMacosFullscreen = state == .nativeFullscreen
         let isMacosMinimized = state == .nativeMinimized
-        let isMacosWindowOfHiddenApp = !isMacosFullscreen && !isMacosMinimized && hiddenApps[window.macAppUnsafe.pid] == true
+        let isMacosWindowOfHiddenApp = !isMacosFullscreen && !isMacosMinimized && hiddenApps[window.app.pid] == true
         switch window.layoutReason {
             case .standard:
                 guard window.windowParentCases != nil else { continue }
@@ -80,7 +80,11 @@ import Common
                         enterMacOsNativeUnconventionalState(window: window, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
                     case isMacosWindowOfHiddenApp:
                         enterMacOsNativeUnconventionalState(window: window, container: workspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER)
-                    default: break
+                    default:
+                        if window.scratchpad != nil && window.isFloating && workspace.isVisible && !window.app.isAppHidden && hasPreTilingPopupFrame(window.windowId) {
+                            window.isFullscreen = false
+                            _ = restorePreTilingPopupFrame(window, in: workspace)
+                        }
                 }
             case .macos(let prevParentKind):
                 if !isMacosFullscreen && !isMacosMinimized && !isMacosWindowOfHiddenApp {
@@ -159,6 +163,7 @@ import Common
     prevParentKind: WindowParentCases.Kind,
     workspace: Workspace,
     _ cm: CancellationMode,
+    restorePopupFrameNow: Bool = true,
 ) async throws {
     let wasHiddenAppContainer = window.parent is MacosHiddenAppsWindowsContainer
     let prevMru = wasHiddenAppContainer ? workspace.mostRecentWindowInMruOrder : nil
@@ -197,9 +202,11 @@ import Common
                 try await window.relayoutWindow(on: workspace, cm)
         }
     }
-    if window.scratchpad != nil && window.isFloating && workspace.isVisible && !window.app.isAppHidden {
+    if window.scratchpad != nil && window.isFloating {
         window.isFullscreen = false
-        _ = restorePreTilingPopupFrame(window, in: workspace)
+        if restorePopupFrameNow && workspace.isVisible && !window.app.isAppHidden {
+            _ = restorePreTilingPopupFrame(window, in: workspace)
+        }
     }
     if let prevMru, prevMru !== window, prevMru.nodeWorkspace == workspace {
         prevMru.markAsMostRecentChild()

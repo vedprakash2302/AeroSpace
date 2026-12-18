@@ -27,8 +27,18 @@ struct StickyCommand: Command {
         }
         if newState {
             switch window.windowParentCases {
-                case .floatingWindowsContainer: break
+                case .floatingWindowsContainer:
+                    if window.scratchpad != nil && window.app.isAppHidden {
+                        guard window.app.unhideApp() else {
+                            return .fail(io.err("Failed to unhide window with ID \(window.windowId)"))
+                        }
+                    }
                 case .tilingContainer:
+                    if window.scratchpad != nil && window.app.isAppHidden {
+                        guard window.app.unhideApp() else {
+                            return .fail(io.err("Failed to unhide window with ID \(window.windowId)"))
+                        }
+                    }
                     window.bindAsFloatingWindow(to: target.workspace) // Sticky windows are always floating
                     if window.scratchpad != nil {
                         window.isFullscreen = false

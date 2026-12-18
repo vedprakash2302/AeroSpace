@@ -74,6 +74,11 @@ struct LayoutCommand: Command {
                     case .floatingWindowsContainer(let container):
                         guard let workspace = container.nodeWorkspace else { return .fail(io.err(bugPrompt())) }
                         if window.scratchpad != nil {
+                            if workspace.isVisible && window.app.isAppHidden {
+                                guard window.app.unhideApp() else {
+                                    return .fail(io.err("Failed to unhide window with ID \(window.windowId)"))
+                                }
+                            }
                             rememberPreTilingPopupFrame(window, in: workspace)
                             if workspace.isVisible {
                                 clearTiledPopupHiddenForInvisibleWorkspace(pid: window.app.pid)

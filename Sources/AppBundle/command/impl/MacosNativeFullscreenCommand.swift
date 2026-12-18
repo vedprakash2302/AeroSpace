@@ -44,12 +44,14 @@ struct MacosNativeFullscreenCommand: Command {
                             prevParentKind: prevParentKind,
                             workspace: workspace,
                             .nonCancellable,
+                            restorePopupFrameNow: false,
                         )
                     } catch {
                         return .fail(io.err(bugPrompt()))
                     }
                 default:
                     if window.scratchpad != nil && !isTemporarilyTiledPopup(window.windowId) {
+                        window.isFullscreen = false
                         window.bindAsFloatingWindow(to: workspace)
                     } else {
                         do {

@@ -126,7 +126,7 @@ struct ScratchpadCommand: Command {
 }
 
 @MainActor func rememberPreTilingPopupFrame(_ window: Window, in workspace: Workspace) {
-    guard window.scratchpad != nil else { return }
+    guard window.scratchpad != nil, preTilingPopupFrames[window.windowId] == nil else { return }
     if let macWindow = window as? MacWindow, let current = currentPopupFrame(macWindow) {
         preTilingPopupFrames[window.windowId] = current
     } else if let observed = window.lastObservedFloatingRect {
@@ -767,9 +767,10 @@ enum PopupFrame {
             }
             continue
         }
-        if preserveTiledSiblings && sibling.parent is MacosHiddenAppsWindowsContainer && sibling.app.isAppHidden {
-            // Keep parked siblings of a hidden pop-up app in the destination workspace's hidden-apps container so their
-            // saved tiling/floating return layout and tile intent remain intact
+        if preserveTiledSiblings && sibling.parent is MacosHiddenAppsWindowsContainer {
+            // Keep parked siblings in the destination workspace's hidden-apps container regardless of the app-wide
+            // hidden flag (e.g. if macOS already marked the app unhidden before syncWindowsOfApp catches up) so
+            // their saved tiling/floating return layout and tile intent remain intact
             if sibling.nodeWorkspace != workspace {
                 sibling.prevTilingSlot = nil
                 sibling.bind(to: workspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
