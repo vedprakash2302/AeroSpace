@@ -18,6 +18,9 @@ enum GlobalObserver {
             if !TrayMenuModel.shared.isEnabled { return }
             let isActivation = notifName == NSWorkspace.didActivateApplicationNotification.rawValue
             if isActivation, let nsApp {
+                if refreshAutoDetectedSharedWindows() {
+                    updateTrayText()
+                }
                 onAppActivatedForScratchpads(nsApp)
             }
             // An activated app isn't hidden anymore

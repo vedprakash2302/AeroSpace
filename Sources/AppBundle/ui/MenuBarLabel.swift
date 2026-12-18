@@ -40,6 +40,7 @@ struct MenuBarLabel: View {
             colorScheme: menuColorScheme,
             hasWarnings: viewModel.lastReloadConfigContainedWarnings,
             hasKeptOpenPopups: !viewModel.keptOpenPopups.isEmpty,
+            hasKeptLiveWindows: !viewModel.keptLiveWindows.isEmpty,
             trayText: viewModel.trayText,
             trayItems: viewModel.trayItems,
             workspaces: viewModel.workspaces,
@@ -61,6 +62,14 @@ struct MenuBarLabel: View {
                     .symbolRenderingMode(.monochrome)
                     .foregroundStyle(finalColor)
                     .frame(width: itemSize, height: itemSize)
+            }
+            if !viewModel.keptLiveWindows.isEmpty {
+                Image(systemName: "record.circle.fill")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .symbolRenderingMode(.monochrome)
+                    .foregroundStyle(finalColor)
+                    .frame(width: itemSize * 0.72, height: itemSize * 0.72)
             }
             if !viewModel.keptOpenPopups.isEmpty {
                 Image(systemName: "pin.fill")
@@ -231,6 +240,7 @@ struct MenuBarRenderKey: Hashable {
     private let colorScheme: ColorScheme
     private let hasWarnings: Bool
     private let hasKeptOpenPopups: Bool
+    private let hasKeptLiveWindows: Bool
     private let trayText: String
     private let trayItems: [TrayItem]
     private let workspaces: [ShownWorkspace]
@@ -241,6 +251,7 @@ struct MenuBarRenderKey: Hashable {
         colorScheme: ColorScheme,
         hasWarnings: Bool,
         hasKeptOpenPopups: Bool = false,
+        hasKeptLiveWindows: Bool = false,
         trayText: String,
         trayItems: [TrayItem],
         workspaces: [WorkspaceViewModel],
@@ -250,6 +261,7 @@ struct MenuBarRenderKey: Hashable {
         self.colorScheme = colorScheme
         self.hasWarnings = hasWarnings
         self.hasKeptOpenPopups = hasKeptOpenPopups
+        self.hasKeptLiveWindows = hasKeptLiveWindows
         self.trayText = switch style {
             case .monospacedText, .systemText: trayText
             case .squares, .i3, .i3Ordered: ""

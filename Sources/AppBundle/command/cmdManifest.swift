@@ -42,6 +42,8 @@ extension CmdArgs {
                 command = FullscreenCommand(args: self as! FullscreenCmdArgs)
             case .joinWith:
                 command = JoinWithCommand(args: self as! JoinWithCmdArgs)
+            case .keepLive:
+                command = KeepLiveCommand(args: self as! KeepLiveCmdArgs)
             case .layout:
                 command = LayoutCommand(args: self as! LayoutCmdArgs)
             case .listApps:

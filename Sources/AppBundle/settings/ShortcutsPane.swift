@@ -171,6 +171,7 @@ struct ShortcutsPane: View {
             Button("Show the Window Panel") { newShortcut = NewShortcut(title: "Show the window panel", commands: ["window-panel"]) }
             Button("Float or Tile the Window") { newShortcut = NewShortcut(title: "Float or tile the window", commands: ["layout floating tiling"]) }
             Button("Pin or Unpin the Window") { newShortcut = NewShortcut(title: "Pin or unpin the window", commands: ["sticky"]) }
+            Button("Keep the Window Live") { newShortcut = NewShortcut(title: "Keep the window live for sharing", commands: ["keep-live"]) }
             Button("Center the Window") { newShortcut = NewShortcut(title: "Center the window", commands: ["center"]) }
             Button("Fill the Screen") { newShortcut = NewShortcut(title: "Fill the screen", commands: ["fullscreen"]) }
             Button("Reload the Config") { newShortcut = NewShortcut(title: "Reload the config", commands: ["reload-config"]) }

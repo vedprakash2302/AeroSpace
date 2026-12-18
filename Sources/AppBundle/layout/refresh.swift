@@ -153,6 +153,7 @@ func runHeavyCompleteRefreshSession(
             await refreshModel_nonCancellable()
             try await refresh()
             gcMonitors()
+            refreshAutoDetectedSharedWindows(force: true)
 
             updateTrayText()
             SecureInputPanel.shared.refresh()
@@ -208,6 +209,7 @@ func runLightSession<T>(
             if let window = nativeFocused.value { try await debugWindowsIfRecording(window, .cancellable) }
             updateFocusCache(nativeFocused.value)
         }
+        if !isDragging { refreshAutoDetectedSharedWindows() }
         let focusBefore = globalFocus.windowOrNil
 
         await refreshModel_nonCancellable()
@@ -371,6 +373,14 @@ func layoutStepsAfterShowingWindows(isFocusing: Bool, isHidingWindows: Bool) -> 
     return isFocusing ? [.waitForFocusedWindow, .hideWindows, .nativeFocus] : [.hideWindows]
 }
 
+/// Last visible workspace name laid out on each monitor, so `layoutWorkspaces` knows when a workspace switch occurred
+/// and raises incoming windows above any kept-live window staying on an invisible workspace behind them
+@MainActor private var lastLaidOutWorkspaceByMonitor: [Point: String] = [:]
+
+@MainActor func resetLastLaidOutWorkspaceByMonitor() {
+    lastLaidOutWorkspaceByMonitor = [:]
+}
+
 @MainActor
 private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) async throws {
     defer {
@@ -417,8 +427,16 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
     // to reduce flicker, first unhide visible workspaces, then hide invisible ones
     var shownWindows: [MacWindow] = []
     var tiledPopupsToUnhide: [(window: MacWindow, workspaceName: String)] = []
+    var monitorsWithWorkspaceChangeOrUnhide: Set<Point> = []
+    let currentMonitorKeys = Set(monitors.map(\.rect.topLeftCorner))
+    lastLaidOutWorkspaceByMonitor = lastLaidOutWorkspaceByMonitor.filter { currentMonitorKeys.contains($0.key) }
     for monitor in monitors {
+        let monitorKey = monitor.rect.topLeftCorner
         let workspace = monitor.visibleWorkspace
+        if lastLaidOutWorkspaceByMonitor[monitorKey] != workspace.name {
+            monitorsWithWorkspaceChangeOrUnhide.insert(monitorKey)
+            lastLaidOutWorkspaceByMonitor[monitorKey] = workspace.name
+        }
         let hiddenTiledOnWorkspace = workspace.allLeafWindowsRecursive
             .filter(\.isTiledPopupHiddenForInvisibleWorkspace)
             .map { $0 as! MacWindow } // todo as!
@@ -434,8 +452,13 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
         }
         let windows = workspace.allLeafWindowsRecursive.map { $0 as! MacWindow } // todo as!
         var knownFloatingRects: [OpaqueWindowId: Rect] = [:]
+        var didUnhideAny = false
         for window in windows {
+            if window.isHiddenInCorner { didUnhideAny = true }
             if let rect = window.unhideFromCorner() { knownFloatingRects[window.windowId] = rect }
+        }
+        if didUnhideAny {
+            monitorsWithWorkspaceChangeOrUnhide.insert(monitorKey)
         }
         try await workspace.layoutWorkspace(knownFloatingRects: knownFloatingRects)
         shownWindows += windows
@@ -456,6 +479,15 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
     }
     let focusedAppPid = globalFocus.windowOrNil?.app.pid
     let keptOpenPopupPids = keptOpenPopupPidsRightNow()
+    let monitorsWithInvisibleKeptLive: Set<Point> = Set(
+        Workspace.all.compactMap { workspace -> Point? in
+            guard !workspace.isVisible else { return nil }
+            let hasKeptLive = workspace.allLeafWindowsRecursive.contains {
+                $0.isKeptLive && ($0 as? MacWindow)?.isHiddenInCorner != true
+            }
+            return hasKeptLive ? workspace.workspaceMonitorInfo.rect.topLeftCorner : nil
+        },
+    )
     let isHidingWindows = Workspace.all.contains { workspace in
         !workspace.isVisible && workspace.allLeafWindowsRecursive.contains {
             let isScratchpad = $0.scratchpad != nil
@@ -466,6 +498,7 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
                 isFocusedApp: focusedAppPid == $0.app.pid,
                 isPopupKeptOpen: isScratchpad && keptOpenPopupPids.contains($0.app.pid),
                 isSticky: $0.isSticky,
+                isKeptLive: $0.isKeptLive,
             ) {
                 case .skip: false
                 case .hidePopupApp: true
@@ -473,11 +506,54 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
             }
         }
     }
-    // When another incoming window overlaps the focused one (e.g. an accordion or floating window), raise the focused
-    // window on its AX thread before hiding outgoing windows so the other window doesn't flash in front of it while
-    // macOS finishes activating the app
+    // When an invisible workspace on the same monitor holds a kept-live window (staying at its normal on-screen frame),
+    // raise incoming visible-workspace windows in background so unfocused incoming windows sit cleanly in front of it
+    var backgroundRaises: [(job: RunLoopJob, completion: FrameCompletion)] = []
+    if !monitorsWithInvisibleKeptLive.isEmpty {
+        let pendingTargetId = pendingFocus?.window?.windowId
+        let focusedWindowId = pendingTargetId ?? globalFocus.windowOrNil?.windowId
+        for monitor in monitors {
+            let monitorKey = monitor.rect.topLeftCorner
+            guard monitorsWithInvisibleKeptLive.contains(monitorKey),
+                  monitorsWithWorkspaceChangeOrUnhide.contains(monitorKey)
+            else { continue }
+            let incoming = monitor.visibleWorkspace.allLeafWindowsRecursive
+                .compactMap { $0 as? MacWindow }
+                .filter { window in
+                    guard !window.isHiddenPopup, window.windowId != pendingTargetId else { return false }
+                    // Don't raise buried tabs of an accordion container above its active child
+                    if let tilingParent = window.parent as? TilingContainer,
+                       tilingParent.layout == .accordion,
+                       tilingParent.mostRecentChild !== window
+                    {
+                        return false
+                    }
+                    return true
+                }
+            // Raise unfocused tiles first, then unfocused floating windows, then focused (if not handled by preHideRaise)
+            let unfocused = incoming.filter { $0.windowId != focusedWindowId }
+            let focused = incoming.filter { $0.windowId == focusedWindowId }
+            let orderedIncoming = unfocused.filter { !$0.isFloating } + unfocused.filter(\.isFloating) + focused
+            for window in orderedIncoming {
+                if let raise = window.macApp.raiseInBackground(window.windowId) {
+                    backgroundRaises.append(raise)
+                }
+            }
+        }
+    }
+    defer { backgroundRaises.forEach { $0.job.cancel() } }
+    // When another incoming window overlaps the focused one (e.g. an accordion or floating window), or a kept-live window
+    // stays behind on an invisible workspace of the same monitor, raise the focused window on its AX thread before hiding
+    // outgoing windows / activating so no background window flashes in front of it
+    let needsPreHideRaiseForKeptLive = !backgroundRaises.isEmpty
+        || (pendingFocus?.window?.nodeWorkspace.map {
+            let key = $0.workspaceMonitorInfo.rect.topLeftCorner
+            return monitorsWithInvisibleKeptLive.contains(key) && monitorsWithWorkspaceChangeOrUnhide.contains(key)
+        } == true)
     let preHideRaise: (job: RunLoopJob, completion: FrameCompletion)? =
-        if isHidingWindows, let target = pendingFocus?.window as? MacWindow, shouldRaiseBeforeHide(target, shownWindows: shownWindows) {
+        if let target = pendingFocus?.window as? MacWindow,
+           (isHidingWindows && shouldRaiseBeforeHide(target, shownWindows: shownWindows)) || needsPreHideRaiseForKeptLive
+        {
             target.macApp.raiseWithoutActivating(target.windowId)
         } else {
             nil
@@ -485,12 +561,17 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
     defer { preHideRaise?.job.cancel() }
     let timeout = ContinuousClock.now + .milliseconds(200)
     let steps = layoutStepsAfterShowingWindows(isFocusing: pendingFocus?.window != nil, isHidingWindows: isHidingWindows)
+    var didWaitForRaises = false
     for step in steps {
         switch step {
             case .waitForFocusedWindow:
                 if let window = pendingFocus?.window as? MacWindow {
                     let s = signposter.beginInterval("waitForFocusedWindow")
-                    await MacApp.waitForFrames(of: [window], timeout: timeout - ContinuousClock.now)
+                    let extras = backgroundRaises + (preHideRaise.map { [$0] } ?? [])
+                    await MacApp.waitForFrames(of: [window], alsoWaitingFor: extras, timeout: timeout - ContinuousClock.now)
+                    backgroundRaises.forEach { $0.job.cancel() }
+                    preHideRaise?.job.cancel()
+                    didWaitForRaises = true
                     signposter.endInterval("waitForFocusedWindow", s)
                 }
             case .nativeFocus:
@@ -499,8 +580,11 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
                 signposter.endInterval("nativeFocus", s)
             case .waitForShownWindows:
                 let s = signposter.beginInterval("waitForShownWindows")
-                await MacApp.waitForFrames(of: shownWindows, alsoWaitingFor: preHideRaise, timeout: timeout - ContinuousClock.now)
+                let extras = backgroundRaises + (preHideRaise.map { [$0] } ?? [])
+                await MacApp.waitForFrames(of: shownWindows, alsoWaitingFor: extras, timeout: timeout - ContinuousClock.now)
+                backgroundRaises.forEach { $0.job.cancel() }
                 preHideRaise?.job.cancel()
+                didWaitForRaises = true
                 signposter.endInterval("waitForShownWindows", s)
             case .hideWindows:
                 let s = signposter.beginInterval("hideWindows")
@@ -511,6 +595,9 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
                 pendingFocus?.recordHiddenPopupPids(hiddenPopupPids)
                 signposter.endInterval("hideWindows", s)
         }
+    }
+    if !didWaitForRaises && !backgroundRaises.isEmpty {
+        await MacApp.waitForFrames(of: [], alsoWaitingFor: backgroundRaises, timeout: timeout - ContinuousClock.now)
     }
 }
 
@@ -567,8 +654,9 @@ func actionForWindowOnInvisibleWorkspace(
     isFocusedApp: Bool,
     isPopupKeptOpen: Bool = false,
     isSticky: Bool = false,
+    isKeptLive: Bool = false,
 ) -> InvisibleWorkspaceWindowAction {
-    if isInHiddenAppsContainer || isAppHidden { return .skip }
+    if isInHiddenAppsContainer || isAppHidden || isKeptLive { return .skip }
     if isScratchpad {
         if isSticky { return .skip }
         if isPopupKeptOpen { return .hideInCorner }
@@ -598,6 +686,7 @@ private func hideWindowsOfInvisibleWorkspaces(
                 isFocusedApp: focusedAppPid == window.app.pid,
                 isPopupKeptOpen: isScratchpad && keptOpenPopupPids.contains(window.app.pid),
                 isSticky: window.isSticky,
+                isKeptLive: window.isKeptLive,
             ) {
                 case .skip: break
                 case .hidePopupApp:
@@ -655,6 +744,7 @@ private func hideWindowsOfInvisibleWorkspaces(
                   isFocusedApp: currentFocusedAppPid == app.pid,
                   isPopupKeptOpen: isScratchpad && currentKeptOpenPopupPids.contains(app.pid),
                   isSticky: window.isSticky,
+                  isKeptLive: window.isKeptLive,
               ) == .hidePopupApp
         else { continue }
         let result = hidePopupApp(app, reason: "workspace \(currentWorkspace.name) is not visible")

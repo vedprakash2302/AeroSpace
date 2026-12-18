@@ -23,6 +23,27 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 }
                 Divider()
             }
+            if let token: RunSessionGuard = .isServerEnabled, !viewModel.keptLiveWindows.isEmpty {
+                Text("Live / Sharing")
+                ForEach(viewModel.keptLiveWindows) { item in
+                    let isAutoOnly = item.isAutoDetected && !item.isManual
+                    let source = isAutoOnly ? "Auto" : "Manual"
+                    let ws = item.workspaceName.map { " · ws \($0)" } ?? ""
+                    let title = isAutoOnly
+                        ? "Ignore Sharing on \(item.appName) (\(source)\(ws))"
+                        : "Stop Keeping \(item.appName) Live (\(source)\(ws))"
+                    Button {
+                        Task.startUnstructured {
+                            try await runLightSession(.menuBarButton, token) {
+                                stopKeepingWindowLive(windowId: item.windowId)
+                            }
+                        }
+                    } label: {
+                        Label(title, systemImage: "record.circle")
+                    }
+                }
+                Divider()
+            }
             if let token: RunSessionGuard = .isServerEnabled, !viewModel.keptOpenPopups.isEmpty {
                 Text("Kept Open")
                 ForEach(viewModel.keptOpenPopups) { item in

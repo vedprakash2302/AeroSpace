@@ -62,7 +62,7 @@ struct StickyCommand: Command {
                 let staysVisible = window.app.isPopupKeptOpen || isPopupAppEffectivelyFocused(pid: window.app.pid, app: window.app)
                 if !staysVisible {
                     hidePopupAppIfInactive(window.app, reason: "unpinned")
-                } else if isInteractiveUserAction {
+                } else if isInteractiveUserAction && !window.app.isPopupKeptOpenOnAnyWorkspace {
                     showReturnedToPopupHud(appName: window.app.displayName, on: target.workspace.workspaceMonitorInfo)
                 }
             } else if isInteractiveUserAction {

@@ -6,11 +6,12 @@ public final class TrayMenuModel: ObservableObject {
 
     private init() {}
 
-    // Not @Published: update(trayText:trayItems:workspaces:keptOpenPopups:) tells about the changes in them at once
+    // Not @Published: update(trayText:trayItems:workspaces:keptOpenPopups:keptLiveWindows:) tells about the changes in them at once
     private(set) var trayText: String = ""
     private(set) var trayItems: [TrayItem] = []
     private(set) var workspaces: [WorkspaceViewModel] = []
     private(set) var keptOpenPopups: [KeptOpenPopupViewModel] = []
+    private(set) var keptLiveWindows: [KeptLiveWindowViewModel] = []
     /// Is "layouting" enabled
     @Published var isEnabled: Bool = true
     @Published var experimentalUISettings: ExperimentalUISettings = ExperimentalUISettings()
@@ -25,9 +26,10 @@ public final class TrayMenuModel: ObservableObject {
         trayItems: [TrayItem],
         workspaces: [WorkspaceViewModel],
         keptOpenPopups: [KeptOpenPopupViewModel] = [],
+        keptLiveWindows: [KeptLiveWindowViewModel] = [],
     ) {
         if self.trayText == trayText && self.trayItems == trayItems && self.workspaces == workspaces &&
-            self.keptOpenPopups == keptOpenPopups
+            self.keptOpenPopups == keptOpenPopups && self.keptLiveWindows == keptLiveWindows
         {
             return
         }
@@ -36,6 +38,7 @@ public final class TrayMenuModel: ObservableObject {
         self.trayItems = trayItems
         self.workspaces = workspaces
         self.keptOpenPopups = keptOpenPopups
+        self.keptLiveWindows = keptLiveWindows
     }
 }
 
@@ -91,20 +94,54 @@ enum AxPermissionStatus: Equatable {
         items.insert(mode, at: 0)
     }
     var keptByPid: [pid_t: KeptOpenPopupViewModel] = [:]
-    for window in Workspace.all.flatMap(\.allLeafWindowsRecursive) where window.isPresentForPopupKeepOpen && window.isKeptOpenPopup {
-        let pid = window.app.pid
-        let existing = keptByPid[pid]
-        let isPinned = window.isSticky || existing?.isPinned == true
-        let workspaceName = isPinned ? nil : (existing?.workspaceName ?? window.nodeWorkspace?.name)
-        keptByPid[pid] = KeptOpenPopupViewModel(
-            pid: pid,
-            appName: window.app.displayName,
-            isPinned: isPinned,
-            workspaceName: workspaceName,
-        )
+    var keptLiveWindows: [KeptLiveWindowViewModel] = []
+    for window in Workspace.all.flatMap(\.allLeafWindowsRecursive) {
+        if window.isPresentForPopupKeepOpen && window.isPinnedOrTiledPopup {
+            let pid = window.app.pid
+            let existing = keptByPid[pid]
+            let isPinned = window.isSticky || existing?.isPinned == true
+            let workspaceName = isPinned ? nil : (existing?.workspaceName ?? window.nodeWorkspace?.name)
+            keptByPid[pid] = KeptOpenPopupViewModel(
+                pid: pid,
+                appName: window.app.displayName,
+                isPinned: isPinned,
+                workspaceName: workspaceName,
+            )
+        }
+        if window.isKeptLive {
+            keptLiveWindows.append(
+                KeptLiveWindowViewModel(
+                    windowId: window.windowId,
+                    appName: window.app.displayName,
+                    workspaceName: window.nodeWorkspace?.name,
+                    isAutoDetected: window.isAutoDetectedShared,
+                    isManual: window.isManuallyKeptLive,
+                ),
+            )
+        }
     }
     let keptOpenPopups = keptByPid.values.sorted { ($0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending) || ($0.appName == $1.appName && $0.pid < $1.pid) }
-    TrayMenuModel.shared.update(trayText: trayText, trayItems: items, workspaces: workspaces, keptOpenPopups: keptOpenPopups)
+    keptLiveWindows.sort { lhs, rhs in
+        let cmp = lhs.appName.localizedCaseInsensitiveCompare(rhs.appName)
+        return cmp == .orderedAscending || (cmp == .orderedSame && lhs.windowId.rawId < rhs.windowId.rawId)
+    }
+    TrayMenuModel.shared.update(
+        trayText: trayText,
+        trayItems: items,
+        workspaces: workspaces,
+        keptOpenPopups: keptOpenPopups,
+        keptLiveWindows: keptLiveWindows,
+    )
+}
+
+struct KeptLiveWindowViewModel: Hashable, Identifiable {
+    let windowId: OpaqueWindowId
+    let appName: String
+    let workspaceName: String?
+    let isAutoDetected: Bool
+    let isManual: Bool
+
+    var id: OpaqueWindowId { windowId }
 }
 
 struct KeptOpenPopupViewModel: Hashable, Identifiable {

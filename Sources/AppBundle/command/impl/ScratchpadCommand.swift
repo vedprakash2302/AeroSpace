@@ -23,13 +23,31 @@ struct ScratchpadCommand: Command {
         let focus = globalFocus
         if let kind = focusedKeptOpenPopupKind(of: app, in: focus) {
             clearTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
-            let isPinned = kind == .pinned
-            PopupStatusHud.shared.show(
-                symbol: isPinned ? "pin.fill" : "rectangle.split.2x1",
-                title: isPinned ? "\(app.displayName) is pinned open" : "\(app.displayName) is tiled",
-                subtitle: isPinned ? "Press Pin again to return to pop-up" : "Float it to return to pop-up",
-                on: focus.workspace.workspaceMonitorInfo,
-            )
+            switch kind {
+                case .keptLive(let isAutoDetectedOnly):
+                    PopupStatusHud.shared.show(
+                        symbol: "record.circle.fill",
+                        title: "\(app.displayName) is kept live",
+                        subtitle: isAutoDetectedOnly
+                            ? "Screen sharing detected — stays visible"
+                            : "Turn off Keep live to return to pop-up",
+                        on: focus.workspace.workspaceMonitorInfo,
+                    )
+                case .pinned:
+                    PopupStatusHud.shared.show(
+                        symbol: "pin.fill",
+                        title: "\(app.displayName) is pinned open",
+                        subtitle: "Press Pin again to return to pop-up",
+                        on: focus.workspace.workspaceMonitorInfo,
+                    )
+                case .tiled:
+                    PopupStatusHud.shared.show(
+                        symbol: "rectangle.split.2x1",
+                        title: "\(app.displayName) is tiled",
+                        subtitle: "Float it to return to pop-up",
+                        on: focus.workspace.workspaceMonitorInfo,
+                    )
+            }
             return .succ
         }
         if let keptOpenWindow = app.keptOpenPopupWindowCandidate {
@@ -172,6 +190,7 @@ enum PopupFrame {
     let area = workspace.workspaceMonitorInfo.visibleRect
     let configured = scratchpadFrame(scratchpad, monitorVisibleRect: area)
     for sibling in siblingScratchpadWindows(of: window) {
+        if sibling.isKeptLive { continue }
         if preserveTiledSiblings && sibling.parent is TilingContainer && isTemporarilyTiledPopup(sibling.windowId) {
             // Keep intentionally tiled siblings tiled on the destination workspace instead of floating them
             if sibling.nodeWorkspace != workspace {
@@ -352,7 +371,7 @@ func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) ->
     for window in windows {
         guard window.scratchpad != nil, window.lifeStatus != .dead else { continue }
         let wasAlreadyScratchpad = window.app.rawAppBundleId.map { previousScratchpadAppIds.contains($0) } ?? false
-        if wasAlreadyScratchpad && (window.isSticky || isTemporarilyTiledPopup(window.windowId)) {
+        if wasAlreadyScratchpad && (window.isSticky || isTemporarilyTiledPopup(window.windowId) || window.isKeptLive) {
             continue
         }
         window.isSticky = false
@@ -440,8 +459,9 @@ func shouldHideDetectedPopup(isStartup: Bool, isActive: Bool, wasJustLaunched: B
 ) -> LiveFocus? {
     clearCachedNativeFocus(forPid: pid)
     guard !wasAlreadyHiddenByAeroSpace else { return nil }
-    // Explicit user hide (Cmd-H / Dock Hide): drop temporary keep-open state (both pin and tile) so reactivating the
+    // Explicit user hide (Cmd-H / Dock Hide): drop temporary keep-open and keep-live state so reactivating the
     // app summons it as a normal pop-up on the current workspace at its preserved pre-tiling frame
+    clearKeepLiveStateForNativeHide(pid: pid)
     clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
     for window in allNonDeadPopupWindows(pid: pid) {
         resetTemporaryKeepOpenState(window, restoreFrameNow: false)
@@ -568,6 +588,8 @@ func shouldHidePopupsOnAppActivation(
             || nativeFocused.isParkedTiledPopup
         {
             // Preserve native container & saved return layout until normalizeLayoutReason / syncWindowsOfApp reconciles it
+        } else if nativeFocused.isKeptLive {
+            // Keep live pop-up in place on its workspace without summoning or changing its layout/frame
         } else if nativeFocused.isSticky || nativeFocused.app.hasPinnedPopupWindow {
             // Keep pinned pop-up open in place without stripping `isSticky`
             if nativeFocused.nodeWorkspace?.isVisible != true {

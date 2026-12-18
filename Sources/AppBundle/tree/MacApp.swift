@@ -267,6 +267,20 @@ final class MacApp: AbstractApp {
         return job.isCancelled ? nil : (job, completion)
     }
 
+    /// Raises the window above background windows (e.g. a kept-live window on an invisible workspace) without
+    /// activating its app or cancelling `preHideRaiseJob`
+    @MainActor func raiseInBackground(_ windowId: OpaqueWindowId) -> (job: RunLoopJob, completion: FrameCompletion)? {
+        if serverArgs.isReadOnly { return nil }
+        let completion = FrameCompletion()
+        let job = withWindowAsync(windowId, .cancellable) { window, job in
+            try job.checkCancellation()
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            completion.markApplied(at: .now)
+            MacApp.frameJobsChanged.signal()
+        }
+        return job.isCancelled ? nil : (job, completion)
+    }
+
     /// Every layout asks for the frame of every window, but asking an app is slow. Some apps (e.g. Outlook) also take a lot
     /// of time to switch their animations off and on around it. So the frame is set only if it's not the one asked for
     /// last time, the app failed to set that one, or the window was moved since. See: windowFrameChanged
@@ -450,12 +464,12 @@ final class MacApp: AbstractApp {
     /// its windows before a slow one shows its own, and the desktop shows through for a moment.
     @MainActor static func waitForFrames(
         of windows: [MacWindow],
-        alsoWaitingFor extra: (job: RunLoopJob, completion: FrameCompletion)? = nil,
+        alsoWaitingFor extras: [(job: RunLoopJob, completion: FrameCompletion)] = [],
         timeout: Duration,
     ) async {
         await frameJobsChanged.wait(
             until: {
-                let extraPending = extra.map { !$0.job.isCancelled && !$0.completion.isApplied } ?? false
+                let extraPending = extras.contains { !$0.job.isCancelled && !$0.completion.isApplied }
                 return !extraPending && !windows.contains { $0.macApp.isFramePending($0.windowId) }
             },
             timeout: timeout,

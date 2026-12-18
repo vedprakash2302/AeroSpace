@@ -102,18 +102,29 @@ import Common
 }
 
 enum KeptOpenPopupKind: Equatable {
+    case keptLive(isAutoDetectedOnly: Bool)
     case pinned
     case tiled
 }
 
-/// If `app` is currently kept open (pinned or tiled — even via an `.invisible` window on another Space) AND is
-/// effectively focused, returns whether it is pinned or tiled so the scratchpad shortcut shows the status HUD
+/// If `app` is currently kept open (kept live, pinned, or tiled — even via an `.invisible` window on another Space) AND
+/// is effectively focused, returns its keep-open kind so the scratchpad shortcut shows the status HUD instead of hiding
 @MainActor func focusedKeptOpenPopupKind(
     of app: any AbstractApp,
     in focus: LiveFocus = globalFocus,
     frontmostPid: pid_t? = nil,
 ) -> KeptOpenPopupKind? {
     guard isPopupAppEffectivelyFocused(pid: app.pid, app: app, in: focus, frontmostPid: frontmostPid) else { return nil }
+    if let focused = focus.windowOrNil, focused.app.pid == app.pid, focused.isKeptLive {
+        return .keptLive(isAutoDetectedOnly: focused.isAutoDetectedShared && !focused.isManuallyKeptLive)
+    }
+    if app.hasKeptLivePopupWindow {
+        let keptLiveWindows = Workspace.all.flatMap(\.allLeafWindowsRecursive).filter {
+            $0.app.pid == app.pid && $0.scratchpad != nil && $0.isKeptLive
+        }
+        let isAutoOnly = !keptLiveWindows.isEmpty && keptLiveWindows.allSatisfy { $0.isAutoDetectedShared && !$0.isManuallyKeptLive }
+        return .keptLive(isAutoDetectedOnly: isAutoOnly)
+    }
     if app.hasPinnedPopupWindow { return .pinned }
     if app.isPopupKeptOpenOnAnyWorkspace { return .tiled }
     return nil
@@ -136,7 +147,8 @@ enum KeptOpenPopupKind: Equatable {
         && window.isTiledPopupHiddenForInvisibleWorkspace
 }
 
-/// PIDs of pop-up apps currently kept open (pinned anywhere, or tiled on a visible workspace), computed in one O(W) pass
+/// PIDs of pop-up apps currently kept open (kept live anywhere, pinned anywhere, or tiled on a visible workspace),
+/// computed in one O(W) pass
 @MainActor func keptOpenPopupPidsRightNow() -> Set<pid_t> {
     guard !config.scratchpads.isEmpty else { return [] }
     var pids: Set<pid_t> = []
@@ -145,7 +157,7 @@ enum KeptOpenPopupKind: Equatable {
         for window in workspace.allLeafWindowsRecursive
             where window.scratchpad != nil && window.isPresentForPopupKeepOpen && !window.app.isAppHidden
         {
-            if window.isSticky || (isVisible && window.isTiledPopup) {
+            if window.isSticky || window.isKeptLive || (isVisible && window.isTiledPopup) {
                 pids.insert(window.app.pid)
             }
         }
@@ -164,8 +176,12 @@ enum KeptOpenPopupKind: Equatable {
     }
 }
 
-/// Selects the active kept-open window candidate (preferring pinned windows over tiled windows, and `lastFocusedId`)
+/// Selects the active kept-open window candidate (preferring kept-live over pinned over tiled, and `lastFocusedId`)
 @MainActor func selectKeptOpenPopupWindow(from windows: [Window], lastFocusedId: OpaqueWindowId? = nil) -> Window? {
+    let keptLive = windows.filter(\.isKeptLivePopupCandidate)
+    if let match = keptLive.first(where: { $0.windowId == lastFocusedId }) ?? keptLive.first {
+        return match
+    }
     let pinned = windows.filter(\.isPinnedPopupCandidate)
     if let match = pinned.first(where: { $0.windowId == lastFocusedId }) ?? pinned.first {
         return match
@@ -209,11 +225,19 @@ extension AbstractApp {
         }
     }
 
-    /// Whether this pop-up app has any kept-open window (pinned, or tiled on any workspace — visible or invisible)
+    /// Whether this pop-up app has any kept-open window (kept live, pinned, or tiled on any workspace — visible or invisible)
     @MainActor var isPopupKeptOpenOnAnyWorkspace: Bool {
         guard !config.scratchpads.isEmpty else { return false }
         return Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
             $0.app.pid == pid && $0.isPresentForPopupKeepOpen && $0.isKeptOpenPopup
+        }
+    }
+
+    /// Whether this pop-up app has any temporarily pinned or tiled window (excluding Keep Live-only windows)
+    @MainActor var hasPinnedOrTiledPopupOnAnyWorkspace: Bool {
+        guard !config.scratchpads.isEmpty else { return false }
+        return Workspace.all.flatMap(\.allLeafWindowsRecursive).contains {
+            $0.app.pid == pid && $0.isPresentForPopupKeepOpen && $0.isPinnedOrTiledPopup
         }
     }
 }
@@ -261,6 +285,12 @@ extension Window {
             || isTiledPopupHiddenForInvisibleWorkspace
     }
 
+    /// Whether `self` is a focusable kept-live pop-up candidate for shortcut / focus-app keep-open handling
+    @MainActor var isKeptLivePopupCandidate: Bool {
+        lifeStatus == .alive && scratchpad != nil && !app.isAppHidden && isKeptLive &&
+            !(parent is MacosPopupWindowsContainer) && !(parent is MacosMinimizedWindowsContainer)
+    }
+
     /// Whether `self` is a focusable pinned pop-up candidate for shortcut / focus-app keep-open handling
     @MainActor var isPinnedPopupCandidate: Bool {
         lifeStatus == .alive && scratchpad != nil && !app.isAppHidden && isSticky &&
@@ -272,17 +302,23 @@ extension Window {
         lifeStatus == .alive && isActiveTiledPopup
     }
 
-    /// Whether `self` is temporarily kept open (pinned across workspaces, or actively tiled)
-    @MainActor var isKeptOpenPopup: Bool {
+    /// Whether `self` is temporarily pinned or tiled as a pop-up (shown under the menu bar "Kept Open" section)
+    @MainActor var isPinnedOrTiledPopup: Bool {
         (scratchpad != nil && !app.isAppHidden && isSticky) || isActiveTiledPopup
     }
 
+    /// Whether `self` is temporarily kept open (kept live, pinned across workspaces, or actively tiled)
+    @MainActor var isKeptOpenPopup: Bool {
+        (scratchpad != nil && !app.isAppHidden && (isSticky || isKeptLive)) || isActiveTiledPopup
+    }
+
     /// Whether `self` counts as present for pop-up keep-open tracking (alive, or a non-dead kept-open window —
-    /// pinned, intentionally tiled, or native-fullscreen — currently `.invisible` on another macOS Space)
+    /// kept live, pinned, intentionally tiled, or native-fullscreen — currently `.invisible` on another macOS Space)
     @MainActor var isPresentForPopupKeepOpen: Bool {
         lifeStatus == .alive || (
             lifeStatus == .invisible && (
                 isSticky
+                    || isKeptLive
                     || isTemporarilyTiledPopup(windowId)
                     || parent is MacosFullscreenWindowsContainer
             )
@@ -292,7 +328,7 @@ extension Window {
     /// Whether `self` must NOT be auto-hidden right now when focus moves to another app
     @MainActor var isKeptOpenPopupRightNow: Bool {
         guard scratchpad != nil, isPresentForPopupKeepOpen, !app.isAppHidden else { return false }
-        return isSticky || (isTiledPopup && nodeWorkspace?.isVisible == true)
+        return isSticky || isKeptLive || (isTiledPopup && nodeWorkspace?.isVisible == true)
     }
 }
 
@@ -356,6 +392,7 @@ extension Window {
 /// Reconciles every non-dead sibling of `window` when `window` is pinned open on `workspace`
 @MainActor func syncPopupSiblingsForPin(of window: Window, on workspace: Workspace) {
     for sibling in allNonDeadPopupWindows(pid: window.app.pid, excluding: window) {
+        if sibling.isKeptLive { continue }
         clearTemporarilyTiledPopup(sibling.windowId)
         switch sibling.parent {
             case is MacosPopupWindowsContainer:
@@ -488,6 +525,7 @@ extension Window {
     app: any AbstractApp,
     wasKeptOpenPopup: Bool,
 ) {
+    clearKeepLiveState(forClosedWindowId: windowId)
     clearTemporarilyTiledPopup(windowId)
     _ = preTilingPopupFrames.removeValue(forKey: windowId)
     guard wasKeptOpenPopup else { return }
@@ -535,7 +573,7 @@ extension Window {
     eventLog("Pop-up \(app.displayName) returned to pop-up mode")
     if !staysVisible {
         hidePopupAppIfInactive(app, reason: "returned to pop-up", isExplicitDismiss: true, frontmostPid: frontmostPid)
-    } else {
+    } else if !app.isPopupKeptOpenOnAnyWorkspace {
         showReturnedToPopupHud(appName: app.displayName, on: globalFocus.workspace.workspaceMonitorInfo)
     }
 }

@@ -72,6 +72,11 @@ let fullscreen_help_generated = """
 let join_with_help_generated = """
     USAGE: join-with [-h|--help] [--window-id <window-id>] (left|down|up|right)
     """
+let keep_live_help_generated = """
+    USAGE: keep-live [-h|--help]     [--window-id <window-id>]
+       OR: keep-live [-h|--help] on  [--window-id <window-id>] [--fail-if-noop]
+       OR: keep-live [-h|--help] off [--window-id <window-id>] [--fail-if-noop]
+    """
 let layout_help_generated = """
     USAGE: layout [-h|--help] [--window-id <window-id>|--workspace <workspace>]
                   [--root] [--fail-if-noop]

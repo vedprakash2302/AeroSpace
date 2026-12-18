@@ -85,6 +85,8 @@ func shortcutMeaning(_ commands: [String]) -> ShortcutMeaning? {
             return .init(group: .arrange, family: "fullscreen", familyTitle: "Fill the screen", title: "Fill the screen", order: 0)
         case ("sticky", 0):
             return .init(group: .arrange, family: "sticky", familyTitle: "Pin or unpin the window", title: "Pin or unpin the window", order: 0)
+        case ("keep-live", 0):
+            return .init(group: .arrange, family: "keep-live", familyTitle: "Keep the window live for sharing", title: "Keep the window live for sharing", order: 0)
         case ("center", 0):
             return .init(group: .arrange, family: "center", familyTitle: "Center the window", title: "Center the window", order: 0)
         case ("resize", 2) where args.first == "smart":

@@ -90,6 +90,10 @@ struct MenuBarImageCacheTest {
         assertNotEquals(key(hasKeptOpenPopups: false), key(hasKeptOpenPopups: true))
     }
 
+    @Test func keyDistinguishesKeptLiveWindows() {
+        assertNotEquals(key(hasKeptLiveWindows: false), key(hasKeptLiveWindows: true))
+    }
+
     @Test func boundedByDefault() {
         let cache = MenuBarImageCache<Int, Int>()
         for i in 0 ..< 100 {
@@ -109,6 +113,7 @@ private func key(
     colorScheme: ColorScheme = .light,
     hasWarnings: Bool = false,
     hasKeptOpenPopups: Bool = false,
+    hasKeptLiveWindows: Bool = false,
     trayText: String = "1",
     trayItems: [TrayItem] = [item("1", isActive: true)],
     workspaces: [WorkspaceViewModel] = [workspace("1", isFocused: true, isVisible: true)],
@@ -119,6 +124,7 @@ private func key(
         colorScheme: colorScheme,
         hasWarnings: hasWarnings,
         hasKeptOpenPopups: hasKeptOpenPopups,
+        hasKeptLiveWindows: hasKeptLiveWindows,
         trayText: trayText,
         trayItems: trayItems,
         workspaces: workspaces,

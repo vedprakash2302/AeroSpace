@@ -128,6 +128,7 @@ final class WindowPanel: NSObject, NSWindowDelegate {
             case "k" where state.isPopupApp: perform(.togglePopupPin)
             case "g" where state.isPopupApp: perform(.togglePopupTile)
             case "m": perform(.fullscreen)
+            case "s": perform(.toggleKeepLive)
             case "r" where !state.isPopupApp: state.setRemembers(!state.remembers)
             default:
                 guard state.workspaceNames.contains(key) else { return false }
@@ -173,6 +174,8 @@ final class WindowPanelState: ObservableObject {
         case togglePopupPin
         /// Temporarily tile a pop-up on the current workspace without modifying config
         case togglePopupTile
+        /// Keep this window live and unhidden across apps and workspaces (e.g. while screen sharing) without changing layout
+        case toggleKeepLive
         case fullscreen
         case send(String)
     }
@@ -185,6 +188,8 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var isTiled = false
     @Published private(set) var isSticky = false
     @Published private(set) var isFullscreen = false
+    @Published private(set) var isKeptLive = false
+    @Published private(set) var isAutoDetectedShared = false
     @Published private(set) var isPopupApp = false
     @Published private(set) var appHasKeptOpenPopup = false
     /// The app's pop-up in the config. See: isPopupApp
@@ -212,6 +217,7 @@ final class WindowPanelState: ObservableObject {
         isPopupApp = !appId.isEmpty && SettingsModel.shared.doc.scratchpadName(appId: appId) != nil
         appTiles = SettingsModel.shared.doc.behavior(of: app).layout == .tile
         isDialog = await isDialogWindow(window)
+        refreshAutoDetectedSharedWindows(force: true)
         refresh()
     }
 
@@ -222,8 +228,10 @@ final class WindowPanelState: ObservableObject {
         isTiled = window.parent is TilingContainer || window.isTiledPopup
         isSticky = window.isSticky
         isFullscreen = window.isFullscreen || isFilledFloatingWindow(window)
+        isKeptLive = window.isKeptLive
+        isAutoDetectedShared = window.isAutoDetectedShared && !window.isManuallyKeptLive
         extraWindow = window.extraWindow
-        appHasKeptOpenPopup = isPopupApp && window.app.isPopupKeptOpenOnAnyWorkspace
+        appHasKeptOpenPopup = isPopupApp && window.app.hasPinnedOrTiledPopupOnAnyWorkspace
     }
 
     /// Docked as a call, or another window of the app whose title says it's a call. The main window never is
@@ -294,6 +302,7 @@ final class WindowPanelState: ObservableObject {
             case .placement(let placement): command(for: placement)
             case .togglePopupPin: "sticky"
             case .togglePopupTile: "layout floating tiling"
+            case .toggleKeepLive: "keep-live"
             case .fullscreen: "fullscreen"
             case .send(let workspace): "move-node-to-workspace \(workspace)"
         }
@@ -384,7 +393,7 @@ final class WindowPanelState: ObservableObject {
                     if placement == .tile && doc.behavior(of: app).layout != .tile { doc.setPlacement(.tile, of: app, knownApps: knownApps) }
                 case .placement(let placement): doc.setPlacement(placement, of: app, knownApps: knownApps)
                 case .send(let workspace): doc.setWorkspace(workspace, of: app, knownApps: knownApps)
-                case .togglePopupPin, .togglePopupTile, .fullscreen: break
+                case .togglePopupPin, .togglePopupTile, .toggleKeepLive, .fullscreen: break
             }
         }
     }
@@ -428,6 +437,14 @@ private struct WindowPanelView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
                                 .background(Capsule().fill(Color.blue.opacity(0.15)))
+                        }
+                        if state.isKeptLive {
+                            Text(state.isAutoDetectedShared ? "Sharing" : "Live")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.red.opacity(0.15)))
                         }
                     }
                     Text(subtitle)
@@ -487,15 +504,27 @@ private struct WindowPanelView: View {
                 }
             }
 
-            ModifierToggleButton(
-                title: "Fill screen",
-                systemImage: "arrow.up.left.and.arrow.down.right",
-                key: "M",
-                isOn: state.isFullscreen,
-            ) {
-                panel.perform(.fullscreen)
+            HStack(spacing: 8) {
+                ModifierToggleButton(
+                    title: "Fill screen",
+                    systemImage: "arrow.up.left.and.arrow.down.right",
+                    key: "M",
+                    isOn: state.isFullscreen,
+                ) {
+                    panel.perform(.fullscreen)
+                }
+                .help("Only this window. It isn't remembered for the app")
+
+                ModifierToggleButton(
+                    title: state.isAutoDetectedShared ? "Live (Sharing)" : "Keep live",
+                    systemImage: state.isKeptLive ? "record.circle.fill" : "record.circle",
+                    key: "S",
+                    isOn: state.isKeptLive,
+                ) {
+                    panel.perform(.toggleKeepLive)
+                }
+                .help("Keep this window live and unhidden across apps and workspaces while sharing. Doesn't change its layout or your config")
             }
-            .help("Only this window. It isn't remembered for the app")
 
             if !state.workspaceNames.isEmpty {
                 HStack(spacing: 6) {
@@ -535,6 +564,7 @@ private struct WindowPanelView: View {
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isSticky)
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFloating)
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isFullscreen)
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: state.isKeptLive)
         .animation(.easeOut(duration: 0.14), value: state.remembers)
 
         content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))

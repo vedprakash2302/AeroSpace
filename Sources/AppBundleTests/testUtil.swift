@@ -79,6 +79,8 @@ func setUpWorkspacesForTests() {
     resetTiledPopupHiddenForInvisibleWorkspace()
     resetPreTilingPopupFrames()
     resetTemporarilyTiledPopups()
+    resetKeepLiveState()
+    resetLastLaidOutWorkspaceByMonitor()
 
     global_layoutForNextDetectedWindow = nil
 }

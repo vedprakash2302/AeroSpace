@@ -14,6 +14,7 @@ struct ShortcutCatalogTest {
         assertEquals(shortcutMeaning(["workspace --auto-back-and-forth 3"])?.title, "Go to workspace 3")
         assertEquals(shortcutMeaning(["move-node-to-workspace 2 --focus-follows-window"])?.title, "Send the window to workspace 2")
         assertEquals(shortcutMeaning(["layout floating tiling", "mode main"])?.title, "Float or tile the window")
+        assertEquals(shortcutMeaning(["keep-live"])?.title, "Keep the window live for sharing")
         assertEquals(shortcutMeaning(["scratchpad aside"])?.family, "scratchpad aside")
         assertEquals(shortcutMeaning(["exec-and-forget open -a Mail"]), nil)
         assertEquals(shortcutMeaning(["focus left", "move right"]), nil)
