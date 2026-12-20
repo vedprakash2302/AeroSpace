@@ -44,6 +44,7 @@ enum GlobalObserver {
             case NSWorkspace.didActivateApplicationNotification:
                 clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
                 MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
+                MacApp.allAppsMap[pid]?.resetAxRefreshBackoff()
                 if nsApp?.bundleIdentifier != lockScreenAppBundleId, nsApp?.activationPolicy == .regular {
                     noteAppActivatedForFallbackSuppression(pid: pid)
                 }
@@ -77,6 +78,7 @@ enum GlobalObserver {
             case NSWorkspace.didUnhideApplicationNotification:
                 clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
                 MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
+                MacApp.allAppsMap[pid]?.resetAxRefreshBackoff()
                 clearSuppressedFallback(forUnhiddenPid: pid)
                 focusedBorderAppState.appUnhidden(pid)
             case NSWorkspace.didTerminateApplicationNotification:

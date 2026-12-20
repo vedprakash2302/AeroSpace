@@ -5,6 +5,10 @@ import Common
 final class TestWindow: Window, CustomStringConvertible {
     private var _rect: Rect?
     var isMacosFullscreenForTest = false
+    var isMacosMinimizedForTest = false
+    var nativeStateQueryReturnsNilForTest = false
+    var getAxRectCallCount = 0
+    var getMacosWindowNativeStateCallCount = 0
     var requestedNativeMinimized: Bool? = nil
     var titleForTests: String? = nil
     /// Like an app that keeps its window at least this big
@@ -52,7 +56,8 @@ final class TestWindow: Window, CustomStringConvertible {
     override func getTitle(_ cm: CancellationMode) async throws -> String { titleForTests ?? description }
 
     @MainActor override func getAxRect(_ cm: CancellationMode) async throws -> Rect? { // todo change to not Optional
-        _rect
+        getAxRectCallCount += 1
+        return _rect
     }
 
     @MainActor override func getAxSize(_ cm: CancellationMode) async throws -> CGSize? {
@@ -74,6 +79,12 @@ final class TestWindow: Window, CustomStringConvertible {
     }
 
     override func isMacosFullscreen(_ cm: CancellationMode) async throws -> Bool { isMacosFullscreenForTest }
+    override func isMacosMinimized(_ cm: CancellationMode) async throws -> Bool { isMacosMinimizedForTest }
+    override func getMacosWindowNativeState(_ cm: CancellationMode) async throws -> MacosWindowNativeState? {
+        getMacosWindowNativeStateCallCount += 1
+        if nativeStateQueryReturnsNilForTest { return nil }
+        return try await super.getMacosWindowNativeState(cm)
+    }
 }
 
 extension OpaqueWindowId: ExpressibleByIntegerLiteral {

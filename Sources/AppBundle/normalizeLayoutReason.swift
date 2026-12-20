@@ -1,27 +1,65 @@
 import AppKit
 import Common
 
+/// Whether `normalizeLayoutReason` can skip asking the app via AX for this window's native fullscreen/minimized state
+/// because it's a hidden pop-up whose app is currently hidden by macOS
+@MainActor func canSkipNativeStateQueryInNormalizeLayoutReason(_ window: Window) -> Bool {
+    guard window.isHiddenPopup, window.app.isAppHidden else { return false }
+    return switch window.windowParentCases {
+        case .floatingWindowsContainer, .tilingContainer, .macosHiddenAppsWindowsContainer: true
+        case .macosFullscreenWindowsContainer, .macosMinimizedWindowsContainer, .macosPopupWindowsContainer, nil: false
+    }
+}
+
 @MainActor func normalizeLayoutReason() async throws {
     // All the apps are asked at once, rather than one workspace and one app after another
     let cm = CancellationMode.cancellable
     let workspaces = Workspace.all.map { (workspace: $0, windows: $0.allLeafWindowsRecursive) }
     let minimized = macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self)
     let allWindows = workspaces.flatMap(\.windows) + minimized
-    let states = try await allWindows.mapConcurrentlyOnMain(cm) { try await $0.getMacosWindowNativeState(cm) }
-    let windowStates = Dictionary(zip(allWindows.map(\.windowId), states), uniquingKeysWith: { first, _ in first })
+    var windowStates: [OpaqueWindowId: MacosWindowNativeState] = [:]
+    var windowsToQuery: [Window] = []
+    for window in allWindows {
+        if canSkipNativeStateQueryInNormalizeLayoutReason(window) {
+            windowStates[window.windowId] = .normal
+        } else if let macApp = window.app as? MacApp, macApp.shouldSkipBackgroundAxProbe() {
+            // The app's AX thread timed out or is still blocked on an earlier probe; keep its current layout reason
+            continue
+        } else {
+            windowsToQuery.append(window)
+        }
+    }
+    let states = try await windowsToQuery.mapConcurrentlyOnMain(cm) { try await $0.getMacosWindowNativeState(cm) }
+    for (window, state) in zip(windowsToQuery, states) {
+        if let state { windowStates[window.windowId] = state }
+    }
     var hiddenApps: [pid_t: Bool] = [:]
     if !config.automaticallyUnhideMacosHiddenApps {
-        let apps = Array(Set(allWindows.map(\.macAppUnsafe)))
-        let isHidden = try await apps.mapConcurrentlyOnMain(cm) { try await $0.isHidden(cm) }
-        hiddenApps = Dictionary(zip(apps.map(\.pid), isHidden), uniquingKeysWith: { first, _ in first })
+        let macApps = Array(Set(allWindows.compactMap { $0.app as? MacApp }))
+        var appsToQuery: [MacApp] = []
+        for app in macApps {
+            if (app.isScratchpadApp && app.isAppHidden) || app.shouldSkipBackgroundAxProbe() {
+                hiddenApps[app.pid] = app.isAppHidden
+            } else {
+                appsToQuery.append(app)
+            }
+        }
+        let isHidden = try await appsToQuery.mapConcurrentlyOnMain(cm) { try await $0.isHidden(cm) }
+        for (app, hidden) in zip(appsToQuery, isHidden) {
+            hiddenApps[app.pid] = hidden
+        }
+        for window in allWindows where !(window.app is MacApp) {
+            hiddenApps[window.app.pid] = window.app.isAppHidden
+        }
     }
     for (workspace, windows) in workspaces {
         try await _normalizeLayoutReason(workspace: workspace, windows: windows, windowStates, hiddenApps)
     }
     for window in minimized {
+        guard let state = windowStates[window.windowId] else { continue }
         // Only once it comes back: a workspace that was removed is created again for it
-        let workspace = windowStates[window.windowId] == .nativeMinimized ? globalFocus.workspace : workspaceAfterMinimized(window)
-        if windowStates[window.windowId] != .nativeMinimized {
+        let workspace = state == .nativeMinimized ? globalFocus.workspace : workspaceAfterMinimized(window)
+        if state != .nativeMinimized {
             eventLog("\(window.logDescription) is no longer minimized, back to workspace \(workspace.name)")
         }
         try await _normalizeLayoutReason(workspace: workspace, windows: [window], windowStates, hiddenApps)
@@ -51,6 +89,7 @@ import Common
 @MainActor private func validateStillPopups() async throws {
     for node in macosPopupWindowsContainer.children {
         let popup = (node as! MacWindow)
+        if popup.macApp.shouldSkipBackgroundAxProbe() { continue }
         let windowLevel = try await popup.getWindowLevel(.cancellable)
         if try await popup.isWindowHeuristic(windowLevel, .cancellable) {
             try await popup.relayoutWindow(on: globalFocus.workspace, .cancellable)

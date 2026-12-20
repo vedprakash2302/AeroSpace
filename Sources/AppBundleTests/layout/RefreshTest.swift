@@ -320,6 +320,175 @@ struct RefreshTest {
         assertFalse(shouldRaiseBeforeHide(otherWin, shownWindows: [w1, w2, otherWin]))
         assertFalse(shouldRaiseBeforeHide(otherWin, shownWindows: [w1, w2]))
     }
+
+    @Test func hiddenPopupIsSkippedByFloatingLayout() async throws {
+        config.scratchpads["popup"] = Scratchpad(appId: TestApp.other.rawAppBundleId!)
+        TestApp.other.isAppHidden = true
+        defer { TestApp.other.isAppHidden = false }
+
+        let ws = Workspace.get(byName: name)
+        let visibleRect = Rect(topLeftX: 100, topLeftY: 100, width: 500, height: 400)
+        let popupRect = Rect(topLeftX: 200, topLeftY: 200, width: 400, height: 300)
+        let visible = TestWindow.new(id: 1, parent: ws.floatingWindowsContainer, rect: visibleRect, app: .shared)
+        let hiddenPopup = TestWindow.new(id: 2, parent: ws.floatingWindowsContainer, rect: popupRect, app: .other)
+
+        try await ws.layoutWorkspace()
+        assertEquals(visible.getAxRectCallCount, 1)
+        assertEquals(visible.lastObservedFloatingRect?.topLeftX, visibleRect.topLeftX)
+        assertEquals(visible.lastObservedFloatingRect?.topLeftY, visibleRect.topLeftY)
+        // Hidden pop-up must not be queried for its frame during visible layout/resize
+        assertEquals(hiddenPopup.getAxRectCallCount, 0)
+        assertNil(hiddenPopup.lastAppliedLayoutPhysicalRect)
+        assertNil(hiddenPopup.lastAppliedLayoutVirtualRect)
+
+        // Once unhidden, layout queries and tracks it normally
+        TestApp.other.isAppHidden = false
+        try await ws.layoutWorkspace()
+        assertEquals(hiddenPopup.getAxRectCallCount, 1)
+        assertEquals(hiddenPopup.lastObservedFloatingRect?.topLeftX, popupRect.topLeftX)
+        assertEquals(hiddenPopup.lastObservedFloatingRect?.topLeftY, popupRect.topLeftY)
+    }
+
+    @Test func canSkipNativeStateQueryInNormalizeLayoutReasonSkipsOnlyHiddenPopups() {
+        config.scratchpads["popup"] = Scratchpad(appId: TestApp.other.rawAppBundleId!)
+        defer {
+            TestApp.shared.isAppHidden = false
+            TestApp.other.isAppHidden = false
+        }
+
+        let ws = Workspace.get(byName: name)
+        let regular = TestWindow.new(id: 1, parent: ws.floatingWindowsContainer, app: .shared)
+        let popup = TestWindow.new(id: 2, parent: ws.floatingWindowsContainer, app: .other)
+
+        // Regular window is never skipped, even if hidden
+        TestApp.shared.isAppHidden = true
+        assertFalse(canSkipNativeStateQueryInNormalizeLayoutReason(regular))
+
+        // Visible pop-up is not skipped
+        TestApp.other.isAppHidden = false
+        assertFalse(canSkipNativeStateQueryInNormalizeLayoutReason(popup))
+
+        // Hidden pop-up in floating container is skipped
+        TestApp.other.isAppHidden = true
+        assertTrue(canSkipNativeStateQueryInNormalizeLayoutReason(popup))
+
+        // Hidden pop-up in hidden-apps container is skipped only while its app is still hidden
+        enterMacOsNativeUnconventionalState(window: popup, container: ws.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER)
+        assertTrue(canSkipNativeStateQueryInNormalizeLayoutReason(popup))
+        TestApp.other.isAppHidden = false
+        assertFalse(canSkipNativeStateQueryInNormalizeLayoutReason(popup))
+
+        // Minimized and native-fullscreen pop-ups are never skipped
+        TestApp.other.isAppHidden = true
+        enterMacOsNativeUnconventionalState(window: popup, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        assertFalse(canSkipNativeStateQueryInNormalizeLayoutReason(popup))
+        enterMacOsNativeUnconventionalState(window: popup, container: ws.macOsNativeFullscreenWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER)
+        assertFalse(canSkipNativeStateQueryInNormalizeLayoutReason(popup))
+    }
+
+    @Test func normalizeLayoutReasonSkipsAxQueryForHiddenPopupAndPreservesTimedOutState() async throws {
+        config.scratchpads["popup"] = Scratchpad(appId: TestApp.other.rawAppBundleId!)
+        defer {
+            TestApp.shared.isAppHidden = false
+            TestApp.other.isAppHidden = false
+        }
+
+        let ws = Workspace.get(byName: name)
+        let regular = TestWindow.new(id: 1, parent: ws.floatingWindowsContainer, app: .shared)
+        let popup = TestWindow.new(id: 2, parent: ws.floatingWindowsContainer, app: .other)
+
+        // With automatically-unhide-macos-hidden-apps = true, hidden pop-up stays floating with 0 native-state AX queries
+        config.automaticallyUnhideMacosHiddenApps = true
+        TestApp.other.isAppHidden = true
+        try await normalizeLayoutReason()
+        assertEquals(regular.getMacosWindowNativeStateCallCount, 1)
+        assertEquals(popup.getMacosWindowNativeStateCallCount, 0)
+        assertTrue(popup.parent is FloatingWindowsContainer)
+
+        // With automatically-unhide-macos-hidden-apps = false, hidden pop-up still transitions into the hidden-apps
+        // container without any native-state AX query, and exits once unhidden
+        config.automaticallyUnhideMacosHiddenApps = false
+        try await normalizeLayoutReason()
+        assertEquals(popup.getMacosWindowNativeStateCallCount, 0)
+        assertTrue(popup.parent is MacosHiddenAppsWindowsContainer)
+
+        TestApp.other.isAppHidden = false
+        try await normalizeLayoutReason()
+        assertEquals(popup.getMacosWindowNativeStateCallCount, 1)
+        assertTrue(popup.parent is FloatingWindowsContainer)
+
+        // A timed-out native-state query (nil) preserves a minimized window's minimized container
+        enterMacOsNativeUnconventionalState(window: regular, container: macosMinimizedWindowsContainer, adaptiveWeight: 1)
+        regular.nativeStateQueryReturnsNilForTest = true
+        try await normalizeLayoutReason()
+        assertTrue(regular.parent is MacosMinimizedWindowsContainer)
+    }
+
+    @Test func lightSessionFocusQueryTimeoutUsesLongerTimeoutWhenAppChanged() {
+        assertEquals(lightSessionFocusQueryTimeout(frontmostPid: 100, currentFocusedPid: 100), .milliseconds(25))
+        assertEquals(lightSessionFocusQueryTimeout(frontmostPid: 200, currentFocusedPid: 100), .milliseconds(120))
+        assertEquals(lightSessionFocusQueryTimeout(frontmostPid: 200, currentFocusedPid: nil), .milliseconds(120))
+        assertEquals(lightSessionFocusQueryTimeout(frontmostPid: nil, currentFocusedPid: 100), .milliseconds(25))
+    }
+
+    @Test func awaitWithTimeoutReturnsFastResultPreservesNilBoxAndCancelsSlowFetch() async throws {
+        // Fast value succeeds
+        let fast = try await awaitWithTimeout(timeout: .milliseconds(200)) { 42 }
+        assertEquals(fast, 42)
+
+        // Fast `MainActorRef<Window?>(nil)` is distinguished from a timeout `nil`
+        let resolvedNil = try await awaitWithTimeout(timeout: .milliseconds(200)) { MainActorRef<Window?>(nil) }
+        assertNotNil(resolvedNil)
+        assertNil(resolvedNil?.value)
+
+        // Slow fetch times out promptly without waiting for its full duration
+        let start = ContinuousClock.now
+        let timedOut: Int? = try await awaitWithTimeout(timeout: .milliseconds(30)) {
+            try await Task.sleep(for: .seconds(5))
+            return 99
+        }
+        assertNil(timedOut)
+        assertTrue(ContinuousClock.now - start < .seconds(1))
+
+        // Fetch that completes right as the timeout fires (ignores cancellation on its final step) is not discarded
+        let boundary: Int? = try await awaitWithTimeout(timeout: .milliseconds(15)) {
+            try? await Task.sleep(for: .milliseconds(25))
+            return 7
+        }
+        assertEquals(boundary, 7)
+    }
+
+    @Test func selectTopmostManagedWindowSkipsPopupsMinimizedAndHiddenWindows() {
+        config.scratchpads["popup"] = Scratchpad(appId: TestApp.other.rawAppBundleId!)
+        TestApp.other.isAppHidden = true
+        defer { TestApp.other.isAppHidden = false }
+
+        let ws = Workspace.get(byName: name)
+        let popup = TestWindow.new(id: 1, parent: macosPopupWindowsContainer, app: .shared)
+        let hiddenPopup = TestWindow.new(id: 2, parent: ws.floatingWindowsContainer, app: .other)
+        let minimized = TestWindow.new(id: 3, parent: macosMinimizedWindowsContainer, app: .shared)
+        defer {
+            popup.unbindFromParent()
+            minimized.unbindFromParent()
+        }
+        let front = TestWindow.new(id: 4, parent: ws.floatingWindowsContainer, app: .shared)
+        let back = TestWindow.new(id: 5, parent: ws.floatingWindowsContainer, app: .shared)
+
+        let byNativeId: [CGWindowID: Window] = [
+            10: popup,
+            20: hiddenPopup,
+            30: minimized,
+            40: front,
+            50: back,
+        ]
+        assertEquals(
+            selectTopmostManagedWindow(fromOrderedWindowIds: [999, 10, 20, 30, 40, 50], windowForId: { byNativeId[$0] })?.windowId,
+            front.windowId,
+        )
+        assertNil(
+            selectTopmostManagedWindow(fromOrderedWindowIds: [999, 10, 20, 30], windowForId: { byNativeId[$0] }),
+        )
+    }
 }
 
 private func refresh(_ event: RefreshSessionEvent, _ optimisticPreLayout: OptimisticPreLayout) -> HeavyRefresh {

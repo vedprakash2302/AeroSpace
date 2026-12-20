@@ -30,7 +30,15 @@ extension TreeNode {
                 try await workspace.rootTilingContainer.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
                 try await workspace.floatingWindowsContainer.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
             case .floatingWindowsContainer(let container):
-                let windows = container.children.filterIsInstance(of: Window.self)
+                let allWindows = container.children.filterIsInstance(of: Window.self)
+                // Hidden pop-ups stay attached to their last workspace container when
+                // `automatically-unhide-macos-hidden-apps = true`, but aren't on screen. Skipping them avoids asking
+                // stalled hidden pop-up apps for their frames during visible layout and mouse resizes.
+                for window in allWindows where window.isHiddenPopup {
+                    window.lastAppliedLayoutPhysicalRect = nil
+                    window.lastAppliedLayoutVirtualRect = nil
+                }
+                let windows = allWindows.filter { !$0.isHiddenPopup }
                 if windows.isEmpty { return }
                 // todo make it parallel among different workspaces. Get rid of 'try await'
                 let cm = CancellationMode.cancellable

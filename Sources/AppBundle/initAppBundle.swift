@@ -20,8 +20,7 @@ import Foundation
         unsetenv("ELECTRON_RUN_AS_NODE")
         eventLog("Started \(aeroSpaceAppName) \(aeroSpaceAppVersion)")
         await waitForAccessibilityPermission_nonCancellable()
-        // todo: set the global timeout once we get rid of closedWindowsCache
-        // AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), axMessagingTimeoutSeconds)
         if isDebug {
             await toggleReleaseServerIfDebug(.off)
             keepReleaseServerDisabledWhileEnabled()

@@ -136,6 +136,7 @@ func runHeavyCompleteRefreshSession(
             if optimisticallyPreLayoutWorkspaces == .yes {
                 if shouldLayoutWorkspaces { try await layoutWorkspaces() }
                 onPreLayoutDone()
+                try await updateFocusedWindowBorder()
             }
 
             let nativeFocused = try await getNativeFocusedWindow(.cancellable)
@@ -151,6 +152,9 @@ func runHeavyCompleteRefreshSession(
             }
 
             await refreshModel_nonCancellable()
+            // Update the border before querying every background app in `refresh()` and `normalizeLayoutReason()`,
+            // so a slow background app can't delay the border on the newly focused or resized window
+            try await updateFocusedWindowBorder()
             try await refresh()
             gcMonitors()
             refreshAutoDetectedSharedWindows(force: true)
@@ -204,8 +208,16 @@ func runLightSession<T>(
     // The first tick of a drag by the edge of a tile comes before the window is known to be dragged
     let isDragging = isDraggingWindowWithMouse || (isLeftMouseButtonDown && windowGrabbedByEdge() != nil)
     return try await $refreshSessionEvent.withValue(event) {
-        // The outgoing app can be busy for a while. The focus that is known counts then, rather than hold the session up
-        if !isDragging, let nativeFocused = try await getNativeFocusedWindow(timeout: isUnitTest ? nil : .milliseconds(25)) {
+        // The outgoing app can be busy for a while. The focus that is known counts then, rather than hold the session up.
+        // When macOS already switched frontmost apps, allow a slightly longer timeout so slower Catalyst/Electron apps
+        // (e.g. Messages) don't drop their focus update
+        let focusTimeout: Duration? = isUnitTest
+            ? nil
+            : lightSessionFocusQueryTimeout(
+                frontmostPid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                currentFocusedPid: globalFocus.windowOrNil?.app.pid,
+            )
+        if !isDragging, let nativeFocused = try await getNativeFocusedWindow(timeout: focusTimeout) {
             if let window = nativeFocused.value { try await debugWindowsIfRecording(window, .cancellable) }
             updateFocusCache(nativeFocused.value)
         }
@@ -288,10 +300,12 @@ private func refresh() async throws {
     Workspace.garbageCollectUnusedWorkspaces()
 }
 
-func refreshObs(_: AXObserver, _: AXUIElement, notif: CFString, _: UnsafeMutableRawPointer?) {
+func refreshObs(_: AXObserver, _ ax: AXUIElement, notif: CFString, _: UnsafeMutableRawPointer?) {
     let notif = notif as String
+    let pid = ax.pid
     Task.startUnstructured { @MainActor in
         if !TrayMenuModel.shared.isEnabled { return }
+        if let pid { MacApp.allAppsMap[pid]?.resetAxRefreshBackoff() }
         if shouldInvalidateFocusedBorderOrder(forAxNotification: notif) {
             FocusedWindowBorder.shared.invalidateOrder()
         }
@@ -451,9 +465,10 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
             }
         }
         let windows = workspace.allLeafWindowsRecursive.map { $0 as! MacWindow } // todo as!
+        let visibleWindows = windows.filter { !$0.isHiddenPopup }
         var knownFloatingRects: [OpaqueWindowId: Rect] = [:]
         var didUnhideAny = false
-        for window in windows {
+        for window in visibleWindows {
             if window.isHiddenInCorner { didUnhideAny = true }
             if let rect = window.unhideFromCorner() { knownFloatingRects[window.windowId] = rect }
         }
@@ -461,7 +476,7 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
             monitorsWithWorkspaceChangeOrUnhide.insert(monitorKey)
         }
         try await workspace.layoutWorkspace(knownFloatingRects: knownFloatingRects)
-        shownWindows += windows
+        shownWindows += visibleWindows
     }
     if !tiledPopupsToUnhide.isEmpty {
         // Frames are already queued above; wait briefly before unhiding so windows appear in place

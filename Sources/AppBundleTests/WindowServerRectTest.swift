@@ -98,4 +98,29 @@ struct WindowServerRectTest {
         answer.signal()
         assertEquals(try await task.value[1]?.topLeftX, 28)
     }
+
+    @Test func fetchKnownWindowIdsReturnsMatchesAndCancelsPromptly() async throws {
+        assertTrue(try await fetchWindowServerKnownWindowIdsAsync([], ownerPid: 1, .cancellable) { _, _ in [1] }.isEmpty)
+
+        let known = try await fetchWindowServerKnownWindowIdsAsync([10, 20, 30], ownerPid: 42, .cancellable) { ids, pid in
+            assertEquals(pid, 42)
+            return Set(ids.filter { $0 != 20 })
+        }
+        assertEquals(known, [10, 30])
+
+        let answer = DispatchSemaphore(value: 0)
+        let start = Date()
+        let task = Task { @MainActor in
+            try await fetchWindowServerKnownWindowIdsAsync([10], ownerPid: 42, .cancellable) { _, _ in
+                answer.wait()
+                return [10]
+            }
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        task.cancel()
+        let result = await task.result
+        #expect(throws: CancellationError.self) { try result.get() }
+        #expect(Date().timeIntervalSince(start) < 1)
+        answer.signal()
+    }
 }

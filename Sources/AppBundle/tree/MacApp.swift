@@ -27,8 +27,19 @@ final class MacApp: AbstractApp {
     @MainActor private static var focusJob: RunLoopJob? = nil
     /// Raises the incoming focused window before outgoing windows hide. See: raiseWithoutActivating
     private var preHideRaiseJob: RunLoopJob? = nil
+    /// Tracks AX refresh timeouts and in-flight probes so a hung background app doesn't stall every subsequent refresh
+    private let axRefreshBackoff = OSAllocatedUnfairLock(initialState: AxRefreshBackoff())
     /// A frame job of some app set the frame or ended. Signalled right from the app's thread. See: waitForFrames
     private static let frameJobsChanged = AwaitableSignal()
+
+    @MainActor func shouldSkipBackgroundAxProbe(now: ContinuousClock.Instant = .now) -> Bool {
+        if nsApp.isActive { return false }
+        return axRefreshBackoff.withLock { $0.shouldSkipBackgroundProbe(now: now) }
+    }
+
+    @MainActor func resetAxRefreshBackoff() {
+        axRefreshBackoff.withLock { $0.resetBackoff() }
+    }
 
     /// Asking for the name is a call to another process, and the tray asks for the name of every window on every refresh.
     /// An app that is still starting up can have no name yet, so it's asked again until it has one
@@ -209,13 +220,25 @@ final class MacApp: AbstractApp {
 
     // todo merge together with detectNewWindows
     func getFocusedWindow(_ cm: CancellationMode) async throws -> Window? {
-        let nativeWindowId = try await thread?.runInLoop(cm) { [nsApp, axApp, windows] job in
-            try axApp.threadGuarded.getIndividual(Ax.focusedWindowAttr)
-                .flatMap { try windows.threadGuarded.getOrRegisterAxWindow(windowId: $0.windowId, $0.ax.cast, nsApp, job) }?
-                .windowId
+        let result = try await thread?.runInLoop(cm) { [nsApp, axApp, windows] job -> AxQueryResult<UInt32?> in
+            switch axApp.threadGuarded.getIndividualResult(Ax.focusedWindowAttr) {
+                case .value(let focused):
+                    let id = try windows.threadGuarded.getOrRegisterAxWindow(windowId: focused.windowId, focused.ax.cast, nsApp, job)?.windowId
+                    return .value(id)
+                case .timedOut:
+                    return .timedOut
+                case .unavailable:
+                    return .unavailable
+            }
         }
-        guard let nativeWindowId else { return nil }
-        return try await MacWindow.getOrRegister(windowId: getOrRegisterOpaqueWindowId(nativeWindowId), macApp: self)
+        switch result {
+            case .value(let nativeWindowId?):
+                return try await MacWindow.getOrRegister(windowId: getOrRegisterOpaqueWindowId(nativeWindowId), macApp: self)
+            case .timedOut:
+                return topmostManagedWindowFromWindowServer(forPid: pid)
+            case .value(nil), .unavailable, nil:
+                return nil
+        }
     }
 
     @MainActor func nativeFocus(_ windowId: OpaqueWindowId) {
@@ -594,7 +617,9 @@ final class MacApp: AbstractApp {
 
     func getMacosWindowNativeState(_ windowId: OpaqueWindowId, _ cm: CancellationMode) async throws -> MacosWindowNativeState? {
         try await withWindow(windowId, cm) { window, job in
-            let (isFullscreen, isMinimized) = window.getMultiple(Ax.isFullscreenAttr, Ax.minimizedAttr)
+            guard let (isFullscreen, isMinimized) = window.getMultipleResult(Ax.isFullscreenAttr, Ax.minimizedAttr) else {
+                return nil
+            }
             if isFullscreen == true { return .nativeFullscreen }
             if isMinimized == true { return .nativeMinimized }
             return .normal
@@ -706,36 +731,108 @@ final class MacApp: AbstractApp {
             return [:]
         }
         guard let thread else { return [:] }
-        var (aliveOrInvisible, fingerprints) = try await thread
-            .runInLoop(.cancellable) { [nsApp, windows, axApp, bgTabsScheduledForPrune] (job) -> ([UInt32: WindowLifeStatus], [UInt32: AxNativeTabGroupFingerprint]) in
+        if shouldSkipBackgroundAxProbe() {
+            var preserved = lifeStatusesOfLastRefresh
+            if !isScreenLocked && !preserved.isEmpty {
+                let knownByWindowServer = try await fetchWindowServerKnownWindowIdsAsync(Array(preserved.keys), ownerPid: pid, .cancellable)
+                try checkCancellation(.cancellable)
+                preserved = preserved.filter { knownByWindowServer.contains($0.key) }
+            }
+            lifeStatusesOfLastRefresh = preserved
+            fingerprintsOfLastRefresh = fingerprintsOfLastRefresh.filter { preserved[$0.key] != nil }
+            windowsCount = preserved.count
+            return finalizeAliveWindowIds(preserved)
+        }
+        let probeResult = try await thread
+            .runInLoop(.cancellable) { [nsApp, windows, axApp, bgTabsScheduledForPrune, axRefreshBackoff, pid] (job) -> RefreshProbeResult in
+                var probeOutcome: AxRefreshProbeOutcome = .cancelled
+                axRefreshBackoff.withLock { $0.beginProbe() }
+                defer {
+                    let now = ContinuousClock.now
+                    let finalOutcome = probeOutcome
+                    axRefreshBackoff.withLock {
+                        switch finalOutcome {
+                            case .succeeded: $0.endProbeSucceeded()
+                            case .timedOut: $0.endProbeTimedOut(now: now)
+                            case .cancelled: $0.endProbeCancelled()
+                        }
+                    }
+                }
                 var aliveOrInvisible: [UInt32: AxWindow] = windows.threadGuarded.filter { !bgTabsScheduledForPrune.contains($0.key) }
+                let axWindows: [WindowIdAndAxUiElement]
+                switch axApp.threadGuarded.getIndividualResult(Ax.windowsAttr) {
+                    case .value(let list):
+                        axWindows = list
+                    case .timedOut:
+                        if nsApp.isTerminated {
+                            probeOutcome = .succeeded
+                            windows.threadGuarded = [:]
+                            return .completed([:], [:])
+                        }
+                        probeOutcome = .timedOut
+                        if !isScreenLocked && !aliveOrInvisible.isEmpty {
+                            let knownByWindowServer = windowServerKnownWindowIds(Array(aliveOrInvisible.keys), ownerPid: pid)
+                            aliveOrInvisible = aliveOrInvisible.filter { knownByWindowServer.contains($0.key) }
+                        }
+                        windows.threadGuarded = aliveOrInvisible
+                        return .timedOut(remainingWindowIds: Array(aliveOrInvisible.keys))
+                    case .unavailable:
+                        axWindows = []
+                }
                 var aliveWindowIds: Set<UInt32> = []
-                for (id, window) in axApp.threadGuarded.getIndividual(Ax.windowsAttr) ?? [] {
+                for (id, window) in axWindows {
                     try job.checkCancellation()
                     try aliveOrInvisible.getOrRegisterAxWindow(windowId: id, window, nsApp, job)
                     aliveWindowIds.insert(id)
                 }
+                var timedOutCheckingInvisible = false
                 // Second line of defence against lock screen. See the first line of defence: closedWindowsCache
                 // Second and third lines of defence are technically needed only to avoid potential flickering
                 if !isScreenLocked {
                     // The windows that the app listed are alive: only the others are asked for, one request each
-                    aliveOrInvisible = try aliveOrInvisible.filter {
+                    let missingIds = aliveOrInvisible.keys.filter { !aliveWindowIds.contains($0) }
+                    var windowServerIdsForTimedOut: Set<CGWindowID>? = nil
+                    aliveOrInvisible = try aliveOrInvisible.filter { id, axWindow in
                         try job.checkCancellation()
-                        return aliveWindowIds.contains($0.key) || $0.value.ax.containingNativeWindowId() != nil
+                        if aliveWindowIds.contains(id) { return true }
+                        switch axWindow.ax.containingNativeWindowIdResult() {
+                            case .value: return true
+                            case .unavailable: return false
+                            case .timedOut:
+                                if nsApp.isTerminated { return false }
+                                timedOutCheckingInvisible = true
+                                let known = windowServerIdsForTimedOut ?? windowServerKnownWindowIds(missingIds, ownerPid: pid)
+                                windowServerIdsForTimedOut = known
+                                return known.contains(id)
+                        }
                     }
                 }
 
+                probeOutcome = timedOutCheckingInvisible ? .timedOut : .succeeded
                 windows.threadGuarded = aliveOrInvisible
-                return (
+                return .completed(
                     aliveOrInvisible.keys.associate(with: { it in aliveWindowIds.contains(it) ? .alive : .invisible }),
                     aliveOrInvisible.mapValues(\.fingerprint),
                 )
             }
         bgTabsScheduledForPrune = []
-        windowsCount = aliveOrInvisible.count
+        switch probeResult {
+            case .completed(var aliveOrInvisible, let fingerprints):
+                windowsCount = aliveOrInvisible.count
+                nonidempotentNativeTabSwapHeuristic(&aliveOrInvisible, fingerprints)
+                return finalizeAliveWindowIds(aliveOrInvisible)
+            case .timedOut(let remainingWindowIds):
+                let preserved: [UInt32: WindowLifeStatus] = remainingWindowIds.associate(with: { id in
+                    lifeStatusesOfLastRefresh[id] ?? .alive
+                })
+                lifeStatusesOfLastRefresh = preserved
+                fingerprintsOfLastRefresh = fingerprintsOfLastRefresh.filter { preserved[$0.key] != nil }
+                windowsCount = preserved.count
+                return finalizeAliveWindowIds(preserved)
+        }
+    }
 
-        nonidempotentNativeTabSwapHeuristic(&aliveOrInvisible, fingerprints)
-
+    @MainActor private func finalizeAliveWindowIds(_ aliveOrInvisible: [UInt32: WindowLifeStatus]) -> [OpaqueWindowId: WindowLifeStatus] {
         var aliveOrInvisibleMap: [OpaqueWindowId: WindowLifeStatus] = [:]
         for (id, lifeStatus) in aliveOrInvisible {
             aliveOrInvisibleMap[getOrRegisterOpaqueWindowId(id)] = lifeStatus
@@ -1426,5 +1523,61 @@ extension CGSize {
     /// Give or take a point. Apps round sizes differently
     fileprivate func isNear(_ other: CGSize) -> Bool {
         areNear(width, other.width) && areNear(height, other.height)
+    }
+}
+
+private enum RefreshProbeResult: Sendable {
+    case completed([UInt32: WindowLifeStatus], [UInt32: AxNativeTabGroupFingerprint])
+    case timedOut(remainingWindowIds: [UInt32])
+}
+
+private enum AxRefreshProbeOutcome {
+    case succeeded
+    case timedOut
+    case cancelled
+}
+
+/// Exponential backoff and in-flight tracking for an app whose AX refresh timed out (`kAXErrorCannotComplete`), so one
+/// stalled background app doesn't stall every subsequent refresh session or pile up duplicate probes on its AX thread
+struct AxRefreshBackoff: Equatable, Sendable {
+    static let initialDelay: Duration = .seconds(2)
+    static let maxDelay: Duration = .seconds(10)
+
+    private(set) var consecutiveTimeouts: Int = 0
+    private(set) var backoffUntil: ContinuousClock.Instant? = nil
+    private(set) var isProbeInFlight: Bool = false
+
+    func shouldSkipBackgroundProbe(now: ContinuousClock.Instant) -> Bool {
+        if isProbeInFlight { return true }
+        if let backoffUntil, now < backoffUntil { return true }
+        return false
+    }
+
+    mutating func beginProbe() {
+        isProbeInFlight = true
+    }
+
+    mutating func endProbeSucceeded() {
+        isProbeInFlight = false
+        consecutiveTimeouts = 0
+        backoffUntil = nil
+    }
+
+    mutating func endProbeTimedOut(now: ContinuousClock.Instant) {
+        isProbeInFlight = false
+        consecutiveTimeouts += 1
+        let shift = min(consecutiveTimeouts - 1, 3)
+        let delay = min(Self.initialDelay * (1 << shift), Self.maxDelay)
+        backoffUntil = now + delay
+    }
+
+    mutating func endProbeCancelled() {
+        isProbeInFlight = false
+    }
+
+    /// Clears the timeout cooldown (e.g. when the user activates/unhides the app or it emits a live AX notification)
+    mutating func resetBackoff() {
+        consecutiveTimeouts = 0
+        backoffUntil = nil
     }
 }

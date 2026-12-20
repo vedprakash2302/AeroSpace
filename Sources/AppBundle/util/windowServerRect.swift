@@ -67,3 +67,68 @@ func fetchWindowServerRectsAsync(
         if cm == .cancellable { continuation.cancel() }
     }
 }
+
+/// Which of `windowIds` the window server still knows as belonging to `ownerPid`. Used when an app's AX calls time out
+/// (`kAXErrorCannotComplete`) so its live windows aren't falsely garbage-collected while genuinely closed ones still are
+func windowServerKnownWindowIds(_ windowIds: [CGWindowID], ownerPid: pid_t) -> Set<CGWindowID> {
+    if windowIds.isEmpty { return [] }
+    var ids: [UnsafeRawPointer?] = unsafe windowIds.map { unsafe UnsafeRawPointer(bitPattern: UInt($0)) }
+    guard let array = unsafe CFArrayCreate(nil, &ids, ids.count, nil),
+          let infos = CGWindowListCreateDescriptionFromArray(array) as? [[String: Any]]
+    else { return Set(windowIds) }
+    var result: Set<CGWindowID> = []
+    for info in infos {
+        guard let windowId = info[kCGWindowNumber as String] as? CGWindowID,
+              let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+              pid == ownerPid
+        else { continue }
+        result.insert(windowId)
+    }
+    return result
+}
+
+/// Same as ``windowServerKnownWindowIds``, off the caller's thread with immediate cancellation
+func fetchWindowServerKnownWindowIdsAsync(
+    _ windowIds: [CGWindowID],
+    ownerPid: pid_t,
+    _ cm: CancellationMode,
+    fetch: @escaping @Sendable ([CGWindowID], pid_t) -> Set<CGWindowID> = windowServerKnownWindowIds,
+) async throws -> Set<CGWindowID> {
+    try checkCancellation(cm)
+    if windowIds.isEmpty { return [] }
+    let job = RunLoopJob(cm)
+    let continuation = JobContinuation<Set<CGWindowID>>()
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { cont in
+            if !continuation.set(cont) { return }
+            windowServerRectsQueue.async {
+                do {
+                    try job.checkCancellation()
+                    continuation.resume(returning: fetch(windowIds, ownerPid))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    } onCancel: {
+        job.cancel()
+        if cm == .cancellable { continuation.cancel() }
+    }
+}
+
+/// On-screen layer-0 windows owned by `pid`, in front-to-back order as reported by the window server.
+/// Used as a fallback when an activated app doesn't answer `kAXFocusedWindowAttribute` in time
+func windowServerOnScreenWindowIdsInFrontToBackOrder(forPid pid: pid_t) -> [CGWindowID] {
+    guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return []
+    }
+    var result: [CGWindowID] = []
+    for info in infos {
+        guard let ownerPid = info[kCGWindowOwnerPID as String] as? pid_t, ownerPid == pid,
+              let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+              let windowId = info[kCGWindowNumber as String] as? CGWindowID
+        else { continue }
+        result.append(windowId)
+    }
+    return result
+}

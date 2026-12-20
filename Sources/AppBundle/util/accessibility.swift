@@ -345,25 +345,53 @@ private func windowOrNil(_ any: Any?) -> WindowIdAndAxUiElementMock? {
     }
 }
 
+/// Global Accessibility IPC timeout for Aeroman's process. Caps stalled background apps (e.g. an app spinning on its
+/// main thread) instead of waiting out macOS's multi-second default timeout. Call sites distinguish `kAXErrorCannotComplete`
+/// timeouts from missing values/closed windows so transient timeouts don't garbage-collect live windows.
+let axMessagingTimeoutSeconds: Float = 1.0
+
+enum AxQueryResult<T> {
+    case value(T)
+    case timedOut
+    case unavailable
+}
+
+extension AxQueryResult: Sendable where T: Sendable {}
+
 extension AXUIElement: AxUiElementMock {
-    func getIndividual<Attr: ReadableAttr>(_ attr: Attr) -> Attr.T? {
-        let state = signposter.beginInterval(#function, "attr: \(attr.key) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
-        defer { signposter.endInterval(#function, state) }
+    func getIndividualResult<Attr: ReadableAttr>(_ attr: Attr) -> AxQueryResult<Attr.T> {
+        let state = signposter.beginInterval("getIndividual(_:)", "attr: \(attr.key) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
+        defer { signposter.endInterval("getIndividual(_:)", state) }
         var raw: AnyObject?
-        return unsafe AXUIElementCopyAttributeValue(self, attr.key as CFString, &raw) == .success
-            ? raw.flatMap(attr.getter)
-            : nil
+        let err = unsafe AXUIElementCopyAttributeValue(self, attr.key as CFString, &raw)
+        switch err {
+            case .success:
+                return raw.flatMap(attr.getter).map { .value($0) } ?? .unavailable
+            case .cannotComplete:
+                return .timedOut
+            default:
+                return .unavailable
+        }
     }
 
-    func getMultiple<each Attr: ReadableAttr>(_ attr: repeat each Attr) -> (repeat (each Attr).T?) {
+    func getIndividual<Attr: ReadableAttr>(_ attr: Attr) -> Attr.T? {
+        switch getIndividualResult(attr) {
+            case .value(let value): value
+            case .timedOut, .unavailable: nil
+        }
+    }
+
+    /// Returns `nil` if AX messaging timed out (`kAXErrorCannotComplete`), so callers can distinguish a timeout from
+    /// attributes that genuinely returned `nil` / unsupported.
+    func getMultipleResult<each Attr: ReadableAttr>(_ attr: repeat each Attr) -> (repeat (each Attr).T?)? {
         var keys: [CFString] = []
         for attr in repeat each attr { keys.append(attr.key as CFString) }
-        let state = signposter.beginInterval(#function, "attrs: \(keys) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
-        defer { signposter.endInterval(#function, state) }
+        let state = signposter.beginInterval("getMultiple(_:)", "attrs: \(keys) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
+        defer { signposter.endInterval("getMultiple(_:)", state) }
         var raw: CFArray?
-        let values: [AnyObject] = unsafe AXUIElementCopyMultipleAttributeValues(self, keys as CFArray, [], &raw) == .success
-            ? raw as [AnyObject]? ?? []
-            : []
+        let err = unsafe AXUIElementCopyMultipleAttributeValues(self, keys as CFArray, [], &raw)
+        if err == .cannotComplete { return nil }
+        let values: [AnyObject] = err == .success ? (raw as [AnyObject]? ?? []) : []
         let axValueTypeId = AXValueGetTypeID()
         let nullType = CFNullGetTypeID()
         var index = 0
@@ -379,6 +407,11 @@ extension AXUIElement: AxUiElementMock {
         return (repeat value(each attr))
     }
 
+    func getMultiple<each Attr: ReadableAttr>(_ attr: repeat each Attr) -> (repeat (each Attr).T?) {
+        func nilValue<A: ReadableAttr>(_: A) -> A.T? { nil }
+        return getMultipleResult(repeat each attr) ?? (repeat nilValue(each attr))
+    }
+
     @discardableResult func set<Attr: WritableAttr>(_ attr: Attr, _ value: Attr.T) -> Bool {
         if serverArgs.isReadOnly { return false }
         let state = signposter.beginInterval(#function, "attr: \(attr.key) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
@@ -387,13 +420,26 @@ extension AXUIElement: AxUiElementMock {
         return AXUIElementSetAttributeValue(self, attr.key as CFString, value) == .success
     }
 
-    func containingNativeWindowId() -> CGWindowID? {
-        let state = signposter.beginInterval(#function, "axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
-        defer { signposter.endInterval(#function, state) }
+    func containingNativeWindowIdResult() -> AxQueryResult<CGWindowID> {
+        let state = signposter.beginInterval("containingNativeWindowId()", "axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
+        defer { signposter.endInterval("containingNativeWindowId()", state) }
         var cgWindowId = CGWindowID()
-        return unsafe _AXUIElementGetWindow(self, &cgWindowId) == .success && cgWindowId != kCGNullWindowID
-            ? cgWindowId
-            : nil
+        let err = unsafe _AXUIElementGetWindow(self, &cgWindowId)
+        switch err {
+            case .success where cgWindowId != kCGNullWindowID:
+                return .value(cgWindowId)
+            case .cannotComplete:
+                return .timedOut
+            default:
+                return .unavailable
+        }
+    }
+
+    func containingNativeWindowId() -> CGWindowID? {
+        switch containingNativeWindowIdResult() {
+            case .value(let cgWindowId): cgWindowId
+            case .timedOut, .unavailable: nil
+        }
     }
 
     var pid: pid_t? {
