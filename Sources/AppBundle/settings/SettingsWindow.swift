@@ -62,7 +62,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             let isRedo = characters == "z" && flags == [.command, .shift]
             guard isUndo || isRedo else { return event }
             let isHandled = MainActor.assumeIsolated {
-                guard let window = SettingsWindowController.shared.window, window.isKeyWindow, window.attachedSheet == nil,
+                guard !SettingsModel.shared.isRecordingKey,
+                      let window = SettingsWindowController.shared.window, window.isKeyWindow, window.attachedSheet == nil,
                       !(window.firstResponder is NSText) else { return false }
                 isUndo ? SettingsModel.shared.undo() : SettingsModel.shared.redo()
                 return true
@@ -112,49 +113,61 @@ struct SettingsRootView: View {
     @ObservedObject var model: SettingsModel
 
     var body: some View {
-        NavigationSplitView {
-            List(SettingsSection.allCases, selection: sectionBinding) { section in
-                HStack(spacing: 8) {
-                    Image(systemName: section.systemImage)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(model.section == section ? Color.accentColor : .secondary)
-                        .frame(width: 22, alignment: .center)
-                    Text(section.title).font(.body)
+        HStack(spacing: 0) {
+            VStack(spacing: 3) {
+                ForEach(SettingsSection.allCases) { section in
+                    if section == .layout || section == .general {
+                        Divider().padding(.horizontal, 8).padding(.vertical, 8)
+                    }
+                    let selected = model.section == section
+                    Button { model.section = section } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: section.systemImage)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                .frame(width: 20)
+                            Text(section.title).fontWeight(selected ? .semibold : .regular)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                        .background(.primary.opacity(selected ? 0.09 : 0), in: .rect(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-                .padding(.vertical, 3)
-                .tag(section)
+                Spacer()
+                Divider()
+                SaveStatusView(model: model)
             }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 175, ideal: 190, max: 220)
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 0) {
-                    Divider().opacity(0.6)
-                    SaveStatusView(model: model)
-                }
-            }
-        } detail: {
+            .padding(.top, 51)
+            .padding(.horizontal, 10)
+            .frame(width: 174)
+            .background(.regularMaterial)
+            Divider()
             VStack(spacing: 0) {
                 if let problem = model.loadProblem {
                     Banner(text: problem, systemImage: "exclamationmark.octagon.fill", color: .red) {
-                        Button("Open Config Editor") { model.isShowingConfigEditor = true }
+                        Button("Edit configuration…") { model.isShowingConfigEditor = true }
                     }
                 }
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .id(model.section)
             }
+            .padding(.horizontal, 24)
+            .background(Color(nsColor: .controlBackgroundColor))
         }
+        .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $model.isShowingConfigEditor) { ConfigEditorSheet(model: model) }
-    }
-
-    private var sectionBinding: Binding<SettingsSection?> {
-        Binding(get: { model.section }, set: { if let it = $0 { model.section = it } })
     }
 
     @ViewBuilder private var detail: some View {
         switch model.section {
             case .apps: AppsPane(model: model)
             case .shortcuts: ShortcutsPane(model: model)
+            case .automations: AutomationsPane(model: model)
+            case .layout: LayoutPane(model: model)
             case .workspaces: WorkspacesPane(model: model)
             case .look: LookPane(model: model)
             case .general: GeneralPane(model: model)
@@ -196,7 +209,7 @@ private struct SaveStatusView: View {
                 .help("Redo (⇧⌘Z)")
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 5)
         .padding(.vertical, 10)
         .animation(.default, value: model.saveState)
     }
@@ -250,9 +263,9 @@ private struct ProblemsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                Button("Open Config Editor") { model.isShowingConfigEditor = true }
+                Button("Edit configuration…") { model.isShowingConfigEditor = true }
                 if model.doc.isConfigVersionOutdated {
-                    Button("Update Config Version") { model.doc.updateConfigVersion() }
+                    Button("Update format") { model.doc.updateConfigVersion() }
                         .help("Keeps how Aeroman behaves. Workspaces that your shortcuts switch to stay around when empty")
                 }
                 Spacer()
@@ -266,68 +279,49 @@ private struct ProblemsView: View {
 
 // MARK: - Shared building blocks
 
-/// Anchored top header bar shared across all Settings panes
+/// The pane title and its primary action stay put while the content scrolls.
 struct PaneHeaderBar<Trailing: View>: View {
     let title: String
-    let subtitle: String
     @ViewBuilder let trailing: () -> Trailing
 
-    init(title: String, subtitle: String, @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
+    init(_ title: String, @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
         self.title = title
-        self.subtitle = subtitle
         self.trailing = trailing
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 8)
-                trailing()
-            }
-            .padding(.horizontal, 22)
-            .padding(.top, 20)
-            .padding(.bottom, 14)
-            Divider().opacity(0.6)
+        HStack(spacing: 12) {
+            Text(title).font(.system(size: 20, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            trailing()
         }
+        .frame(height: 60)
     }
 }
 
-/// A pane with a fixed calm header bar and a grouped macOS Form beneath it
-struct SettingsPane<Trailing: View, Content: View>: View {
-    let title: String
-    let subtitle: String
-    @ViewBuilder let trailing: () -> Trailing
-    @ViewBuilder let content: () -> Content
-
-    init(
-        title: String,
-        subtitle: String,
-        @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() },
-        @ViewBuilder content: @escaping () -> Content,
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.trailing = trailing
-        self.content = content
-    }
+struct PaneTabs<T: CaseIterable & Hashable & RawRepresentable>: View where T.RawValue == String {
+    @Binding var selection: T
 
     var body: some View {
-        VStack(spacing: 0) {
-            PaneHeaderBar(title: title, subtitle: subtitle, trailing: trailing)
-            Form {
-                content()
+        HStack(spacing: 23) {
+            ForEach(Array(T.allCases), id: \.self) { tab in
+                let active = selection == tab
+                Button { selection = tab } label: {
+                    Text(tab.rawValue)
+                        .fontWeight(active ? .semibold : .medium)
+                        .foregroundStyle(active ? Color.primary : .secondary)
+                        .frame(height: 35)
+                        .overlay(alignment: .bottom) {
+                            if active { Capsule().fill(.tint).frame(height: 2) }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .buttonStyle(.plain)
             }
-            .formStyle(.grouped)
+            Spacer(minLength: 0)
         }
+        .background(alignment: .bottom) { Divider() }
     }
 }
 
@@ -397,11 +391,19 @@ extension SettingsModel {
 
     /// Friendly human description of what a key binding currently does (used in shortcut conflict popovers)
     func describeBinding(_ binding: KeyBindingDraft) -> String {
-        if let query = focusAppQuery(of: binding.commands) {
+        shortcutName(binding.commands) ?? binding.commands.map(actionName).joined(separator: " → ")
+    }
+
+    func actionName(_ command: String) -> String {
+        commonCommands.first { $0.command == command }?.title ?? shortcutName([command]) ?? command
+    }
+
+    private func shortcutName(_ commands: [String]) -> String? {
+        if let query = focusAppQuery(of: commands) {
             let resolved = doc.resolveApp(query: query, knownApps: knownApps)
             return "Jump to \(resolved.name)"
         }
-        if let meaning = shortcutMeaning(binding.commands) {
+        if let meaning = shortcutMeaning(commands) {
             if meaning.family.hasPrefix("scratchpad ") {
                 let padName = String(meaning.family.dropFirst("scratchpad ".count))
                 let appId = doc.scratchpads.first { $0.name == padName }?.scratchpad.appId ?? padName
@@ -409,7 +411,7 @@ extension SettingsModel {
             }
             return meaning.title
         }
-        return binding.commands.joined(separator: ", ")
+        return nil
     }
 
     /// Existing workspaces and the ones mentioned in the config
@@ -442,19 +444,22 @@ extension SettingsModel {
 }
 
 let commonCommands: [(title: String, command: String)] = [
-    ("Jump to an app", "focus-app "),
+    ("Move pointer to the focused display", ConfigDocument.pointerToDisplay),
+    ("Move pointer to the focused window", "move-mouse window-lazy-center"),
+    ("Center the focused window", "center"),
+    ("Float or tile the window", "layout floating tiling"),
+    ("Pin or unpin the window", "sticky"),
+    ("Keep the window live", "keep-live"),
     ("Float the window", "layout floating"),
     ("Tile the window", "layout tiling"),
     ("Pin the window", "sticky on"),
-    ("Move the window to workspace…", "move-node-to-workspace 1"),
-    ("Switch to workspace…", "workspace 1"),
-    ("Focus left", "focus left"),
-    ("Move left", "move left"),
-    ("Toggle fullscreen", "fullscreen"),
+    ("Unpin the window", "sticky off"),
+    ("Send the window to workspace 1", "move-node-to-workspace 1"),
+    ("Go to workspace 1", "workspace 1"),
+    ("Fill the screen", "fullscreen"),
     ("Show the window panel", "window-panel"),
-    ("Open an app", "exec-and-forget open -a 'App Name'"),
-    ("Switch binding mode", "mode main"),
-    ("Reload config", "reload-config"),
+    ("Back to normal shortcuts", "mode main"),
+    ("Reload configuration", "reload-config"),
 ]
 
 /// Edits a list of AeroSpace commands, one per row. Each row is checked as you type
@@ -482,31 +487,8 @@ struct CommandListEditor: View {
                     .help("Remove this command")
                 }
             }
-            AddCommandMenu { commands.append($0) }
+            ActionChooser(model: .shared, title: "Add action") { commands.append($0) }
         }
-    }
-}
-
-struct AddCommandMenu: View {
-    let add: (String) -> Void
-
-    var body: some View {
-        Menu {
-            ForEach(commonCommands, id: \.command) { item in
-                Button(item.title) { add(item.command) }
-            }
-            Divider()
-            Menu("All commands") {
-                ForEach(CmdKind.allCases.map(\.rawValue).sorted(), id: \.self) { name in
-                    Button(name) { add(name) }
-                }
-            }
-            Button("Empty command") { add("") }
-        } label: {
-            Label("Add command", systemImage: "plus.circle")
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
     }
 }
 

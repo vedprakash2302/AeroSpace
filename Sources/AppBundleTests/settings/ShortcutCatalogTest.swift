@@ -15,6 +15,8 @@ struct ShortcutCatalogTest {
         assertEquals(shortcutMeaning(["move-node-to-workspace 2 --focus-follows-window"])?.title, "Send the window to workspace 2")
         assertEquals(shortcutMeaning(["layout floating tiling", "mode main"])?.title, "Float or tile the window")
         assertEquals(shortcutMeaning(["keep-live"])?.title, "Keep the window live for sharing")
+        assertEquals(shortcutMeaning(["sticky on"])?.title, "Pin the window")
+        assertEquals(shortcutMeaning(["sticky off", "mode main"])?.title, "Unpin the window")
         assertEquals(shortcutMeaning(["scratchpad aside"])?.family, "scratchpad aside")
         assertEquals(shortcutMeaning(["exec-and-forget open -a Mail"]), nil)
         assertEquals(shortcutMeaning(["focus left", "move right"]), nil)
@@ -51,7 +53,7 @@ struct ShortcutCatalogTest {
         assertEquals(focus.sharedModifiers, "alt")
         assertEquals(rows[1].bindings.map(\.key), ["alt-1", "alt-2"])
         assertEquals(rows[2].bindings.map(\.key), ["alt-shift-minus", "alt-shift-equal"])
-        assertEquals(rows[3].title, "Reload the config")
+        assertEquals(rows[3].title, "Reload configuration")
         #expect(rows[4].isCustom)
     }
 

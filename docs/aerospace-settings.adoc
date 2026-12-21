@@ -22,7 +22,7 @@ aerospace settings [-h|--help] [<section>]
 The Settings window edits the config file with a graphical interface.
 Changes are checked as you make them, and valid changes are saved and applied right away.
 Cmd-Z undoes them.
-Before the first change of a session, a backup of the config is kept in `~/.local/state/aerospace/config-backups`.
+Before the first change of a session, a backup of the config is kept in `~/.local/state/aeroman/config-backups`.
 
 The Settings window rewrites the config file in its own layout.
 Comments, other than the section headers it writes, are not kept.
@@ -39,7 +39,8 @@ include::./util/conditional-arguments-header.adoc[]
 
 <section>::
 The section to show.
-Possible values: `apps`, `workspaces`, `shortcuts`, `look`, `general`, `config` (the config file editor)
+Possible values: `apps`, `shortcuts`, `automations`, `layout` (Layout & Focus), `workspaces` (Displays),
+`look` (Appearance), `general`, `config` (the config file editor)
 
 // end::body[]
 

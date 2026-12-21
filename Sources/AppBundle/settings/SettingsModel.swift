@@ -3,7 +3,7 @@ import Common
 import HotKey
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case apps, shortcuts, workspaces, look, general
+    case apps, shortcuts, automations, layout, workspaces, look, general
 
     var id: String { rawValue }
 
@@ -11,6 +11,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
             case .apps: "Apps"
             case .shortcuts: "Shortcuts"
+            case .automations: "Automations"
+            case .layout: "Layout & Focus"
             case .workspaces: "Displays"
             case .look: "Appearance"
             case .general: "General"
@@ -21,6 +23,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
             case .apps: "square.grid.2x2"
             case .shortcuts: "command"
+            case .automations: "bolt"
+            case .layout: "rectangle.split.2x1"
             case .workspaces: "display.2"
             case .look: "paintbrush"
             case .general: "gearshape"
@@ -71,6 +75,9 @@ final class SettingsModel: ObservableObject {
     }
     @Published private(set) var savedDoc = ConfigDocument()
     @Published var section: SettingsSection = .apps
+    @Published var automationTab: AutomationTab = .events
+    @Published var layoutTab: LayoutTab = .layout
+    @Published var appearanceTab: AppearanceTab = .spacing
     @Published var highlightedAppId: String? = nil
     @Published var isShowingConfigEditor = false
     @Published var loginItemProblem: String? = nil
@@ -590,10 +597,15 @@ final class SettingsModel: ObservableObject {
         isRecordingKey = false
         Task.startUnstructured { await activateMode_nonCancellable(activeMode) }
     }
+}
 
-    /// Key notations of the config's keyboard layout, for the key recorder
+extension ConfigDocument {
+    /// Use the draft keyboard layout for both recording and finding assignments.
     var keyNotations: [String: Key] {
-        parseConfig(doc.toml).config.keyMapping.resolve()
+        guard let mapping = get(["key-mapping"]) else { return KeyMapping().resolve() }
+        let version = int("config-version").flatMap(ConfigVersion.init(rawValue:)) ?? .min
+        var context = ConfigParserContext(configVersion: version, errors: [], warnings: [])
+        return parseKeyMapping(mapping, .rootKey("key-mapping"), &context).resolve()
     }
 }
 
@@ -609,8 +621,8 @@ func blankCommandPaths(_ root: OrderedJson.JsonDict) -> [String] {
         }
     }
     var result: [String] = []
-    for key in ["after-startup-command", "on-focus-changed", "on-focused-monitor-changed", "on-mode-changed"] {
-        result += blankRows(root[key], key, singleMustBeFilled: false)
+    for event in AutomationEvent.allCases {
+        result += blankRows(root[event.rawValue], event.rawValue, singleMustBeFilled: false)
     }
     for (mode, raw) in root["mode"]?.asDictOrNil ?? [:] {
         for (key, value) in raw.asDictOrNil?["binding"]?.asDictOrNil ?? [:] {

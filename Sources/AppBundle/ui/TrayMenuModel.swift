@@ -6,6 +6,17 @@ public final class TrayMenuModel: ObservableObject {
 
     private init() {}
 
+    /// Use the real renderer with a representative set even if the user only has one workspace.
+    @MainActor static let styleExamples: TrayMenuModel = {
+        let tray = TrayMenuModel()
+        let workspaces = (1 ... 5).map {
+            WorkspaceViewModel(name: String($0), suffix: "", isFocused: $0 == 2, isEffectivelyEmpty: false,
+                               isVisible: $0 == 2, hasFullscreenWindows: false)
+        }
+        tray.update(trayText: "2", trayItems: [TrayItem(type: .workspace, name: "2", isActive: true, hasFullscreenWindows: false)], workspaces: workspaces)
+        return tray
+    }()
+
     // Not @Published: update(trayText:trayItems:workspaces:keptOpenPopups:keptLiveWindows:) tells about the changes in them at once
     private(set) var trayText: String = ""
     private(set) var trayItems: [TrayItem] = []

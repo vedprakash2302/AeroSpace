@@ -2,479 +2,378 @@ import AppKit
 import Common
 import SwiftUI
 
+enum AppearanceTab: String, CaseIterable {
+    case spacing = "Spacing"
+    case border = "Focus border"
+    case menu = "Menu bar"
+}
+
 struct LookPane: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject private var tray = TrayMenuModel.shared
     @State private var target: GapTarget = .everyDisplay
-    @State private var previewsFloating = false
+    @State private var separate = false
+    @State private var confirmLink = false
+    @State private var highlighted: GapKind?
+    @State private var floating = false
+    @State private var showPatterns = false
+    @AppStorage("lastFocusBorderWidth") private var lastWidth = 4
+    @AppStorage("lastFloatingBorderColor") private var lastColor = "#EBCB8B"
+
+    private var spacing: Bool { model.appearanceTab == .spacing }
+    private var individual: Bool { separate || model.doc.usesSeparateGaps(target) }
+    private var border: FocusedBorderConfig { model.doc.previewBorder }
 
     var body: some View {
-        SettingsPane(title: "Appearance", subtitle: "Focused window border, spacing around windows, and menu bar style. Changes preview live.") {
-            Section {
-                VStack(spacing: 10) {
-                    ScreenPreview(model: model, target: target, focusesFloatingWindow: previewsFloating)
-                        .frame(height: 260)
-                    Picker("Focused window", selection: $previewsFloating) {
-                        Text("Tiled window focused").tag(false)
-                        Text("Floating window focused").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
+        VStack(spacing: 0) {
+            PaneHeaderBar("Appearance") {
+                switch model.appearanceTab {
+                    case .spacing: displayMenu
+                    case .border:
+                        SettingReset(title: "focus border", action: border.isEnabled ? { enabled.wrappedValue = false } : nil)
+                        Toggle("Show border", isOn: enabled).toggleStyle(.switch).controlSize(.small)
+                            .help("Only around the window in use. Hidden while dragging or in macOS full screen.")
+                    case .menu:
+                        SettingReset(title: "menu bar style", action: tray.experimentalUISettings.displayStyle == .monospacedText ? nil : {
+                            tray.experimentalUISettings.displayStyle = .monospacedText
+                        })
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
             }
-            Section {
-                Toggle("Border around the focused window", isOn: borderEnabled)
-                if borderEnabled.wrappedValue {
-                    LabeledContent("Thickness") {
-                        HStack {
-                            Slider(value: intBinding(["focused-border", "width"], default: 0, removeAt: nil), in: 1 ... 12, step: 1)
-                            Text("\(model.doc.get(["focused-border", "width"])?.asIntOrNil ?? 0) pt").monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 40, alignment: .trailing)
+            PaneTabs(selection: $model.appearanceTab)
+            if model.appearanceTab == .menu {
+                menuStyles
+            } else {
+                GeometryReader { proxy in
+                    VStack(spacing: 0) {
+                        // Keep the desktop outside the scroll view, even with individual gaps or a short window.
+                        HStack(spacing: 20) {
+                            DesktopPreview(doc: model.doc, target: target, aspect: displayAspect, editingBorder: !spacing,
+                                           floating: !spacing && floating, highlighted: spacing ? highlighted : nil)
+                            VStack(alignment: .leading, spacing: 8) {
+                                if spacing { presets } else { borderPalette }
+                            }.frame(width: min(206, max(170, proxy.size.width * 0.3)))
                         }
-                    }
-                    LabeledContent("Corner roundness") {
-                        HStack {
-                            Slider(value: intBinding(["focused-border", "radius"], default: 10, removeAt: 10), in: 0 ... 24, step: 1)
-                            Text("\(model.doc.get(["focused-border", "radius"])?.asIntOrNil ?? 10) pt").monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 40, alignment: .trailing)
+                        .frame(height: max(152, min(290, proxy.size.height - 204)))
+                        .padding(.vertical, 16)
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 0) {
+                                if spacing { gaps } else { borderControls }
+                            }.padding(.bottom, 6)
                         }
-                    }
-                    ColorRow(title: "Color", color: colorBinding(["focused-border", "color"], fallback: FocusedBorderConfig().color))
-                    Toggle("Different color for floating windows", isOn: floatingColorEnabled)
-                    if floatingColorEnabled.wrappedValue {
-                        ColorRow(title: "Floating window color", color: colorBinding(["focused-border", "floating-color"], fallback: FocusedBorderConfig().color))
-                    }
-                }
-            } header: {
-                Text("Border")
-            } footer: {
-                Text("Only around the window you're using. Not while another app is in front, for hidden apps, while you drag a window, or in macOS fullscreen.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Section {
-                if model.doc.hasBuiltInGaps {
-                    Picker("Display", selection: $target) {
-                        Text("Other displays").tag(GapTarget.everyDisplay)
-                        Text("Built-in display").tag(GapTarget.builtIn)
-                    }
-                    .pickerStyle(.segmented)
-                }
-                LabeledContent("Preset") {
-                    Picker("Preset", selection: presetBinding) {
-                        ForEach(SpacingPreset.all, id: \.title) { Text($0.title).tag(String?.some($0.title)) }
-                        if presetBinding.wrappedValue == nil { Text("Custom").tag(String?.none) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-                GapSlider(title: "Between windows", value: gapBinding(.betweenWindows))
-                GapSlider(title: "Screen edges", value: gapBinding(.edges))
-                GapSlider(title: "Top edge", value: gapBinding(.top))
-                Toggle(isOn: model.binding({ $0.hasBuiltInGaps }, { doc, isOn in doc.setHasBuiltInGaps(isOn) })) {
-                    RowLabel(title: "Different spacing on the built-in display", detail: "E.g. tighter on a small laptop screen")
-                }
-                .onChange(of: model.doc.hasBuiltInGaps) { _, hasBuiltInGaps in target = hasBuiltInGaps ? .builtIn : .everyDisplay }
-                DisclosureGroup("Each side separately") {
-                    GapRow(model: model, title: "Between windows, side by side", group: "inner", side: "horizontal")
-                    GapRow(model: model, title: "Between windows, one above the other", group: "inner", side: "vertical")
-                    GapRow(model: model, title: "Left edge", group: "outer", side: "left")
-                    GapRow(model: model, title: "Right edge", group: "outer", side: "right")
-                    GapRow(model: model, title: "Top edge", group: "outer", side: "top")
-                    GapRow(model: model, title: "Bottom edge", group: "outer", side: "bottom")
-                }
-            } header: {
-                Text("Spacing")
-            }
-            Section("Menu bar") {
-                Picker("Indicator style", selection: $tray.experimentalUISettings.displayStyle) {
-                    ForEach(MenuBarStyle.allCases) { style in
-                        Text(style.title).tag(style)
+                        .scrollBounceBehavior(.basedOnSize)
                     }
                 }
             }
         }
         .onAppear {
             model.refreshEnvironment()
-            target = model.doc.hasBuiltInGaps && model.displays.contains(where: \.isBuiltIn) && model.displays.count == 1 ? .builtIn : .everyDisplay
+            if model.doc.hasBuiltInGaps && model.displays.count == 1 && model.displays.first?.isBuiltIn == true { target = .builtIn }
         }
-    }
-
-    private func gapBinding(_ kind: GapKind) -> Binding<Double> {
-        model.binding({ Double($0.gapValue(kind, target)) }, { $0.setGapValue(Int($1), kind, target) })
-    }
-
-    /// Title of the preset that the gaps match, nil for custom gaps
-    private var presetBinding: Binding<String?> {
-        Binding(
-            get: { SpacingPreset.all.first { model.doc.matches($0, target) }?.title },
-            set: { title in
-                guard let preset = SpacingPreset.all.first(where: { $0.title == title }) else { return }
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { model.doc.apply(preset, target) }
-            },
-        )
-    }
-
-    private var borderEnabled: Binding<Bool> {
-        model.binding(
-            { ($0.get(["focused-border", "width"])?.asIntOrNil ?? 0) > 0 },
-            { doc, isOn in doc.set(["focused-border", "width"], isOn ? .int(4) : nil) },
-        )
-    }
-
-    private var floatingColorEnabled: Binding<Bool> {
-        model.binding(
-            { $0.get(["focused-border", "floating-color"]) != nil },
-            { doc, isOn in doc.set(["focused-border", "floating-color"], isOn ? .string("#EBCB8B") : nil) },
-        )
-    }
-
-    /// `removeAt`: the value is removed from the config when it equals the default
-    private func intBinding(_ path: [String], default defaultValue: Int, removeAt: Int?) -> Binding<Double> {
-        model.binding(
-            { Double($0.get(path)?.asIntOrNil ?? defaultValue) },
-            { doc, value in
-                let int = Int(value)
-                doc.set(path, int == removeAt ? nil : .int(Int64(int)))
-            },
-        )
-    }
-
-    private func colorBinding(_ path: [String], fallback: RgbaColor) -> Binding<Color> {
-        model.binding(
-            { Color(($0.get(path)?.asStringOrNil).flatMap(RgbaColor.parse) ?? fallback) },
-            { doc, color in doc.set(path, .string(color.hexString)) },
-        )
-    }
-}
-
-private let presetColors: [String] = ["#88C0D0", "#5E81AC", "#A3BE8C", "#EBCB8B", "#D08770", "#BF616A", "#B48EAD", "#FFFFFF"]
-
-/// A color well with a few suggestions
-private struct ColorRow: View {
-    let title: String
-    @Binding var color: Color
-
-    var body: some View {
-        LabeledContent(title) {
-            HStack(spacing: 6) {
-                ForEach(presetColors, id: \.self) { hex in
-                    let swatch = RgbaColor.parse(hex).map(Color.init) ?? .clear
-                    Circle()
-                        .fill(swatch)
-                        .frame(width: 16, height: 16)
-                        .overlay(Circle().strokeBorder(Color.primary.opacity(color.hexString == hex ? 0.8 : 0.15), lineWidth: color.hexString == hex ? 2 : 0.5))
-                        .onTapGesture { color = swatch }
-                }
-                ColorPicker(title, selection: $color).labelsHidden()
-            }
+        .onChange(of: model.appearanceTab) { _, _ in highlighted = nil }
+        .onChange(of: target, initial: true) { _, target in
+            separate = model.doc.usesSeparateGaps(target)
+            highlighted = nil
         }
+        // Keep the individual sliders under the pointer when a drag passes through equal values.
+        .onChange(of: model.doc.usesSeparateGaps(target)) { _, different in if different { separate = true } }
     }
-}
 
-private struct GapSlider: View {
-    let title: String
-    @Binding var value: Double
-
-    var body: some View {
-        LabeledContent(title) {
-            HStack {
-                Slider(value: $value, in: 0 ... 48, step: 1)
-                Text("\(Int(value)) pt").monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
-            }
+    private var displayAspect: CGFloat {
+        let display: DisplayInfo?
+        switch target {
+            case .everyDisplay: display = model.displays.first { !$0.isBuiltIn } ?? model.displays.first
+            case .display(let pattern):
+                let monitor = parseMonitorDescription(pattern).getIgnoringErrorsOrNil()?.resolveMonitorInfo(sortedMonitors: globalSortedMonitorInfos)
+                display = model.displays.first { $0.id == monitor?.displayId }
         }
-    }
-}
-
-/// A miniature screen with windows, drawn with the configured gaps and border
-private struct ScreenPreview: View {
-    @ObservedObject var model: SettingsModel
-    let target: GapTarget
-    let focusesFloatingWindow: Bool
-
-    var body: some View {
-        let doc = model.doc
-        let screen = previewDisplaySize
-        GeometryReader { geometry in
-            let scale = min(geometry.size.width / screen.width, geometry.size.height / screen.height)
-            let size = CGSize(width: screen.width * scale, height: screen.height * scale)
-            let menuBar = 24 * scale
-            let inner = CGFloat(doc.gapValue(.betweenWindows, target)) * scale
-            let edges = CGFloat(doc.gapValue(.edges, target)) * scale
-            let top = CGFloat(doc.gapValue(.top, target)) * scale
-            let area = CGRect(x: edges, y: menuBar + top, width: size.width - 2 * edges, height: size.height - menuBar - top - edges)
-            let half = (area.width - inner) / 2
-            let border = border(doc, scale: scale)
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [Color(red: 0.14, green: 0.17, blue: 0.23), Color(red: 0.22, green: 0.26, blue: 0.34)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing,
-                    ))
-                Rectangle().fill(.ultraThinMaterial).frame(width: size.width, height: menuBar)
-                MiniWindow(scale: scale, border: focusesFloatingWindow ? nil : border)
-                    .frame(width: max(half, 1), height: max(area.height, 1))
-                    .offset(x: area.minX, y: area.minY)
-                MiniWindow(scale: scale, border: nil)
-                    .frame(width: max(half, 1), height: max((area.height - inner) / 2, 1))
-                    .offset(x: area.minX + half + inner, y: area.minY)
-                MiniWindow(scale: scale, border: nil)
-                    .frame(width: max(half, 1), height: max((area.height - inner) / 2, 1))
-                    .offset(x: area.minX + half + inner, y: area.minY + (area.height + inner) / 2)
-                MiniWindow(scale: scale, border: floatingBorder(doc, scale: scale) ?? border)
-                    .frame(width: size.width * 0.36, height: size.height * 0.42)
-                    .shadow(color: .black.opacity(0.35), radius: 10 * scale, y: 4 * scale)
-                    .scaleEffect(focusesFloatingWindow ? 1 : 0.9)
-                    .opacity(focusesFloatingWindow ? 1 : 0)
-                    .offset(x: size.width * 0.34, y: size.height * 0.3)
-            }
-            .frame(width: size.width, height: size.height)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.black.opacity(0.4), lineWidth: 3))
-            .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: doc.toml)
-            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: focusesFloatingWindow)
-        }
+        guard let size = display?.frame.size else { return 1.55 }
+        return size.width / max(1, size.height)
     }
 
-    /// The shape of the display that the gaps are for. It's drawn as if it were 1100 pt wide, so that the gaps and the
-    /// border can be seen in the small preview
-    private var previewDisplaySize: CGSize {
-        let display = target == .builtIn
-            ? model.displays.first(where: \.isBuiltIn)
-            : model.displays.first { !$0.isBuiltIn } ?? model.displays.first
-        let size = display?.frame.size ?? CGSize(width: 1728, height: 1117)
-        return CGSize(width: 1100, height: 1100 * size.height / max(size.width, 1))
-    }
-
-    private func border(_ doc: ConfigDocument, scale: CGFloat) -> MiniWindow.Border? {
-        let width = doc.get(["focused-border", "width"])?.asIntOrNil ?? 0
-        if width <= 0 { return nil }
-        let color = (doc.get(["focused-border", "color"])?.asStringOrNil).flatMap(RgbaColor.parse) ?? FocusedBorderConfig().color
-        let radius = doc.get(["focused-border", "radius"])?.asIntOrNil ?? 10
-        return .init(color: Color(color), width: max(CGFloat(width) * scale, 1.5), radius: CGFloat(radius) * scale)
-    }
-
-    private func floatingBorder(_ doc: ConfigDocument, scale: CGFloat) -> MiniWindow.Border? {
-        guard let border = border(doc, scale: scale),
-              let color = (doc.get(["focused-border", "floating-color"])?.asStringOrNil).flatMap(RgbaColor.parse) else { return nil }
-        return .init(color: Color(color), width: border.width, radius: border.radius)
-    }
-}
-
-private struct MiniWindow: View {
-    struct Border {
-        let color: Color
-        let width: CGFloat
-        let radius: CGFloat
-    }
-
-    let scale: CGFloat
-    let border: Border?
-
-    var body: some View {
-        let corner = 10 * scale
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4 * scale) {
-                ForEach([Color.red, .yellow, .green], id: \.self) { Circle().fill($0.opacity(0.85)).frame(width: 9 * scale, height: 9 * scale) }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 9 * scale)
-            .frame(height: 26 * scale)
-            .frame(maxWidth: .infinity)
-            .background(Color(nsColor: .windowBackgroundColor))
-            // Some lines of text
-            VStack(alignment: .leading, spacing: 9 * scale) {
-                ForEach([0.7, 0.9, 0.5, 0.8, 0.6], id: \.self) { fraction in
-                    GeometryReader { geometry in
-                        Capsule().fill(Color.secondary.opacity(0.25)).frame(width: geometry.size.width * fraction)
+    private var displayMenu: some View {
+        let patterns = Set(model.doc.gapPatterns + model.displays.filter { !$0.isBuiltIn }.map(\.name))
+        return HStack(spacing: 7) {
+            SettingHelp("Display defaults apply wherever no override matches. Choose a display to override just the gaps you edit. Reset a gap to inherit it again. The first matching pattern wins.")
+            Menu {
+                Picker("Edit spacing for", selection: $target) {
+                    Text("Display defaults").tag(GapTarget.everyDisplay)
+                    Text("Built-in display").tag(GapTarget.builtIn)
+                    ForEach(patterns.subtracting(["built-in"]).sorted(), id: \.self) { name in
+                        Text(GapTarget.display(name).title).tag(GapTarget.display(name))
                     }
-                    .frame(height: 6 * scale)
+                }
+                Divider()
+                Button("Display overrides…") { showPatterns = true }
+                if target != .everyDisplay {
+                    Button("Use display defaults") {
+                        model.doc.resetGaps(target)
+                        target = .everyDisplay
+                    }
+                }
+            } label: {
+                Label(target.title, systemImage: target == .builtIn ? "laptopcomputer" : "display").lineLimit(1)
+            }.frame(maxWidth: 195)
+        }
+        .sheet(isPresented: $showPatterns) { GapOverrides(model: model, target: $target) }
+    }
+
+    @ViewBuilder private var presets: some View {
+        ForEach(SpacingPreset.all, id: \.title) { preset in
+            let active = model.doc.matches(preset, target)
+            Button { model.doc.apply(preset, target) } label: {
+                HStack(spacing: 10) {
+                    let gap = CGFloat(preset.betweenWindows) / 6 + 1
+                    HStack(spacing: gap) {
+                        RoundedRectangle(cornerRadius: 2)
+                        VStack(spacing: gap) {
+                            RoundedRectangle(cornerRadius: 2)
+                            RoundedRectangle(cornerRadius: 2)
+                        }
+                    }
+                    .padding(gap).frame(width: 43, height: 31)
+                    .background(.foreground.opacity(0.12), in: .rect(cornerRadius: 5))
+                    .foregroundStyle(active ? Color.accentColor : .secondary)
+                    Text(preset.title).font(.callout.weight(.medium))
+                    Spacer(minLength: 0)
+                    if active { Image(systemName: "checkmark").font(.callout.bold()).foregroundStyle(.tint) }
+                }
+                .padding(.horizontal, 10).frame(minHeight: 44, maxHeight: 60)
+                .background(.tint.opacity(active ? 0.09 : 0), in: .rect(cornerRadius: 9))
+                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor.opacity(active ? 0.62 : 0)) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+            .help("Between windows: \(preset.betweenWindows) pt · Sides & bottom: \(preset.edges) pt · Top: \(preset.top) pt")
+        }
+    }
+
+    @ViewBuilder private var gaps: some View {
+        HStack {
+            Text("Window gaps").font(.headline)
+            Spacer()
+            Button {
+                if model.doc.usesSeparateGaps(target) { confirmLink = true } else { separate.toggle() }
+            } label: {
+                Label(individual ? "Link values" : "Adjust separately", systemImage: individual ? "link" : "slider.horizontal.3")
+            }
+            .font(.callout).buttonStyle(.borderless)
+            .confirmationDialog("Link gap values?", isPresented: $confirmLink, titleVisibility: .visible) {
+                Button("Link values") { model.doc.linkGaps(target); separate = false }
+            } message: {
+                Text("Rows and columns will use \(model.doc.gapValue(.betweenWindows, target)) pt. Sides and bottom will use \(model.doc.gapValue(.edges, target)) pt. The top edge stays separate.")
+            }
+        }.frame(height: 32)
+        if individual {
+            Grid(horizontalSpacing: 20, verticalSpacing: 0) {
+                GridRow { gapSlider(.side(.horizontal)); gapSlider(.side(.vertical)) }
+                GridRow { gapSlider(.side(.left)); gapSlider(.side(.right)) }
+                GridRow { gapSlider(.side(.bottom)); gapSlider(.side(.top)) }
+            }
+        } else {
+            gapSlider(.betweenWindows)
+            gapSlider(.edges)
+            gapSlider(.top)
+        }
+    }
+
+    private func gapSlider(_ kind: GapKind) -> some View {
+        SettingSlider(
+            title: kind.title, value: model.binding({ $0.gapValue(kind, target) }, { $0.setGapValue($1, kind, target) }),
+            range: 0 ... 48, entryRange: 0 ... 500, labelWidth: individual ? 57 : 148,
+            reset: model.doc.canResetGap(kind, target) ? { model.doc.setGapValue(nil, kind, target) } : nil,
+            editing: { active in
+                if active { highlighted = kind } else if highlighted == kind { highlighted = nil }
+            },
+        )
+        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+    }
+
+    private var enabled: Binding<Bool> {
+        model.binding({ $0.previewBorder.isEnabled }, { doc, isOn in
+            if !isOn { lastWidth = doc.previewBorder.width }
+            doc.set(["focused-border", "width"], isOn ? .int(Int64(lastWidth)) : nil)
+        })
+    }
+
+    private var differentColor: Binding<Bool> {
+        model.binding({ $0.previewBorder.floatingColor != nil }, { doc, isOn in
+            let path = ["focused-border", "floating-color"]
+            if !isOn, let hex = doc.get(path)?.asStringOrNil { lastColor = hex }
+            doc.set(path, isOn ? .string(lastColor) : nil)
+            floating = isOn
+        })
+    }
+
+    @ViewBuilder private var borderPalette: some View {
+        Text("Preview focus").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+        Picker("Preview focus", selection: $floating) {
+            Text("Tiled").tag(false)
+            Text("Floating").tag(true)
+        }.pickerStyle(.segmented).labelsHidden()
+        if border.isEnabled {
+            let separateColor = floating && border.floatingColor != nil
+            let title = separateColor ? "Floating color" : "Border color"
+            let path = ["focused-border", separateColor ? "floating-color" : "color"]
+            let fallback = FocusedBorderConfig().color
+            let color = model.binding({ Color(($0.get(path)?.asStringOrNil).flatMap(RgbaColor.parse) ?? fallback) },
+                                      { $0.set(path, .string($1.hexString)) })
+            HStack {
+                Text(title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                SettingReset(title: title, action: separateColor || border.color != fallback ? { model.doc.set(path, nil) } : nil)
+            }.padding(.top, 5)
+            HStack(spacing: 7) {
+                ForEach(["#88C0D0", "#3AEAA0", "#6AA7FF", "#9B82FF", "#F386AB", "#FFC265"], id: \.self) { hex in
+                    Button { color.wrappedValue = Color(RgbaColor.parse(hex) ?? fallback) } label: {
+                        Circle().fill(Color(RgbaColor.parse(hex) ?? fallback)).frame(width: 16, height: 16)
+                            .overlay { Circle().strokeBorder(.primary.opacity(0.15), lineWidth: 0.5) }
+                            .overlay { if color.wrappedValue.hexString == hex { Circle().stroke(lineWidth: 1.5).padding(-2) } }
+                    }.buttonStyle(.plain).help(hex).accessibilityLabel(hex)
+                }
+                ColorPicker(title, selection: color).labelsHidden().controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder private var borderControls: some View {
+        if border.isEnabled {
+            let width = model.number(["focused-border", "width"], default: 0)
+            let radius = model.number(["focused-border", "radius"], default: FocusedBorderConfig().radius)
+            SettingSlider(title: "Thickness", value: width, range: 1 ... 32,
+                          reset: border.width == 4 ? nil : { width.wrappedValue = 4 })
+            Divider()
+            SettingSlider(title: "Corner radius", value: radius, range: 0 ... 64,
+                          reset: border.radius == FocusedBorderConfig().radius ? nil : { radius.wrappedValue = FocusedBorderConfig().radius })
+            Divider()
+            SettingSwitch(title: "Separate color for floating windows", isOn: differentColor)
+        } else {
+            Text("Turn on Show border to highlight the window you’re using.").foregroundStyle(.secondary)
+        }
+    }
+
+    private var menuStyles: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Spacer()
+                    MenuBarLabel(color: .white).environmentObject(tray)
+                    Image(systemName: "wifi")
+                    Image(systemName: "battery.100percent")
+                    Text(Date.now, style: .time).fixedSize()
+                }
+                .foregroundStyle(.white).padding(.horizontal, 16).frame(height: 36)
+                .background(.black.opacity(0.25)).frame(height: 84, alignment: .top)
+                .background(DesktopWallpaper()).clipShape(.rect(cornerRadius: 10)).padding(.vertical, 18)
+                ForEach(MenuBarStyle.allCases) { style in
+                    let selected = tray.experimentalUISettings.displayStyle == style
+                    Button { tray.experimentalUISettings.displayStyle = style } label: {
+                        HStack(spacing: 16) {
+                            Text(style.title).fixedSize()
+                            Spacer()
+                            MenuBarLabel(style: style).environmentObject(TrayMenuModel.styleExamples)
+                            Image(systemName: "checkmark").foregroundStyle(.tint).opacity(selected ? 1 : 0)
+                        }.frame(height: 50).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                    Divider()
                 }
             }
-            .padding(14 * scale)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(nsColor: .controlBackgroundColor))
-        }
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .shadow(color: .black.opacity(0.3), radius: 4 * scale, y: 2 * scale)
-        .padding(border.map { $0.width } ?? 0)
-        .overlay {
-            if let border {
-                RoundedRectangle(cornerRadius: border.radius + border.width, style: .continuous)
-                    .strokeBorder(border.color, lineWidth: border.width)
-            }
-        }
-        .padding(-(border.map { $0.width } ?? 0))
-    }
-}
-
-// MARK: - Gaps
-
-enum GapTarget: Hashable {
-    /// The default value, used on every display without its own value
-    case everyDisplay
-    case builtIn
-}
-
-enum GapKind: CaseIterable {
-    case betweenWindows, edges, top
-
-    var sides: [(group: String, side: String)] {
-        switch self {
-            case .betweenWindows: [("inner", "horizontal"), ("inner", "vertical")]
-            case .edges: [("outer", "left"), ("outer", "right"), ("outer", "bottom")]
-            case .top: [("outer", "top")]
         }
     }
 }
-
-struct SpacingPreset {
-    let title: String
-    let betweenWindows: Int
-    let edges: Int
-    let top: Int
-
-    static let all = [
-        SpacingPreset(title: "Snug", betweenWindows: 6, edges: 6, top: 4),
-        SpacingPreset(title: "Comfortable", betweenWindows: 16, edges: 14, top: 8),
-        SpacingPreset(title: "Roomy", betweenWindows: 32, edges: 28, top: 16),
-    ]
-
-    func value(_ kind: GapKind) -> Int {
-        switch kind {
-            case .betweenWindows: betweenWindows
-            case .edges: edges
-            case .top: top
-        }
-    }
-}
-
-private let builtInPattern = "built-in"
 
 extension ConfigDocument {
-    func gapValue(_ kind: GapKind, _ target: GapTarget) -> Int { sideGapValue(kind.sides[0], target) }
-
-    private func sideGapValue(_ side: (group: String, side: String), _ target: GapTarget) -> Int {
-        let gap = gap(side.group, side.side)
-        return switch target {
-            case .everyDisplay: gap.defaultValue
-            case .builtIn: gap.perMonitor.first { $0.pattern == builtInPattern }?.value ?? gap.defaultValue
-        }
-    }
-
-    mutating func setGapValue(_ value: Int, _ kind: GapKind, _ target: GapTarget) {
-        for (group, side) in kind.sides {
-            var gap = gap(group, side)
-            switch target {
-                case .everyDisplay:
-                    gap.defaultValue = value
-                case .builtIn:
-                    if let index = gap.perMonitor.firstIndex(where: { $0.pattern == builtInPattern }) {
-                        gap.perMonitor[index].value = value
-                    } else {
-                        gap.perMonitor.insert(.init(pattern: builtInPattern, value: value), at: 0)
-                    }
-            }
-            setGap(group, side, gap)
-        }
-    }
-
-    var hasBuiltInGaps: Bool {
-        GapKind.allCases.flatMap(\.sides).contains { gap($0.group, $0.side).perMonitor.contains { $0.pattern == builtInPattern } }
-    }
-
-    mutating func setHasBuiltInGaps(_ isOn: Bool) {
-        for (group, side) in GapKind.allCases.flatMap(\.sides) {
-            var gap = gap(group, side)
-            gap.perMonitor.removeAll { $0.pattern == builtInPattern }
-            if isOn { gap.perMonitor.insert(.init(pattern: builtInPattern, value: gap.defaultValue), at: 0) }
-            setGap(group, side, gap)
-        }
-    }
-
-    func matches(_ preset: SpacingPreset, _ target: GapTarget) -> Bool {
-        GapKind.allCases.allSatisfy { kind in kind.sides.allSatisfy { sideGapValue($0, target) == preset.value(kind) } }
-    }
-
-    mutating func apply(_ preset: SpacingPreset, _ target: GapTarget) {
-        for kind in GapKind.allCases { setGapValue(preset.value(kind), kind, target) }
+    var previewBorder: FocusedBorderConfig {
+        var border = FocusedBorderConfig()
+        border.width = get(["focused-border", "width"])?.asIntOrNil ?? border.width
+        border.radius = get(["focused-border", "radius"])?.asIntOrNil ?? border.radius
+        border.color = (get(["focused-border", "color"])?.asStringOrNil).flatMap(RgbaColor.parse) ?? border.color
+        border.floatingColor = (get(["focused-border", "floating-color"])?.asStringOrNil).flatMap(RgbaColor.parse)
+        return border
     }
 }
 
-struct GapRow: View {
+/// The ordered pattern editor also supports displays that aren't connected right now.
+private struct GapOverrides: View {
     @ObservedObject var model: SettingsModel
-    let title: String
-    let group: String
-    let side: String
+    @Binding var target: GapTarget
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Display overrides").font(.title2.bold())
+            Text("Use a display name, pattern, main, secondary or built-in. The first match for each gap wins.")
+                .font(.callout).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(GapSide.allCases, id: \.self) { side in
+                        GapOverrideRows(model: model, side: side)
+                    }
+                }
+            }
+            HStack {
+                Button(model.doc.hasBuiltInGaps ? "Remove built-in overrides" : "Customize built-in display") {
+                    model.doc.setHasBuiltInGaps(!model.doc.hasBuiltInGaps)
+                    target = model.doc.hasBuiltInGaps ? .builtIn : .everyDisplay
+                }
+                Spacer()
+                Button("Done") {
+                    if case .display(let p) = target, !model.doc.gapPatterns.contains(p) { target = .everyDisplay }
+                    dismiss()
+                }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width: 510, height: 435)
+    }
+}
+
+private struct GapOverrideRows: View {
+    @ObservedObject var model: SettingsModel
+    let side: GapSide
 
     private var gap: Binding<GapDraft> {
-        model.binding({ $0.gap(group, side) }, { $0.setGap(group, side, $1) })
+        model.binding({ $0.gap(side.group, side.rawValue) }, { $0.setGap(side.group, side.rawValue, $1) })
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        HStack {
+            Text(side.title).fontWeight(.medium)
+            Spacer()
+            Menu("Add display") {
+                ForEach(["built-in", "main", "secondary"] + Set(model.displays.map(\.name)).subtracting(["built-in", "main", "secondary"]).sorted(), id: \.self) { name in
+                    Button(name) { gap.wrappedValue.perMonitor.append(.init(pattern: name, value: gap.wrappedValue.defaultValue)) }
+                        .disabled(gap.wrappedValue.perMonitor.contains { $0.pattern == name })
+                }
+            }.fixedSize()
+        }.frame(height: 37)
+        ForEach(gap.wrappedValue.perMonitor.indices, id: \.self) { i in
+            let item = Binding<GapDraft.MonitorGap>(get: {
+                gap.wrappedValue.perMonitor.getOrNil(atIndex: i) ?? .init(pattern: "", value: 0)
+            }, set: { value in
+                if gap.wrappedValue.perMonitor.indices.contains(i) { gap.wrappedValue.perMonitor[i] = value }
+            })
             HStack {
-                Text(title)
-                Spacer()
-                if !gap.wrappedValue.perMonitor.isEmpty { Text("Other displays").foregroundStyle(.secondary).font(.caption) }
-                NumberField(value: gap.defaultValue)
-                Menu {
-                    ForEach(["built-in", "main", "secondary"] + model.displays.map(\.name), id: \.self) { pattern in
-                        Button(pattern) { gap.wrappedValue.perMonitor.append(.init(pattern: pattern, value: gap.wrappedValue.defaultValue)) }
-                    }
-                } label: {
-                    Image(systemName: "display")
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Use a different value on a particular display")
-            }
-            ForEach(gap.wrappedValue.perMonitor.indices, id: \.self) { index in
-                HStack {
-                    Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary)
-                    TextField("Display pattern", text: Binding(
-                        get: { gap.wrappedValue.perMonitor.indices.contains(index) ? gap.wrappedValue.perMonitor[index].pattern : "" },
-                        set: { if gap.wrappedValue.perMonitor.indices.contains(index) { gap.wrappedValue.perMonitor[index].pattern = $0 } },
-                    ))
-                    .labelsHidden()
-                    .frame(maxWidth: 220)
-                    Spacer()
-                    NumberField(value: Binding(
-                        get: { gap.wrappedValue.perMonitor.indices.contains(index) ? gap.wrappedValue.perMonitor[index].value : 0 },
-                        set: { if gap.wrappedValue.perMonitor.indices.contains(index) { gap.wrappedValue.perMonitor[index].value = $0 } },
-                    ))
-                    Button {
-                        if gap.wrappedValue.perMonitor.indices.contains(index) { gap.wrappedValue.perMonitor.remove(at: index) }
-                    } label: {
-                        Image(systemName: "minus.circle")
-                    }
-                    .buttonStyle(.borderless)
-                }
-            }
+                DisplayPatternField(pattern: item.pattern)
+                TextField("Points", value: item.value, format: .number).labelsHidden().frame(width: 55)
+                Text("pt").foregroundStyle(.secondary)
+                Button { if i > 0 { gap.wrappedValue.perMonitor.swapAt(i, i - 1) } } label: { Image(systemName: "arrow.up") }
+                    .disabled(i == 0).help("Match earlier")
+                Button { gap.wrappedValue.perMonitor.remove(at: i) } label: { Image(systemName: "minus.circle") }
+                    .help("Remove override")
+            }.padding(.bottom, 7)
         }
+        Divider()
     }
 }
 
-struct NumberField: View {
-    @Binding var value: Int
-    var range: ClosedRange<Int> = 0 ... 500
+/// Clearing the text while replacing a pattern must not remove the override row.
+private struct DisplayPatternField: View {
+    @Binding var pattern: String
+    @State private var text = ""
+    @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: 2) {
-            TextField("Value", value: $value, format: .number)
-                .labelsHidden()
-                .multilineTextAlignment(.trailing)
-                .frame(width: 52)
-            Stepper("", value: $value, in: range).labelsHidden()
-        }
+        TextField("Pattern", text: $text).labelsHidden().focused($focused)
+            .onChange(of: pattern, initial: true) { _, value in text = value }
+            .onChange(of: text) { _, value in if !value.isEmpty && value != pattern { pattern = value } }
+            .onChange(of: focused) { _, active in if !active && text.isEmpty { text = pattern } }
     }
 }

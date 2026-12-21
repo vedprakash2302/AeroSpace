@@ -457,6 +457,49 @@ struct AppBehaviorTest {
         #expect(!doc.hasBuiltInGaps)
     }
 
+    @Test func testPlacementResetInheritsDefaultWithoutResettingWorkspaceOrShortcut() {
+        var doc = userDoc()
+        doc.setWorkspace("5", of: safari, knownApps: knownApps)
+        doc.setAppShortcutKey("alt-a", for: safari)
+        doc.setPlacement(.tile, of: safari, knownApps: knownApps)
+        #expect(doc.behavior(of: safari).placement == .tile)
+        #expect(doc.canResetPlacement(safari, knownApps: knownApps))
+        doc.resetPlacement(safari, knownApps: knownApps)
+        #expect(!doc.canResetPlacement(safari, knownApps: knownApps))
+        #expect(doc.behavior(of: safari).placement == .float)
+        #expect(doc.behavior(of: safari).workspace == "5")
+        #expect(doc.appShortcutKey(for: safari) == "alt-a")
+        doc.setEveryOtherAppFloats(false)
+        #expect(doc.behavior(of: safari).placement == .tile)
+    }
+
+    @Test func testPopupPlacementResetKeepsRulesAndOtherShortcutActions() {
+        var doc = userDoc()
+        let originalRules = doc.rules
+        doc.setAppShortcutKey("cmd-alt-c", for: cody)
+        doc.setPlacement(.popup, of: cody, knownApps: knownApps)
+        doc.setBinding(mode: "service", key: "c", commands: ["scratchpad cody", "mode main"])
+        doc.resetPlacement(cody, knownApps: knownApps)
+        #expect(doc.rules == originalRules)
+        #expect(doc.behavior(of: cody).workspace == "1")
+        #expect(doc.focusAppKey(for: cody) == "cmd-alt-c")
+        assertEquals(doc.bindings(mode: "service").first?.commands, ["focus-app com.sourcegraph.cody", "mode main"])
+    }
+
+    @Test func testAppShortcutConflictKeepsUnrelatedBindingsAndFlags() {
+        var doc = userDoc()
+        doc.setBinding(mode: mainModeId, key: "cmd-alt-c", commands: ["focus-app --cycle com.sourcegraph.cody"])
+        let original = doc
+        #expect(doc.setAppShortcutKey("alt-cmd-c", for: aside) != nil)
+        #expect(doc == original)
+        #expect(doc.setAppShortcutKey("ctrl-c", for: cody) == nil)
+        assertEquals(doc.bindingConflict(for: "ctrl-c")?.commands, ["focus-app --cycle com.sourcegraph.cody"])
+        doc.setBinding(mode: mainModeId, key: "cmd-alt-c", commands: ["focus left"])
+        #expect(doc.setAppShortcutKey("alt-cmd-c", for: aside, replaceConflict: true) == nil)
+        #expect(doc.scratchpadKey("aside") == "alt-cmd-c")
+        assertEquals(doc.bindings(mode: mainModeId).map(\.key), ["alt-cmd-c", "ctrl-c"])
+    }
+
     @Test func testFocusAppShortcutsAndConflicts() {
         var doc = userDoc()
         #expect(doc.focusAppKey(for: safari) == nil)

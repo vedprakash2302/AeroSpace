@@ -9,21 +9,19 @@ struct ConfigEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Config File").font(.title2).bold()
-                    Text("Everything Aeroman can do, as text. Changes are applied once they're valid, and ⌘Z in Settings undoes them. " +
-                        "Comments aren't kept.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+            HStack(spacing: 10) {
+                Image(systemName: "doc.text").foregroundStyle(.secondary)
+                Text(model.fileUrl.lastPathComponent).font(.title3.weight(.semibold))
+                Text("Format v\(model.doc.int("config-version") ?? 1)").font(.callout).foregroundStyle(.secondary)
+                SettingHelp("Valid changes apply automatically. Settings rewrites the file on save, removing custom comments. Use ⌘Z in Settings to undo a change.")
                 Spacer()
+                Button("Show in Finder") { model.revealConfigFile() }.buttonStyle(.link)
                 Link("Reference", destination: URL(string: "https://nikitabobko.github.io/AeroSpace/guide")!)
             }
-            .padding(20)
+            .padding(.horizontal, 18).frame(height: 56)
+            Divider()
             PlainTextEditor(text: Binding(get: { model.rawText }, set: { model.editRawToml($0) }))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .padding(.horizontal, 20)
+            Divider()
             let problems = model.rawErrors + model.errors
             if !problems.isEmpty {
                 ScrollView {
@@ -35,13 +33,13 @@ struct ConfigEditorSheet: View {
                 .padding(.top, 8)
             }
             HStack {
-                Button("Tidy Up") { model.tidyUpRawToml() }
+                Button("Format file") { model.tidyUpRawToml() }
                     .disabled(!model.rawErrors.isEmpty)
                     .help("Rewrite the text in the layout it's saved in")
-                Button("Show in Finder") { model.revealConfigFile() }
+                Text("Valid edits apply automatically. Comments aren’t kept.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if !model.rawErrors.isEmpty {
-                    Button("Discard Edits") { model.discardRawEdit() }
+                    Button("Discard edits") { model.discardRawEdit() }
                         .help("Go back to the config that's in effect")
                 }
                 Button("Done") {
@@ -53,9 +51,9 @@ struct ConfigEditorSheet: View {
                 .disabled(!model.rawErrors.isEmpty)
                 .help(model.rawErrors.isEmpty ? "" : "Fix the errors or discard the edits first")
             }
-            .padding(20)
+            .padding(16)
         }
-        .frame(minWidth: 760, idealWidth: 820, minHeight: 560, idealHeight: 640)
+        .frame(minWidth: 665, idealWidth: 760, minHeight: 430, idealHeight: 505)
         .onAppear { model.showDocInConfigEditor() }
         .interactiveDismissDisabled()
     }
@@ -76,7 +74,7 @@ struct PlainTextEditor: NSViewRepresentable {
         textView.isRichText = false
         textView.allowsUndo = true
         textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        textView.textContainerInset = NSSize(width: 6, height: 8)
+        textView.textContainerInset = NSSize(width: 14, height: 12)
         textView.delegate = context.coordinator
         textView.string = text
         return scrollView

@@ -7,7 +7,7 @@ struct UpdatesSection: View {
     @ObservedObject private var updater = Updater.shared
 
     var body: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 12) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
@@ -22,7 +22,9 @@ struct UpdatesSection: View {
                 }
                 Spacer(minLength: 8)
                 trailingControl
+                SettingHelp(footerText)
             }
+            .padding(.vertical, 6)
 
             if case .available(_, let changes) = updater.state, !changes.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -51,16 +53,8 @@ struct UpdatesSection: View {
             }
 
             if updater.canUpdate {
-                Toggle("Check for updates automatically", isOn: $updater.checksAutomatically)
+                SettingSwitch(title: "Check for updates automatically", isOn: $updater.checksAutomatically, defaultValue: true)
             }
-        } header: {
-            Text("Updates")
-        } footer: {
-            Text(footerText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

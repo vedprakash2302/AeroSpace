@@ -104,6 +104,121 @@ struct ConfigDocumentTest {
         #expect(config.config.gaps.outer.left != .constant(8))
     }
 
+    @Test func testPreviewScalesAllSixGapsIndependently() {
+        let document = doc("""
+            [gaps]
+            inner.horizontal = 32
+            inner.vertical = 10
+            outer.left = 14
+            outer.right = [{ monitor."built-in" = 26 }, 16]
+            outer.top = 8
+            outer.bottom = 18
+            """)
+        let size = CGSize(width: 550, height: 330)
+        let preview = PreviewGeometry(size: size, doc: document, target: .builtIn)
+        #expect(preview.main.minX == 7)
+        #expect(preview.main.minY - preview.menuHeight == 4)
+        #expect(size.width - preview.upper.maxX == 13)
+        #expect(size.height - preview.lower.maxY == 9)
+        #expect(preview.lower.maxY == preview.main.maxY)
+        #expect(preview.upper.minX - preview.main.maxX == 16)
+        #expect(preview.lower.minY - preview.upper.maxY == 5)
+        #expect(preview.regions[.vertical]?.minY == preview.upper.maxY)
+        #expect(preview.regions[.vertical]?.maxY == preview.lower.minY)
+        #expect(PreviewGeometry(size: size, doc: document, target: .everyDisplay).regions[.right]?.width == 8)
+    }
+
+    @Test func testResetGapRestoresInheritanceAndKeepsOtherPatternsInOrder() {
+        var document = doc("""
+            [gaps]
+            outer.right = [{ monitor.main = 16 }, { monitor."built-in" = 12 }, { monitor.secondary = 28 }, 12]
+            outer.left = [{ monitor."built-in" = 7 }, 9]
+            """)
+        #expect(document.canResetGap(.side(.right), .builtIn))
+        document.setGapValue(nil, .side(.right), .builtIn)
+        #expect(!document.canResetGap(.side(.right), .builtIn))
+        document.setGapValue(19, .side(.right), .everyDisplay)
+        let saved = doc(document.toml)
+        #expect(saved.gapValue(.side(.right), .builtIn) == 19)
+        #expect(saved.gapValue(.side(.left), .builtIn) == 7)
+        assertEquals(saved.gap("outer", "right").perMonitor, [.init(pattern: "main", value: 16), .init(pattern: "secondary", value: 28)])
+        #expect(parseConfig(saved.toml).errors.isEmpty)
+    }
+
+    @Test func testLinkGapsOnlyChangesSelectedDisplayAndKeepsTopIndependent() {
+        var document = ConfigDocument()
+        let preset = SpacingPreset.all[1]
+        document.apply(preset, .everyDisplay)
+        document.setGapValue(7, .side(.horizontal), .builtIn)
+        document.setGapValue(11, .side(.right), .builtIn)
+        document.setGapValue(20, .side(.top), .builtIn)
+        #expect(document.usesSeparateGaps(.builtIn))
+        document.linkGaps(.builtIn)
+        #expect(!document.usesSeparateGaps(.builtIn))
+        #expect(document.gapValue(.side(.vertical), .builtIn) == 7)
+        #expect(document.gapValue(.side(.right), .builtIn) == preset.edges)
+        #expect(document.gapValue(.side(.top), .builtIn) == 20)
+        #expect(document.matches(preset, .everyDisplay))
+        document.setGapValue(nil, .betweenWindows, .builtIn)
+        #expect(!document.canResetGap(.betweenWindows, .builtIn))
+        #expect(document.gapValue(.side(.vertical), .builtIn) == preset.betweenWindows)
+    }
+
+    @Test func testPointerSwitchAndEventEditorShareOneAction() {
+        var document = doc("""
+            on-focused-monitor-changed = ['focus left', 'move-mouse monitor-lazy-center', 'center']
+            on-focus-changed = 'move-mouse window-lazy-center'
+            """)
+        let path = ["on-focused-monitor-changed"]
+        let original = document
+        #expect(document.movesPointerToDisplay)
+        document.movesPointerToDisplay = true
+        #expect(document == original)
+        document.movesPointerToDisplay = false
+        assertEquals(document.commands(path), ["focus left", "center"])
+        document.movesPointerToDisplay = true
+        assertEquals(document.commands(path), ["focus left", "center", "move-mouse monitor-lazy-center"])
+        AutomationDraft(event: .display, index: 2).write(to: &document, remove: true)
+        #expect(!document.movesPointerToDisplay)
+        AutomationDraft(event: .display, index: 1, command: ConfigDocument.pointerToDisplay).write(to: &document)
+        #expect(document.movesPointerToDisplay)
+        assertEquals(document.commands(path), ["focus left", "move-mouse monitor-lazy-center"])
+        assertEquals(document.commands(["on-focus-changed"]), ["move-mouse window-lazy-center"])
+    }
+
+    @Test func testEventActionsReplaceEmptyHookAndRoundTripInOrder() {
+        var document = doc("on-mode-changed = ''")
+        AutomationDraft(event: .shortcuts, command: "center").write(to: &document)
+        AutomationDraft(event: .shortcuts, command: "focus left").write(to: &document)
+        let path = ["on-mode-changed"]
+        assertEquals(doc(document.toml).commands(path), ["center", "focus left"])
+        AutomationDraft(event: .shortcuts, index: 0).write(to: &document, remove: true)
+        assertEquals(document.get(path), .string("focus left"))
+        AutomationDraft(event: .shortcuts, index: 0).write(to: &document, remove: true)
+        #expect(document.get(path) == nil)
+    }
+
+    @Test func testShortcutReplacementUsesPhysicalKeysAndIsScopedToMode() {
+        var document = doc("""
+            [key-mapping.key-notation-to-key-code]
+            alias = 'u'
+            [mode.main.binding]
+            cmd-alt-alias = 'workspace 2'
+            alt-u = 'workspace 3'
+            alt-h = ['focus left', 'mode main']
+            [mode.service.binding]
+            alt-cmd-u = 'workspace 4'
+            """)
+        #expect(document.bindingConflict(for: "alt-cmd-u")?.key == "cmd-alt-alias")
+        #expect(document.bindingConflict(for: "alt-cmd-u", ignoringKey: "cmd-alt-alias") == nil)
+        document.replaceAndRenameBinding(mode: mainModeId, from: "alt-h", to: "alt-cmd-u")
+        #expect(document.bindings(mode: mainModeId).count == 2)
+        assertEquals(document.bindingConflict(for: "cmd-alt-u")?.commands, ["focus left", "mode main"])
+        assertEquals(document.bindingConflict(for: "alt-u")?.commands, ["workspace 3"])
+        assertEquals(document.bindingConflict(for: "alt-cmd-u", mode: "service")?.commands, ["workspace 4"])
+        #expect(parseConfig(document.toml).errors.isEmpty)
+    }
+
     @Test func testScratchpadRenameUpdatesBindings() {
         var doc = doc(
             """
@@ -245,9 +360,11 @@ struct ConfigDocumentTest {
     @Test func testSettingsCommandParses() {
         #expect(parseCommand("settings").errorOrNil == nil)
         #expect(parseCommand("settings apps").errorOrNil == nil)
+        #expect(parseCommand("settings automations").errorOrNil == nil)
+        #expect(parseCommand("settings layout").errorOrNil == nil)
         #expect(parseCommand("settings config").errorOrNil == nil)
         #expect(parseCommand("settings nope").errorOrNil != nil)
-        assertEquals(Set(settingsSectionNames), Set(SettingsSection.allCases.map(\.rawValue) + ["config"]))
+        assertEquals(settingsSectionNames, SettingsSection.allCases.map(\.rawValue) + ["config"])
         #expect(parseCommand("window-panel").errorOrNil == nil)
         #expect(parseCommand("window-panel nope").errorOrNil != nil)
     }

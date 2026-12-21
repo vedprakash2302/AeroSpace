@@ -126,6 +126,17 @@ extension WindowRuleDraft {
         if !placement.isEmpty { commands.insert(placement, at: 0) }
     }
 
+    /// Preserve the command's position and options such as --focus-follows-window.
+    mutating func setWorkspace(_ workspace: String?) {
+        if let index = commands.firstIndex(where: { workspaceOfMoveCommand($0) != nil }) {
+            guard let workspace else { commands.remove(at: index); return }
+            let old = workspaceOfMoveCommand(commands[index])
+            commands[index] = commands[index].split(separator: " ").map { String($0) == old ? workspace : String($0) }.joined(separator: " ")
+        } else if let workspace {
+            commands.append(moveToWorkspacePrefix + workspace)
+        }
+    }
+
     /// Exceptions of an app: rules about some of its windows, by title
     @MainActor func isException(of app: AppIdentity) -> Bool {
         commandCondition == nil && !windowTitleRegexSubstring.isEmpty && workspace.isEmpty && duringAeroSpaceStartup == nil &&
@@ -325,12 +336,16 @@ extension ConfigDocument {
         if layout != nil { stopLayoutDefaultsAfterOwnRule(app) }
     }
 
-    /// The app's own layout is the last word: rules after it that would only set a default layout for it are skipped.
-    /// Only when every later rule that could match some window of the app is such a default, so that nothing else is lost
+    /// Changing whether the app's rule continues is safe only if later matches just set the default placement.
+    @MainActor private func layoutDefaultsOnly(after index: Int, for app: AppIdentity) -> Bool {
+        rules.dropFirst(index + 1).allSatisfy { rule in
+            !rule.couldMatchSomeWindow(of: app) || (rule.isEveryWindowRule && rule.commands.allSatisfy(isPlacementCommand))
+        }
+    }
+
     @MainActor private mutating func stopLayoutDefaultsAfterOwnRule(_ app: AppIdentity) {
         guard let index = ownRuleIndexIfAny(app), rules[index].checkFurtherCallbacks else { return }
-        let later = rules.indices.filter { $0 > index && rules[$0].couldMatchSomeWindow(of: app) }
-        if later.allSatisfy({ rules[$0].isEveryWindowRule && rules[$0].commands.allSatisfy(isPlacementCommand) }) {
+        if layoutDefaultsOnly(after: index, for: app) {
             var rules = rules
             rules[index].checkFurtherCallbacks = false
             self.rules = rules
@@ -340,19 +355,7 @@ extension ConfigDocument {
     /// nil: windows open on the current workspace
     @MainActor mutating func setWorkspace(_ workspace: String?, of app: AppIdentity, knownApps: [AppIdentity]) {
         if workspace == nil && appRuleIndex(app) == nil { return }
-        editOwnRule(app, knownApps: knownApps) { rule in
-            let existing = rule.commands.firstIndex { workspaceOfMoveCommand($0) != nil }
-            switch (existing, workspace) {
-                case (let index?, let workspace?):
-                    // Keep flags such as --focus-follows-window
-                    let old = workspaceOfMoveCommand(rule.commands[index]) ?? ""
-                    let words = rule.commands[index].split(separator: " ").map { $0 == old ? workspace : String($0) }
-                    rule.commands[index] = words.joined(separator: " ")
-                case (let index?, nil): rule.commands.remove(at: index)
-                case (nil, let workspace?): rule.commands.append(moveToWorkspacePrefix + workspace)
-                case (nil, nil): break
-            }
-        }
+        editOwnRule(app, knownApps: knownApps) { $0.setWorkspace(workspace) }
     }
 
     /// The placement is written as one change to the app's own rule, so that a rule shared with other apps is split off
@@ -381,6 +384,25 @@ extension ConfigDocument {
             let before = rules
             editOwnRule(app, knownApps: knownApps) { $0.commands.append("sticky off") }
             if behavior(of: app).alwaysSticky { rules = before } // Pinned by a rule after it: the Apps pane shows that
+        }
+    }
+
+    /// Unlike Reset app, keep the shortcut, workspace, title exceptions and unrelated actions.
+    @MainActor func canResetPlacement(_ app: AppIdentity, knownApps: [AppIdentity]) -> Bool {
+        if scratchpadName(appId: app.appId) != nil { return true }
+        guard let index = ownRuleIndexIfAny(app), !isShared(index, app, knownApps) else { return false }
+        return rules[index].commands.contains(where: isPlacementCommand)
+    }
+
+    @MainActor mutating func resetPlacement(_ app: AppIdentity, knownApps: [AppIdentity]) {
+        if scratchpadName(appId: app.appId) != nil {
+            stopBeingPopup(app) // Restore the app's existing rules.
+        } else if canResetPlacement(app, knownApps: knownApps), let index = ownRuleIndexIfAny(app) {
+            let inherit = layoutDefaultsOnly(after: index, for: app) && rules.dropFirst(index + 1).contains(where: \.isEveryWindowRule)
+            editOwnRule(app, knownApps: knownApps) { rule in
+                rule.commands.removeAll(where: isPlacementCommand)
+                if inherit { rule.checkFurtherCallbacks = true }
+            }
         }
     }
 
@@ -435,9 +457,13 @@ extension ConfigDocument {
     /// The pop-up's shortcut stays on its key and switches to the app
     private mutating func stopBeingPopup(_ app: AppIdentity) {
         guard let name = scratchpadName(appId: app.appId) else { return }
-        let key = scratchpadKey(name)
-        removeScratchpad(name)
-        if let key { setFocusAppKey(key, for: app) }
+        set(["scratchpad", name], nil)
+        for mode in modeNames {
+            for binding in bindings(mode: mode) where binding.commands.contains("scratchpad \(name)") {
+                let commands = binding.commands.map { $0 == "scratchpad \(name)" ? formatFocusAppCommand(appId: app.appId) : $0 }
+                setBinding(mode: mode, key: binding.key, commands: commands)
+            }
+        }
     }
 
     private func uniqueScratchpadName(_ appName: String) -> String {
@@ -560,7 +586,25 @@ extension ConfigDocument {
 
     /// Existing binding in `mode` that already uses `key`, ignoring `ignoringKey`
     func bindingConflict(for key: String, mode: String = mainModeId, ignoringKey: String? = nil) -> KeyBindingDraft? {
-        bindings(mode: mode).first { $0.key == key && $0.key != ignoringKey }
+        guard !key.isEmpty else { return nil }
+        // Match the same physical key as the config parser, including aliases and reordered modifiers.
+        let mapping = keyNotations
+        let chord = parseBinding(key, .emptyRoot, mapping).getIgnoringErrorsOrNil()
+        return bindings(mode: mode).first { binding in
+            if binding.key == ignoringKey { return false }
+            if binding.key == key { return true }
+            guard let chord, case .success(let other) = parseBinding(binding.key, .emptyRoot, mapping) else { return false }
+            return chord == other
+        }
+    }
+
+    /// Replace a conflicting assignment and move the original actions together in a single edit.
+    mutating func replaceAndRenameBinding(mode: String, from key: String, to newKey: String) {
+        guard key != newKey, get(["mode", mode, "binding", key]) != nil else { return }
+        if let existing = bindingConflict(for: newKey, mode: mode, ignoringKey: key) {
+            removeBinding(mode: mode, key: existing.key)
+        }
+        renameBinding(mode: mode, from: key, to: newKey)
     }
 
     /// Assigns or clears (`nil` / empty) the main-mode `focus-app` shortcut for `app`. Returns a conflict message if blocked
@@ -576,10 +620,13 @@ extension ConfigDocument {
             if !replaceConflict {
                 return "\(prettyKey(key)) is already used for: \(existing.commands.joined(separator: ", "))"
             }
-            removeBinding(mode: mainModeId, key: key)
+            removeBinding(mode: mainModeId, key: existing.key)
         }
-        if let oldKey { removeBinding(mode: mainModeId, key: oldKey) }
-        setBinding(mode: mainModeId, key: key, commands: [formatFocusAppCommand(appId: app.appId)])
+        if let oldKey {
+            renameBinding(mode: mainModeId, from: oldKey, to: key)
+        } else {
+            setBinding(mode: mainModeId, key: key, commands: [formatFocusAppCommand(appId: app.appId)])
+        }
         return nil
     }
 
@@ -601,7 +648,7 @@ extension ConfigDocument {
             if !replaceConflict {
                 return "\(prettyKey(key)) is already used for: \(existing.commands.joined(separator: ", "))"
             }
-            removeBinding(mode: mainModeId, key: key)
+            removeBinding(mode: mainModeId, key: existing.key)
         }
         if let oldKey { removeBinding(mode: mainModeId, key: oldKey) }
         setBinding(mode: mainModeId, key: key, commands: ["scratchpad \(name)"])

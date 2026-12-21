@@ -13,7 +13,7 @@ public struct SettingsCmdArgs: CmdArgs {
 
 /// Sections of the Settings window, in the order they're shown
 /// `config` is the config file editor
-public let settingsSectionNames = ["apps", "workspaces", "shortcuts", "look", "general", "config"]
+public let settingsSectionNames = ["apps", "shortcuts", "automations", "layout", "workspaces", "look", "general", "config"]
 
 func parseSettingsCmdArgs(_ args: StrArrSlice) -> ParsedCmd<SettingsCmdArgs> {
     parseSpecificCmdArgs(SettingsCmdArgs(rawArgs: args), args)

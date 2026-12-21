@@ -643,7 +643,7 @@ private struct PopupSizeSlider: View {
 }
 
 /// The app's shortcut: it shows and hides a pop-up, and switches to any other app
-private struct AppShortcutRow: View {
+struct AppShortcutRow: View {
     @ObservedObject var model: SettingsModel
     let app: AppIdentity
     let isPopup: Bool

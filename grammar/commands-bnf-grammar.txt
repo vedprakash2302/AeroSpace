@@ -85,7 +85,7 @@ aerospace -h;
 
     | scratchpad <scratchpad_name>
 
-    | settings [apps|workspaces|shortcuts|look|general|config]
+    | settings [apps|shortcuts|automations|layout|workspaces|look|general|config]
 
     | split [--window-id <window_id>] (horizontal|vertical|opposite) [--window-id <window_id>]
 

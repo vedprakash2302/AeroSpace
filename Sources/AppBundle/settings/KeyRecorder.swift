@@ -11,6 +11,7 @@ struct KeyRecorder: View {
     var startRecording = false
     var placeholder = "+ Shortcut"
     var onClear: (() -> Void)? = nil
+    var mode: String = mainModeId
     var conflictDescription: ((String) -> String?)? = nil
     let onRecord: (String) -> Void
 
@@ -18,6 +19,7 @@ struct KeyRecorder: View {
     @State private var isHovered = false
     @State private var showBuilder = false
     @State private var pendingConflict: (key: String, owner: String)? = nil
+    @State private var showingAssignment = false
     @State private var monitor: Any? = nil
     @State private var problem: String? = nil
 
@@ -88,7 +90,7 @@ struct KeyRecorder: View {
             .popover(isPresented: $showBuilder, arrowEdge: .bottom) {
                 ShortcutBuilderPopover(model: model, initialNotation: notation) { built in
                     showBuilder = false
-                    Task { @MainActor in
+                    Task.startUnstructured { @MainActor in
                         handleRecorded(built)
                     }
                 }
@@ -104,9 +106,13 @@ struct KeyRecorder: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        DisclosureGroup("Show existing assignment", isExpanded: $showingAssignment) {
+                            AssignmentDetails(model: model, key: conflict.key, mode: mode)
+                        }
                         HStack {
-                            Spacer()
                             Button("Cancel") { pendingConflict = nil }
+                            Spacer()
+                            Button("Choose another") { pendingConflict = nil; start() }
                             Button("Replace") {
                                 let key = conflict.key
                                 pendingConflict = nil
@@ -116,7 +122,7 @@ struct KeyRecorder: View {
                         }
                     }
                     .padding(14)
-                    .frame(width: 290)
+                    .frame(width: 365)
                 }
             }
 
@@ -161,6 +167,7 @@ struct KeyRecorder: View {
     private func handleRecorded(_ recorded: String) {
         if recorded == notation { return }
         if let owner = conflictDescription?(recorded) {
+            showingAssignment = false
             pendingConflict = (recorded, owner)
         } else {
             onRecord(recorded)
@@ -173,7 +180,7 @@ struct KeyRecorder: View {
         pendingConflict = nil
         isRecording = true
         model.beginRecordingKey()
-        let mapping = model.keyNotations
+        let mapping = model.doc.keyNotations
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let modifiers = event.modifierFlags.intersection([.option, .control, .command, .shift])
             let keyCode = event.keyCode
@@ -197,6 +204,23 @@ struct KeyRecorder: View {
         if isRecording {
             isRecording = false
             model.endRecordingKey()
+        }
+    }
+}
+
+struct AssignmentDetails: View {
+    @ObservedObject var model: SettingsModel
+    let key: String
+    let mode: String
+
+    var body: some View {
+        if let binding = model.doc.bindingConflict(for: key, mode: mode) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Shortcut set: \(mode == mainModeId ? "Normal" : mode.capitalized)").foregroundStyle(.secondary)
+                ForEach(binding.commands.indices, id: \.self) { i in
+                    Text(model.actionName(binding.commands[i])).textSelection(.enabled)
+                }
+            }.font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
         }
     }
 }
@@ -299,7 +323,7 @@ private struct ShortcutBuilderPopover: View {
 
     private func installKeyCapture() {
         model.beginRecordingKey()
-        let mapping = model.keyNotations
+        let mapping = model.doc.keyNotations
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let code = event.keyCode
             if code == 53 { return event } // Let Esc dismiss the popover

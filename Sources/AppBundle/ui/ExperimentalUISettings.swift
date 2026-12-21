@@ -24,11 +24,11 @@ enum MenuBarStyle: String, CaseIterable, Identifiable, Equatable, Hashable {
     var id: String { rawValue }
     var title: String {
         switch self {
-            case .monospacedText: "Monospaced font"
-            case .systemText: "System font"
-            case .squares: "Square images"
-            case .i3: "i3 style grouped"
-            case .i3Ordered: "i3 style ordered"
+            case .monospacedText: "Monospaced"
+            case .systemText: "System"
+            case .squares: "Squares"
+            case .i3: "Visible first"
+            case .i3Ordered: "Workspace order"
         }
     }
 }

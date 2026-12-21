@@ -85,6 +85,9 @@ func shortcutMeaning(_ commands: [String]) -> ShortcutMeaning? {
             return .init(group: .arrange, family: "fullscreen", familyTitle: "Fill the screen", title: "Fill the screen", order: 0)
         case ("sticky", 0):
             return .init(group: .arrange, family: "sticky", familyTitle: "Pin or unpin the window", title: "Pin or unpin the window", order: 0)
+        case ("sticky", 1) where last == "on" || last == "off":
+            let title = last == "on" ? "Pin the window" : "Unpin the window"
+            return .init(group: .arrange, family: "sticky \(last)", familyTitle: title, title: title, order: 0)
         case ("keep-live", 0):
             return .init(group: .arrange, family: "keep-live", familyTitle: "Keep the window live for sharing", title: "Keep the window live for sharing", order: 0)
         case ("center", 0):
@@ -105,7 +108,7 @@ func shortcutMeaning(_ commands: [String]) -> ShortcutMeaning? {
             let title = last == mainModeId ? "Back to normal shortcuts" : "Switch to \(last) shortcuts"
             return .init(group: .other, family: "mode \(last)", familyTitle: title, title: title, order: 0)
         case ("reload-config", 0):
-            return .init(group: .other, family: "reload", familyTitle: "Reload the config", title: "Reload the config", order: 0)
+            return .init(group: .other, family: "reload", familyTitle: "Reload configuration", title: "Reload configuration", order: 0)
         default:
             return nil
     }
