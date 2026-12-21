@@ -10,6 +10,7 @@ struct FocusAppCommand: Command {
         guard let nsApp = findRunningAppForFocusApp(query) else {
             if args.noLaunch { return .fail(io.err("App '\(query)' is not running")) }
             guard let url = findAppUrlForFocusApp(query) else { return .fail(io.err("Can't find app '\(query)'")) }
+            clearSuppressedFallbackAfterPopupHide()
             if let bundleId = Bundle(url: url)?.bundleIdentifier, isScratchpadBundleId(bundleId, in: config.scratchpads) {
                 markScratchpadAppLaunched(bundleId)
             }
@@ -21,8 +22,9 @@ struct FocusAppCommand: Command {
             guard let macApp = try? await MacApp.getOrRegister(nsApp),
                   let window = macApp.keptOpenPopupWindowCandidate ?? macApp.scratchpadWindowCandidate
             else {
+                clearSuppressedFallbackAfterPopupHide()
                 markScratchpadAppLaunched(scratchpad.appId)
-                MacApp.activateNow(nsApp) // Let the app open a window
+                MacApp.reopenOrActivateNow(nsApp)
                 return .succ
             }
             clearSuppressedFallbackAfterPopupHide()
@@ -65,7 +67,8 @@ struct FocusAppCommand: Command {
             cycle: args.cycle,
         )
         guard let chosenId, let window = windows.first(where: { $0.windowId == chosenId }) else {
-            MacApp.activateNow(nsApp) // Let the app open a window
+            clearSuppressedFallbackAfterPopupHide()
+            MacApp.reopenOrActivateNow(nsApp)
             return .succ
         }
         if window.parent is MacosMinimizedWindowsContainer {

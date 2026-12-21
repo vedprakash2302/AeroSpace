@@ -10,12 +10,13 @@ struct ScratchpadCommand: Command {
         guard let scratchpad = config.scratchpads[name] else {
             return .fail(io.err("Unknown scratchpad '\(name)'. Scratchpads are defined in [scratchpad.\(name)] config table"))
         }
-        let nsApp = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == scratchpad.appId }
+        let nsApp = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == scratchpad.appId && !$0.isTerminated }
         guard let nsApp, let app = try? await MacApp.getOrRegister(nsApp) else {
             // Its window will be summoned once detected. See: runOnWindowDetected
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: scratchpad.appId) else {
                 return .fail(io.err("Can't find app with bundle id '\(scratchpad.appId)'"))
             }
+            clearSuppressedFallbackAfterPopupHide()
             markScratchpadAppLaunched(scratchpad.appId)
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
             return .succ
@@ -57,8 +58,9 @@ struct ScratchpadCommand: Command {
             return .succ
         }
         guard let window = app.scratchpadWindowCandidate else {
+            clearSuppressedFallbackAfterPopupHide()
             markScratchpadAppLaunched(scratchpad.appId)
-            MacApp.activateNow(nsApp) // Let the app open a window
+            MacApp.reopenOrActivateNow(nsApp)
             return .succ
         }
         clearSuppressedFallbackAfterPopupHide()

@@ -271,6 +271,36 @@ final class MacApp: AbstractApp {
         nsApp.activateIgnoringOtherApps()
     }
 
+    /// Reopens a running app that currently has no managed windows, like clicking its Dock icon.
+    /// Plain `NSRunningApplication.activate` only brings the process to the front without sending
+    /// `kAEReopenApplication` (`applicationShouldHandleReopen:`), so windowless apps stay windowless
+    @MainActor static func reopenOrActivateNow(_ nsApp: NSRunningApplication) {
+        guard let target = resolveWindowlessAppReopenTarget(
+            isTerminated: nsApp.isTerminated,
+            bundleURL: nsApp.bundleURL,
+            bundleIdentifier: nsApp.bundleIdentifier,
+        ) else { return }
+        let pid = nsApp.processIdentifier
+        allAppsMap[pid]?.resetAxRefreshBackoff()
+        switch target {
+            case .openBundle(let url):
+                focusJob?.cancel()
+                recordActivationByAeroSpace(pid)
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+                    guard error != nil else { return }
+                    Task.startUnstructured { @MainActor in
+                        if let running = NSRunningApplication(processIdentifier: pid), !running.isTerminated {
+                            MacApp.activateNow(running)
+                        }
+                    }
+                }
+            case .activate:
+                activateNow(nsApp)
+        }
+    }
+
     /// Raises the window above other inactive apps' windows without activating its app, so the outgoing app isn't
     /// deactivated before its hide is queued. Runs on the app's serial AX thread right after any queued frame change
     /// and signals `frameJobsChanged` when done
@@ -1580,4 +1610,30 @@ struct AxRefreshBackoff: Equatable, Sendable {
         consecutiveTimeouts = 0
         backoffUntil = nil
     }
+}
+
+enum WindowlessAppReopenTarget: Equatable {
+    case openBundle(URL)
+    case activate
+}
+
+/// Decides how to bring a running app with no managed windows to the front so it opens a window:
+/// prefer `NSWorkspace.openApplication` on its bundle (which sends `kAEReopenApplication` like clicking the Dock icon),
+/// falling back to its bundle ID if the original path moved, then plain activation if no bundle URL can be resolved,
+/// and skipping terminated apps so `--no-launch` callers never relaunch an app that just quit
+func resolveWindowlessAppReopenTarget(
+    isTerminated: Bool,
+    bundleURL: URL?,
+    bundleIdentifier: String?,
+    fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) },
+    urlForBundleId: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) },
+) -> WindowlessAppReopenTarget? {
+    guard !isTerminated else { return nil }
+    if let bundleURL, fileExists(bundleURL) {
+        return .openBundle(bundleURL)
+    }
+    if let url = bundleIdentifier.flatMap(urlForBundleId) {
+        return .openBundle(url)
+    }
+    return .activate
 }

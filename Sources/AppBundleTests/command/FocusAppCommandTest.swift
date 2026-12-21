@@ -134,6 +134,75 @@ struct FocusAppCommandTest {
         assertEquals(selectWindow(windows, lastFocused: 3, focused: 42, focusedWorkspace: "1", cycle: true), 3)
         assertEquals(selectWindow(windows, focused: 42, focusedWorkspace: "1", cycle: true), 1)
     }
+
+    @Test func testResolveWindowlessAppReopenTarget() {
+        let runningUrl = URL(filePath: "/Applications/WhatsApp.app")
+        let fallbackUrl = URL(filePath: "/Applications/WhatsApp New.app")
+
+        // Terminated app must not be reopened or launched
+        assertNil(
+            resolveWindowlessAppReopenTarget(
+                isTerminated: true,
+                bundleURL: runningUrl,
+                bundleIdentifier: "net.whatsapp.WhatsApp",
+                fileExists: { _ in true },
+                urlForBundleId: { _ in fallbackUrl },
+            ),
+        )
+
+        // Existing bundle URL wins directly without consulting bundle ID lookup
+        var lookedUpBundleId = false
+        assertEquals(
+            resolveWindowlessAppReopenTarget(
+                isTerminated: false,
+                bundleURL: runningUrl,
+                bundleIdentifier: "net.whatsapp.WhatsApp",
+                fileExists: { $0 == runningUrl },
+                urlForBundleId: { _ in
+                    lookedUpBundleId = true
+                    return fallbackUrl
+                },
+            ),
+            .openBundle(runningUrl),
+        )
+        assertFalse(lookedUpBundleId)
+
+        // Stale/moved bundle URL falls back to bundle ID lookup
+        assertEquals(
+            resolveWindowlessAppReopenTarget(
+                isTerminated: false,
+                bundleURL: runningUrl,
+                bundleIdentifier: "net.whatsapp.WhatsApp",
+                fileExists: { _ in false },
+                urlForBundleId: { $0 == "net.whatsapp.WhatsApp" ? fallbackUrl : nil },
+            ),
+            .openBundle(fallbackUrl),
+        )
+
+        // Nil bundle URL also uses bundle ID lookup
+        assertEquals(
+            resolveWindowlessAppReopenTarget(
+                isTerminated: false,
+                bundleURL: nil,
+                bundleIdentifier: "net.whatsapp.WhatsApp",
+                fileExists: { _ in false },
+                urlForBundleId: { $0 == "net.whatsapp.WhatsApp" ? fallbackUrl : nil },
+            ),
+            .openBundle(fallbackUrl),
+        )
+
+        // When no bundle URL can be resolved, fall back to plain activation
+        assertEquals(
+            resolveWindowlessAppReopenTarget(
+                isTerminated: false,
+                bundleURL: nil,
+                bundleIdentifier: "net.whatsapp.WhatsApp",
+                fileExists: { _ in false },
+                urlForBundleId: { _ in nil },
+            ),
+            .activate,
+        )
+    }
 }
 
 @MainActor
