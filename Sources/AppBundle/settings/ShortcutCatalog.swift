@@ -102,6 +102,8 @@ func shortcutMeaning(_ commands: [String]) -> ShortcutMeaning? {
             return .init(group: .arrange, family: "closeOthers", familyTitle: "Close the other windows", title: "Close the other windows", order: 0)
         case ("window-panel", 0):
             return .init(group: .arrange, family: "windowPanel", familyTitle: "Show the window panel", title: "Show the window panel", order: 0)
+        case ("settings", 0):
+            return .init(group: .other, family: "settings", familyTitle: "Open Aeroman Settings", title: "Open Aeroman Settings", order: 0)
         case ("scratchpad", 1):
             return .init(group: .apps, family: "scratchpad \(last)", familyTitle: "Show or hide \(last)", title: "Show or hide \(last)", order: 0)
         case ("mode", 1):

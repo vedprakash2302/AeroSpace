@@ -8,7 +8,8 @@ public func getMessageWindow(messageModel: MessageModel) -> some Scene {
         MessageView(model: messageModel)
             .onAppear {
                 // Set activation policy; otherwise, AeroSpace windows won't be able to receive focus and accept keyboard input
-                NSApp.setActivationPolicy(.accessory)
+                // Settings may already be using the Dock and Cmd-Tab.
+                if NSApp.activationPolicy() == .prohibited { NSApp.setActivationPolicy(.accessory) }
                 NSApplication.shared.windows.forEach {
                     if $0.identifier?.rawValue == messageWindowId {
                         $0.level = .floating

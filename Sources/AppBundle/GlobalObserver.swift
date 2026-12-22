@@ -21,7 +21,8 @@ enum GlobalObserver {
                 if refreshAutoDetectedSharedWindows() {
                     updateTrayText()
                 }
-                onAppActivatedForScratchpads(nsApp)
+                // Opening our own Settings temporarily makes us a regular app, not a switch to another app.
+                if pid != myPid { onAppActivatedForScratchpads(nsApp) }
             }
             // An activated app isn't hidden anymore
             if let pid, isActivation || notifName == NSWorkspace.didUnhideApplicationNotification.rawValue {
@@ -45,7 +46,7 @@ enum GlobalObserver {
                 clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
                 MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
                 MacApp.allAppsMap[pid]?.resetAxRefreshBackoff()
-                if nsApp?.bundleIdentifier != lockScreenAppBundleId, nsApp?.activationPolicy == .regular {
+                if pid != myPid, nsApp?.bundleIdentifier != lockScreenAppBundleId, nsApp?.activationPolicy == .regular {
                     noteAppActivatedForFallbackSuppression(pid: pid)
                 }
                 focusedBorderAppState.appActivated(pid)

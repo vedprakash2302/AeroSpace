@@ -27,7 +27,13 @@ Before the first change of a session, a backup of the config is kept in `~/.loca
 The Settings window rewrites the config file in its own layout.
 Comments, other than the section headers it writes, are not kept.
 
-The Settings window is also available in the menu bar menu.
+Choose Settings from the menu bar or run `aeroman settings` to bring the existing window forward
+on the active display, even when minimized. While Settings is open, Aeroman appears in the Dock
+and Cmd-Tab. Use the pin in the upper-right corner to keep Settings on top until you close it.
+
+The default shortcut is Ctrl-Option-Comma (`alt-ctrl-comma = 'settings'` in `[mode.main.binding]`).
+Press it again while Settings has focus to return to your previous app. To change the shortcut,
+open Shortcuts and look for "Open Aeroman Settings". A shortcut specifying a section always opens that section.
 
 // =========================================================== Options
 include::./util/conditional-options-header.adoc[]

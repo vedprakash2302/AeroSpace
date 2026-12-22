@@ -17,6 +17,7 @@ struct ShortcutCatalogTest {
         assertEquals(shortcutMeaning(["keep-live"])?.title, "Keep the window live for sharing")
         assertEquals(shortcutMeaning(["sticky on"])?.title, "Pin the window")
         assertEquals(shortcutMeaning(["sticky off", "mode main"])?.title, "Unpin the window")
+        assertEquals(shortcutMeaning(["settings"])?.title, "Open Aeroman Settings")
         assertEquals(shortcutMeaning(["scratchpad aside"])?.family, "scratchpad aside")
         assertEquals(shortcutMeaning(["exec-and-forget open -a Mail"]), nil)
         assertEquals(shortcutMeaning(["focus left", "move right"]), nil)

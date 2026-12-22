@@ -506,7 +506,7 @@ final class SettingsModel: ObservableObject {
             if let appId = window.app.rawAppBundleId { counts[appId, default: 0] += 1 }
         }
         windowCounts = counts
-        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        let running = NSWorkspace.shared.runningApplications.filter { $0.processIdentifier != myPid && $0.activationPolicy == .regular }
         runningAppIds = Set(running.compactMap(\.bundleIdentifier))
         var apps = installedApps
         for app in running {
@@ -524,7 +524,8 @@ final class SettingsModel: ObservableObject {
         for dir in dirs {
             for file in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where file.hasSuffix(".app") {
                 let url = URL(filePath: dir).appending(path: file)
-                guard let appId = Bundle(url: url)?.bundleIdentifier, !result.contains(where: { $0.appId == appId }) else { continue }
+                guard let appId = Bundle(url: url)?.bundleIdentifier, appId != aeroSpaceAppId,
+                      !result.contains(where: { $0.appId == appId }) else { continue }
                 let name = FileManager.default.displayName(atPath: url.path)
                 result.append(AppIdentity(appId: appId, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name))
             }

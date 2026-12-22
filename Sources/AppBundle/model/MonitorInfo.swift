@@ -77,7 +77,7 @@ extension NSScreen {
 
     /// Display UUID. Unlike CGDirectDisplayID and the index in NSScreen.screens, it doesn't change when the display is
     /// reconnected
-    fileprivate var stableDisplayId: String {
+    var stableDisplayId: String {
         guard let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
             return "name:\(localizedName)"
         }

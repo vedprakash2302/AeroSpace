@@ -79,7 +79,8 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 Divider()
             }
             Button("Settings…") {
-                SettingsWindowController.shared.show()
+                let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+                SettingsWindowController.shared.show(on: screen)
             }.keyboardShortcut(",", modifiers: .command)
             if let token: RunSessionGuard = .isServerEnabled {
                 Button("Window Panel") {

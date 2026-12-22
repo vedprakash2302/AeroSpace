@@ -2,27 +2,96 @@ import AppKit
 import Common
 import SwiftUI
 
-/// The Settings window. Opened from the menu bar or with `aerospace settings`
+/// A recalled window stays where the user put it if possible. When displays change, keep
+/// the title bar and controls reachable without moving any of the user's other windows.
+func settingsRecallFrame(_ frame: CGRect, on visible: CGRect, minimum: CGSize) -> CGRect {
+    if visible.contains(frame) { return frame }
+    let width = max(minimum.width, min(frame.width, visible.width))
+    let height = max(minimum.height, min(frame.height, visible.height))
+    let sameDisplay = visible.contains(CGPoint(x: frame.midX, y: frame.midY))
+    let x = sameDisplay ? frame.minX : (visible.midX - width / 2).rounded()
+    let y = sameDisplay ? frame.maxY - height : (visible.midY - height / 2).rounded()
+    return CGRect(
+        x: max(visible.minX, min(x, visible.maxX - width)),
+        y: min(visible.maxY - height, max(y, visible.minY)),
+        width: width, height: height,
+    )
+}
+
+/// The single, unmanaged Settings window. Dock presence and Keep on Top last until it closes.
 @MainActor
-final class SettingsWindowController: NSObject, NSWindowDelegate {
+final class SettingsWindowController: NSObject, NSWindowDelegate, ObservableObject {
     static let shared = SettingsWindowController()
     private static let frameAutosaveName = "AeroSpaceSettingsWindow3"
     private var window: NSWindow?
     private var keyMonitor: Any?
+    private var previousApp: NSRunningApplication?
+    @Published private(set) var keepsOnTop = false
 
     override private init() {}
 
-    func show(section: SettingsSection? = nil) {
+    func show(section: SettingsSection? = nil, on screen: NSScreen? = nil) {
+        rememberApp(NSWorkspace.shared.frontmostApplication)
+        let target = screen ?? focusedScreen()
         let model = SettingsModel.shared
         model.reloadIfFileChanged()
         if let section { model.section = section }
-        let window = self.window ?? makeWindow(model)
-        self.window = window
-        installKeyMonitor()
-        // Otherwise, the window can't become key, because AeroSpace is a menu bar app
-        NSApp.setActivationPolicy(.accessory)
-        NSApp.activate(ignoringOtherApps: true)
+        if window == nil {
+            window = makeWindow(model)
+            installKeyMonitor()
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil,
+            )
+        }
+        guard let window else { return }
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        if let target, !window.styleMask.contains(.fullScreen) {
+            let frame = settingsRecallFrame(window.frame, on: target.visibleFrame, minimum: window.minSize)
+            if frame != window.frame { window.setFrame(frame, display: true) }
+        }
+        NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+        window.attachedSheet?.makeKeyAndOrderFront(nil)
+    }
+
+    var isFocused: Bool {
+        guard let window, NSApp.isActive, window.isVisible, !window.isMiniaturized else { return false }
+        return window.isKeyWindow || window.attachedSheet?.isKeyWindow == true || NSApp.keyWindow?.parent === window
+    }
+
+    /// A second press hands focus back without closing Settings or switching workspaces.
+    func returnToPreviousApp() {
+        if let previousApp, !previousApp.isTerminated {
+            MacApp.activateNow(previousApp)
+        } else {
+            globalFocus.windowOrNil?.nativeFocus()
+        }
+    }
+
+    // Also track apps visited via clicks or Cmd-Tab between two uses of the shortcut.
+    @objc private func appActivated(_ notification: Notification) {
+        rememberApp(notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+    }
+
+    private func rememberApp(_ app: NSRunningApplication?) {
+        guard let app, app.processIdentifier != myPid, app.activationPolicy == .regular,
+              app.bundleIdentifier != lockScreenAppBundleId else { return }
+        previousApp = app
+    }
+
+    private func focusedScreen() -> NSScreen? {
+        let screens = NSScreen.screens
+        let id = globalFocus.workspace.workspaceMonitorInfo.displayId
+        return screens.first { $0.stableDisplayId == id } ?? screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? screens.first
+    }
+
+    func toggleKeepOnTop() {
+        guard let window else { return }
+        keepsOnTop.toggle()
+        window.level = keepsOnTop ? .floating : .normal
+        window.collectionBehavior = keepsOnTop ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.moveToActiveSpace]
     }
 
     func showApp(_ appId: String) {
@@ -41,6 +110,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.moveToActiveSpace]
         window.minSize = NSSize(width: 760, height: 520)
         let hostingView = NSHostingView(rootView: SettingsRootView(model: model))
         // Otherwise, the window grows to fit long lists instead of scrolling them
@@ -87,6 +157,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         if closingWindow === window {
+            NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didActivateApplicationNotification, object: nil)
+            previousApp = nil
+            keepsOnTop = false
             window = nil
         }
         closingWindow?.delegate = nil
@@ -101,6 +174,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 }
                 closingWindow.contentView = nil
                 if self?.window == nil {
+                    // Changing policy while AppKit is closing the window can disrupt a rapid reopen.
+                    NSApp.setActivationPolicy(.accessory)
                     SettingsModel.shared.endAllKeyRecordings()
                 }
             }
@@ -279,6 +354,26 @@ private struct ProblemsView: View {
 
 // MARK: - Shared building blocks
 
+private struct KeepSettingsOnTopButton: View {
+    @ObservedObject private var controller = SettingsWindowController.shared
+
+    var body: some View {
+        let pinned = controller.keepsOnTop
+        Button(action: controller.toggleKeepOnTop) {
+            Image(systemName: pinned ? "pin.fill" : "pin")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(pinned ? Color.accentColor : .secondary)
+                .frame(width: 28, height: 26)
+                .background(.tint.opacity(pinned ? 0.12 : 0), in: .rect(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Keep Settings on Top")
+        .accessibilityValue(pinned ? "On" : "Off")
+        .help(pinned ? "Stop keeping Settings on top" : "Keep Settings on top until you close it")
+    }
+}
+
 /// The pane title and its primary action stay put while the content scrolls.
 struct PaneHeaderBar<Trailing: View>: View {
     let title: String
@@ -294,6 +389,7 @@ struct PaneHeaderBar<Trailing: View>: View {
             Text(title).font(.system(size: 20, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             trailing()
+            KeepSettingsOnTopButton()
         }
         .frame(height: 60)
     }
@@ -458,6 +554,7 @@ let commonCommands: [(title: String, command: String)] = [
     ("Go to workspace 1", "workspace 1"),
     ("Fill the screen", "fullscreen"),
     ("Show the window panel", "window-panel"),
+    ("Open Aeroman Settings", "settings"),
     ("Back to normal shortcuts", "mode main"),
     ("Reload configuration", "reload-config"),
 ]
