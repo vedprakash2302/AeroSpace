@@ -2,7 +2,18 @@ import AppKit
 import Common
 
 @MainActor var currentlyManipulatedWithMouseWindowId: OpaqueWindowId? = nil
-var isLeftMouseButtonDown: Bool { NSEvent.pressedMouseButtons == 1 }
+@MainActor var manipulatedWithMousePressGeneration: UInt64? = nil
+var isLeftMouseButtonDown: Bool { isTapLeftMouseButtonDown() }
+
+@MainActor func markManipulatedWithMouse(_ windowId: OpaqueWindowId, pressGeneration: UInt64 = currentMousePressGeneration()) {
+    currentlyManipulatedWithMouseWindowId = windowId
+    manipulatedWithMousePressGeneration = pressGeneration
+}
+
+@MainActor func clearManipulatedWithMouse() {
+    currentlyManipulatedWithMouseWindowId = nil
+    manipulatedWithMousePressGeneration = nil
+}
 
 @MainActor
 func isManipulatedWithMouse(_ window: Window) async throws -> Bool {

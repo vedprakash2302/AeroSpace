@@ -681,6 +681,7 @@ struct PopupMouseGesture {
 /// The app says that the window was resized, by anyone
 @MainActor func onWindowResizeNotification(_ window: Window) {
     lastResizeNotification[window.windowId] = mouseGestureNumber
+    FocusedWindowBorder.shared.invalidateConfirmedSize(for: window)
 }
 
 /// The window's size as the app has it
@@ -690,6 +691,7 @@ struct PopupMouseGesture {
 
 /// The size of the pop-up's window as the window server has it, right away
 @MainActor func popupWindowServerSize(_ window: Window) -> CGSize? {
+    if let size = FocusedWindowBorder.shared.confirmedSize(for: window) { return size }
     guard let window = window as? MacWindow else { return nil }
     guard let nativeWindowId = window.macApp.nativeWindowId(of: window.windowId) else { return nil }
     return windowServerRectsOfUnscaledWindows([nativeWindowId])[nativeWindowId]?.size

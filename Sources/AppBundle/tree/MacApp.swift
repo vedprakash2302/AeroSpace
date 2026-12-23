@@ -449,6 +449,10 @@ final class MacApp: AbstractApp {
         currentFrame(windowId)?.canConfirmBorder(rect: rect, sampledAt: sampledAt) ?? true
     }
 
+    func frameAppliedAt(_ windowId: OpaqueWindowId) -> ContinuousClock.Instant? {
+        currentFrame(windowId)?.appliedAt
+    }
+
     /// A restore can fail even though AX reported success. Retry only the same request, never a pending job or a
     /// newer move. A frame check may already have discarded the failed request.
     func retryCornerRestore(_ windowId: OpaqueWindowId, frame: RequestedFrame, observed: Rect, sampledAt: ContinuousClock.Instant) {

@@ -142,12 +142,46 @@ func updatedClamp(_ clamp: CursorClamp, limits: EdgeLimits, start: Rect, current
 
 // MARK: - Event tap
 
+/// Authoritative button transition seen at `.headInsertEventTap`, before AppKit updates `NSEvent.pressedMouseButtons`.
+/// Bounded in age so an exotic OS state that swallows a mouse-up cannot pin `isLeftMouseButtonDown` forever.
+struct TapMouseButtonState: Sendable, Equatable {
+    static let overrideWindow: Duration = .milliseconds(250)
+
+    var isDown: Bool? = nil
+    var changedAt: ContinuousClock.Instant? = nil
+
+    func isLeftButtonDown(now: ContinuousClock.Instant, systemPressedMouseButtons: () -> Int) -> Bool {
+        if let isDown, let changedAt, changedAt.duration(to: now) < Self.overrideWindow {
+            return isDown
+        }
+        return systemPressedMouseButtons() == 1
+    }
+}
+
+/// First pointer movement of a left-button gesture, captured on the event tap before AppKit delivers it.
+struct MouseDragGesture: Sendable, Equatable {
+    let generation: UInt64
+    let startPoint: CGPoint
+    /// `Cmd+Ctrl` held while starting the drag (for macOS's `NSWindowShouldDragOnGesture`).
+    let hasWindowDragModifiers: Bool
+    /// macOS's Three-Finger Drag emits `.leftMouseDown` and `.leftMouseDragged` back-to-back (~8–20 µs apart).
+    let isLikelyThreeFingerDrag: Bool
+}
+
 private struct MouseDragState: Sendable {
     var tiles: [ResizableTile] = []
     /// Windows that AeroSpace manages, tiled or not
     var knownWindows: Set<CGWindowID> = []
+    var pressGeneration: UInt64 = 0
+    var buttonState = TapMouseButtonState()
     var mouseDown: CGPoint? = nil
+    var mouseDownTimestampNs: UInt64 = 0
+    var mouseDownFlags: CGEventFlags = []
     var sentDragStart = false
+    var activeDragGeneration: UInt64? = nil
+    var lastDragAt: ContinuousClock.Instant? = nil
+    /// Armed only after a floating three-finger drag settled quietly, so the first resumed drag re-hides immediately.
+    var notifyMainOnNextDrag = false
     var clamp: CursorClamp? = nil
     /// The tile whose edge the mouse went down on
     var grabbedWindow: CGWindowID? = nil
@@ -186,48 +220,130 @@ private func resizeLimitTapCallback(_: CGEventTapProxy, type: CGEventType, event
     switch type {
         case .leftMouseDown:
             let location = event.location
+            let timestamp = event.timestamp
+            let flags = event.flags
+            let now = ContinuousClock.now
             let (tiles, knownWindows) = mouseDragState.withLock { ($0.tiles, $0.knownWindows) }
             let grab = grabbedEdge(at: location, tiles: tiles) { topmostWindow(at: location, knownWindows: knownWindows) }
             mouseDragState.withLock {
+                $0.pressGeneration &+= 1
+                $0.buttonState = TapMouseButtonState(isDown: true, changedAt: now)
                 $0.mouseDown = location
+                $0.mouseDownTimestampNs = timestamp
+                $0.mouseDownFlags = flags
                 $0.sentDragStart = false
+                $0.activeDragGeneration = nil
+                $0.lastDragAt = nil
+                $0.notifyMainOnNextDrag = false
                 $0.clamp = grab?.clamp
                 $0.grabbedWindow = grab?.windowNumber
             }
         case .leftMouseDragged:
-            let (clamp, start) = mouseDragState.withLock { state in
-                let start = state.sentDragStart ? nil : state.mouseDown
-                state.sentDragStart = true
-                return (state.clamp, start)
+            let timestamp = event.timestamp
+            let flags = event.flags
+            let now = ContinuousClock.now
+            let (clamp, startedGesture, resumedGeneration): (CursorClamp?, MouseDragGesture?, UInt64?) = mouseDragState.withLock { state in
+                state.lastDragAt = now
+                if !state.sentDragStart, let start = state.mouseDown {
+                    state.sentDragStart = true
+                    state.activeDragGeneration = state.pressGeneration
+                    let deltaNs = timestamp >= state.mouseDownTimestampNs ? timestamp - state.mouseDownTimestampNs : 0
+                    let combinedFlags = state.mouseDownFlags.union(flags)
+                    let gesture = MouseDragGesture(
+                        generation: state.pressGeneration,
+                        startPoint: start,
+                        hasWindowDragModifiers: combinedFlags.contains([.maskCommand, .maskControl]),
+                        isLikelyThreeFingerDrag: deltaNs <= DragSettlePolicy.maxThreeFingerFirstDragDeltaNs,
+                    )
+                    return (state.clamp, gesture, nil)
+                }
+                if state.notifyMainOnNextDrag {
+                    state.notifyMainOnNextDrag = false
+                    return (state.clamp, nil, state.pressGeneration)
+                }
+                return (state.clamp, nil, nil)
             }
             if let clamp { event.location = clamp.apply(event.location) }
             // AXMoved can arrive well after WindowServer starts the drag. Send just the first event, never wait for
-            // AppKit or query a window on the input thread.
-            if let start {
+            // AppKit or query a window on the input thread. Guard by pressGeneration instead of NSEvent.pressedMouseButtons
+            // because `.headInsertEventTap` runs before AppKit publishes the button press (especially in 8–16 µs 3-finger drags).
+            if let startedGesture {
                 DispatchQueue.main.async {
-                    if isLeftMouseButtonDown { FocusedWindowBorder.shared.dragBegan(at: start) }
+                    guard currentMousePressGeneration() == startedGesture.generation else { return }
+                    FocusedWindowBorder.shared.dragBegan(startedGesture)
+                }
+            } else if let resumedGeneration {
+                DispatchQueue.main.async {
+                    guard currentMousePressGeneration() == resumedGeneration else { return }
+                    FocusedWindowBorder.shared.dragResumed(generation: resumedGeneration)
                 }
             }
         case .leftMouseUp:
-            let wasDrag = mouseDragState.withLock {
-                $0.mouseDown = nil
-                $0.clamp = nil
-                $0.grabbedWindow = nil
-                return $0.sentDragStart
+            let now = ContinuousClock.now
+            let (wasDrag, upGeneration) = mouseDragState.withLock { state -> (Bool, UInt64) in
+                state.pressGeneration &+= 1
+                state.buttonState = TapMouseButtonState(isDown: false, changedAt: now)
+                state.mouseDown = nil
+                state.mouseDownTimestampNs = 0
+                state.mouseDownFlags = []
+                state.clamp = nil
+                state.grabbedWindow = nil
+                state.lastDragAt = nil
+                state.notifyMainOnNextDrag = false
+                let wasDrag = state.sentDragStart
+                state.sentDragStart = false
+                state.activeDragGeneration = nil
+                return (wasDrag, state.pressGeneration)
             }
-            // The global AppKit mouse-up monitor can be several frames behind the tap. It also handles the case
-            // where the system hasn't published the button release yet when this block runs.
+            // The global AppKit mouse-up monitor can be 20–37 ms behind the tap. Restore immediately without waiting
+            // for `NSEvent.pressedMouseButtons` to flip to 0.
             if wasDrag {
                 DispatchQueue.main.async {
-                    if !isLeftMouseButtonDown { FocusedWindowBorder.shared.dragEnded() }
+                    guard currentMousePressGeneration() == upGeneration else { return }
+                    FocusedWindowBorder.shared.dragEnded(upGeneration: upGeneration)
                 }
             }
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            mouseDragState.withLock {
+                $0.buttonState = TapMouseButtonState()
+                $0.notifyMainOnNextDrag = false
+            }
             if let tap = unsafe resizeLimitTap { CGEvent.tapEnable(tap: tap, enable: true) }
         default:
             break
     }
     return unsafe Unmanaged.passUnretained(event)
+}
+
+func isTapLeftMouseButtonDown(
+    now: ContinuousClock.Instant = .now,
+    systemPressedMouseButtons: @autoclosure () -> Int = NSEvent.pressedMouseButtons,
+) -> Bool {
+    let buttonState = mouseDragState.withLock { $0.buttonState }
+    return buttonState.isLeftButtonDown(now: now, systemPressedMouseButtons: systemPressedMouseButtons)
+}
+
+func currentMousePressGeneration() -> UInt64 {
+    mouseDragState.withLock { $0.pressGeneration }
+}
+
+func latestMouseDragTimestamp(forGeneration generation: UInt64) -> ContinuousClock.Instant? {
+    mouseDragState.withLock { state in
+        state.pressGeneration == generation && state.activeDragGeneration == generation ? state.lastDragAt : nil
+    }
+}
+
+func armNotifyMainOnNextDrag(forGeneration generation: UInt64, ifLastDragAtMost quietSince: ContinuousClock.Instant) -> Bool {
+    mouseDragState.withLock { state in
+        guard state.pressGeneration == generation, state.activeDragGeneration == generation else { return false }
+        if let lastDragAt = state.lastDragAt, lastDragAt > quietSince { return false }
+        state.notifyMainOnNextDrag = true
+        return true
+    }
+}
+
+func clearNotifyMainOnNextDrag() {
+    mouseDragState.withLock { $0.notifyMainOnNextDrag = false }
 }
 
 /// The window that gets a click at the point. 0 for a window above the normal ones, e.g. a menu or a notification

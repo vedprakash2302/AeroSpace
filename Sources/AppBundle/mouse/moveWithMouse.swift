@@ -35,7 +35,7 @@ private func moveWithMouse(_ window: Window) async throws { // todo cover with t
             // Dragging the left or top edge moves the window as well as resizing it. That's a resize: see resizeWithMouse
             if isGrabbedByEdge(window) {
                 // Otherwise, the layout after this event would put the window back where it was
-                if isLeftMouseButtonDown { currentlyManipulatedWithMouseWindowId = window.windowId }
+                if isLeftMouseButtonDown { markManipulatedWithMouse(window.windowId) }
                 return
             }
             moveTilingWindow(window)
@@ -54,7 +54,7 @@ private func isGrabbedByEdge(_ window: Window) -> Bool {
 @MainActor
 private func moveFloatingWindow(_ window: Window) async throws {
     // Known to be dragged: the app isn't asked about the focus for every step. See: resizeWithMouse
-    if isLeftMouseButtonDown { currentlyManipulatedWithMouseWindowId = window.windowId }
+    if isLeftMouseButtonDown { markManipulatedWithMouse(window.windowId) }
     guard let targetWorkspace = try await window.getQuickRect(.cancellable)?.center.monitorApproximation.visibleWorkspace else { return }
     moveFloatingWindow(window, to: targetWorkspace)
 }
@@ -82,7 +82,7 @@ func moveFloatingWindow(_ window: Window, to targetWorkspace: Workspace) {
 private func moveTilingWindow(_ window: Window) {
     // The mouse button went up meanwhile. currentlyManipulatedWithMouseWindowId would stay set otherwise
     guard isLeftMouseButtonDown else { return }
-    currentlyManipulatedWithMouseWindowId = window.windowId
+    markManipulatedWithMouse(window.windowId)
     window.lastAppliedLayoutPhysicalRect = nil
     let mouseLocation = mouseLocation
     let targetWorkspace = mouseLocation.monitorApproximation.visibleWorkspace

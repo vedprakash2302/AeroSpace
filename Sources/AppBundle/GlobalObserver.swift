@@ -239,12 +239,30 @@ enum GlobalObserver {
             MainActor.assumeIsolated { onLeftMouseDown() }
         }
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { _ in
-            MainActor.assumeIsolated { FocusedWindowBorder.shared.dragEnded() }
+            // AppKit's global monitor can trail the event tap by 20–37 ms. If the tap already saw a newer mouse-down
+            // (rapid drag A -> release A -> drag B), do not let A's delayed release cancel B's border suppression or drag.
+            let newerPressActive = isLeftMouseButtonDown
+            let currentGen = currentMousePressGeneration()
+            if !newerPressActive {
+                MainActor.assumeIsolated { FocusedWindowBorder.shared.dragEnded(upGeneration: nil) }
+            }
             if let gesture = MainActor.assumeIsolated({ takePopupMouseGesture() }) {
                 Task.startUnstructured { @MainActor in await finishPopupMouseGesture(gesture) }
             }
-            guard let token: RunSessionGuard = .isServerEnabled else { return }
+            guard let token: RunSessionGuard = .isServerEnabled else {
+                if !newerPressActive {
+                    MainActor.assumeIsolated {
+                        stopLimitingResizeWithMouse()
+                        clearManipulatedWithMouse()
+                    }
+                }
+                return
+            }
             Task.startUnstructured { @MainActor in
+                if newerPressActive {
+                    _ = try await resetManipulatedWithMouseIfPossible(onlyIfPriorToPressGeneration: currentGen)
+                    return
+                }
                 let endedDrag = try await resetManipulatedWithMouseIfPossible()
                 let mouseLocation = mouseLocation
                 let clickedMonitor = mouseLocation.monitorApproximation

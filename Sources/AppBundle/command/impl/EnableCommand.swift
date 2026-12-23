@@ -34,6 +34,9 @@ struct EnableCommand: Command {
             await activateMode_nonCancellable(mainModeId)
         } else {
             PopupHandoff.newRequest()
+            stopLimitingResizeWithMouse()
+            clearManipulatedWithMouse()
+            FocusedWindowBorder.shared.resetDragState()
             MacWindow.invalidateAllVisibility()
             await activateMode_nonCancellable(nil)
         }

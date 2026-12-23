@@ -21,6 +21,139 @@ struct FocusedBorderChangesTest {
         assertFalse(isBorderDragStart(CGPoint(x: 80, y: 22), frame: frame))
     }
 
+    @Test func cmdCtrlGestureWindowDragCoversContentWithoutBreakingTextSelection() {
+        let popup = Rect(topLeftX: 248, topLeftY: 164, width: 1210, height: 867)
+        let contentPoint = CGPoint(x: 720, y: 500)
+        assertFalse(isBorderDragStart(contentPoint, frame: popup, gestureWindowDrag: false))
+        assertTrue(isBorderDragStart(contentPoint, frame: popup, gestureWindowDrag: true))
+        // Exterior resize halo still works when modifiers are held; distant points stay false.
+        assertTrue(isBorderDragStart(CGPoint(x: 244, y: 500), frame: popup, gestureWindowDrag: true))
+        assertFalse(isBorderDragStart(CGPoint(x: 100, y: 500), frame: popup, gestureWindowDrag: true))
+    }
+
+    @Test func tapMouseButtonStateBeatsAppKitRaceAndExpiresSafely() {
+        let t0 = ContinuousClock.now
+        let unknown = TapMouseButtonState()
+        assertFalse(unknown.isLeftButtonDown(now: t0, systemPressedMouseButtons: { 0 }))
+        assertTrue(unknown.isLeftButtonDown(now: t0, systemPressedMouseButtons: { 1 }))
+
+        // Three-finger drag emits leftMouseDown + leftMouseDragged 8–16 µs apart before AppKit flips pressedMouseButtons.
+        var queriedSystem = false
+        let pressed = TapMouseButtonState(isDown: true, changedAt: t0)
+        assertTrue(pressed.isLeftButtonDown(now: t0 + .microseconds(16), systemPressedMouseButtons: { queriedSystem = true; return 0 }))
+        assertFalse(queriedSystem) // Override avoids querying AppKit within the override window
+        assertFalse(pressed.isLeftButtonDown(now: t0 + TapMouseButtonState.overrideWindow, systemPressedMouseButtons: { 0 }))
+        assertTrue(pressed.isLeftButtonDown(now: t0 + TapMouseButtonState.overrideWindow, systemPressedMouseButtons: { 1 }))
+
+        // Tap sees leftMouseUp 20–37 ms before AppKit updates pressedMouseButtons.
+        let released = TapMouseButtonState(isDown: false, changedAt: t0)
+        assertFalse(released.isLeftButtonDown(now: t0 + .milliseconds(30), systemPressedMouseButtons: { 1 }))
+        assertTrue(released.isLeftButtonDown(now: t0 + TapMouseButtonState.overrideWindow, systemPressedMouseButtons: { 1 }))
+    }
+
+    @Test func shortTiledDragRejectsUnsnappedFreeDragFrameAgainstPreDragAppliedAt() {
+        let t0 = ContinuousClock.now
+        let slot = Rect(topLeftX: 28, topLeftY: 49, width: 1672, height: 1039)
+        let freeDrag = Rect(topLeftX: 180, topLeftY: 160, width: 1672, height: 1039)
+        let clampedSettled = Rect(topLeftX: 28, topLeftY: 49, width: 1680, height: 1039)
+        let preDragAppliedAt = t0 - .seconds(5)
+        let postDragAppliedAt = t0 + .milliseconds(12)
+
+        // Unmoved tile (matching slot or clamped settled rect) restores immediately.
+        assertTrue(canConfirmBorderAfterTiledDrag(
+            observedRect: slot,
+            layoutRect: slot,
+            settledRect: nil,
+            appliedAt: preDragAppliedAt,
+            dragEndedAt: t0,
+        ))
+        assertTrue(canConfirmBorderAfterTiledDrag(
+            observedRect: clampedSettled,
+            layoutRect: slot,
+            settledRect: clampedSettled,
+            appliedAt: preDragAppliedAt,
+            dragEndedAt: t0,
+        ))
+        // Moved free-drag tile must NOT confirm against a stale pre-drag appliedAt.
+        assertFalse(canConfirmBorderAfterTiledDrag(
+            observedRect: freeDrag,
+            layoutRect: slot,
+            settledRect: slot,
+            appliedAt: preDragAppliedAt,
+            dragEndedAt: t0,
+        ))
+        // Once a post-drag layout frame job applies, confirmation is allowed.
+        assertTrue(canConfirmBorderAfterTiledDrag(
+            observedRect: clampedSettled,
+            layoutRect: slot,
+            settledRect: nil,
+            appliedAt: postDragAppliedAt,
+            dragEndedAt: t0,
+        ))
+    }
+
+    @Test func floatingThreeFingerDragSettlePolicy() {
+        assertTrue(DragSettlePolicy.shouldSettleWhileButtonHeld(
+            isFloating: true,
+            isLikelyThreeFingerDrag: true,
+            isThreeFingerDragEnabled: true,
+        ))
+        // Never restore border mid-drag on a tiled window before snap layout runs.
+        assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
+            isFloating: false,
+            isLikelyThreeFingerDrag: true,
+            isThreeFingerDragEnabled: true,
+        ))
+        // Never restore mid-drag while the user physically holds a mouse button.
+        assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
+            isFloating: true,
+            isLikelyThreeFingerDrag: false,
+            isThreeFingerDragEnabled: true,
+        ))
+        assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
+            isFloating: true,
+            isLikelyThreeFingerDrag: true,
+            isThreeFingerDragEnabled: false,
+        ))
+    }
+
+    @Test func settlingCheckScheduleProbesPromptlyThenConfirmsClamps() {
+        let anchor = ContinuousClock.now
+        let appliedAt = anchor
+        // Fast post-apply probes catch normal 1–3 frame WindowServer commits without waiting 80 ms.
+        for (idx, delay) in SettlingCheckSchedule.postApplyProbeDelays.enumerated() {
+            assertEquals(
+                SettlingCheckSchedule.nextDeadline(probeIndex: idx, anchor: anchor, appliedAt: appliedAt, now: anchor),
+                anchor + delay,
+            )
+        }
+        // Clamped tiles jump straight to the 100 ms grace boundary instead of waiting for the 230 ms check.
+        assertEquals(
+            SettlingCheckSchedule.nextDeadline(
+                probeIndex: SettlingCheckSchedule.postApplyProbeDelays.count,
+                anchor: anchor,
+                appliedAt: appliedAt,
+                now: anchor + .milliseconds(45),
+            ),
+            appliedAt + SettlingCheckSchedule.clampConfirmationDelay,
+        )
+        assertEquals(
+            SettlingCheckSchedule.nextDeadline(
+                probeIndex: SettlingCheckSchedule.postApplyProbeDelays.count,
+                anchor: anchor,
+                appliedAt: appliedAt,
+                now: appliedAt + SettlingCheckSchedule.clampConfirmationDelay,
+            ),
+            nil,
+        )
+        // If the frame already applied 98 ms ago, cap the first probe at the clamp boundary.
+        let earlierApplied = anchor - .milliseconds(98)
+        assertEquals(
+            SettlingCheckSchedule.nextDeadline(probeIndex: 0, anchor: anchor, appliedAt: earlierApplied, now: anchor),
+            earlierApplied + SettlingCheckSchedule.clampConfirmationDelay,
+        )
+    }
+
     @Test func popupAppearingBetweenActivationAndFirstRaise() {
         let checks = borderCheckTimes(immediately: true, floating: true)
         for ms in 1 ... 79 {

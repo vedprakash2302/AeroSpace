@@ -59,7 +59,7 @@ extension Rect {
 }
 
 // Border work must never queue ahead of a session waiting for frame checks.
-private let visibilityQueue = DispatchQueue(label: "Aeroman.windowVisibility", qos: .userInitiated)
+private let visibilityQueue = DispatchQueue(label: "Aeroman.windowVisibility", qos: .userInteractive)
 
 /// A nil batch means the desktop is temporarily scaled, not that any window disappeared. For geometry we
 /// don't already know, read the Dock cover and windows in *one* WindowServer list so they describe the same

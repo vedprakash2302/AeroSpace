@@ -27,10 +27,13 @@ func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _ refcon: Unsaf
 /// Returns true if a drag ended, and a refresh that lays the windows out right away was scheduled for it
 @MainActor
 @discardableResult
-func resetManipulatedWithMouseIfPossible() async throws -> Bool {
+func resetManipulatedWithMouseIfPossible(onlyIfPriorToPressGeneration activePressGeneration: UInt64? = nil) async throws -> Bool {
+    if let activePressGeneration, manipulatedWithMousePressGeneration == activePressGeneration {
+        return false
+    }
     stopLimitingResizeWithMouse()
     guard currentlyManipulatedWithMouseWindowId != nil else { return false }
-    currentlyManipulatedWithMouseWindowId = nil
+    clearManipulatedWithMouse()
     for workspace in Workspace.all {
         workspace.resetResizeWeightBeforeResizeRecursive()
     }
@@ -48,12 +51,15 @@ private func resizeWithMouse(_ window: Window) async throws { // todo cover with
         case .floatingWindowsContainer:
             // Nothing to do. Known to be dragged, the app isn't asked about the focus for every step of the resize: e.g.
             // WhatsApp is slow to answer while its window is resized, and resizes in jumps meanwhile
-            if isLeftMouseButtonDown { currentlyManipulatedWithMouseWindowId = window.windowId }
+            if isLeftMouseButtonDown { markManipulatedWithMouse(window.windowId) }
         case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer, .macosPopupWindowsContainer, .macosHiddenAppsWindowsContainer:
             return // Nothing to do for unconventional windows
         case .tilingContainer:
             // The mouse button went up meanwhile. currentlyManipulatedWithMouseWindowId would stay set otherwise
+            let pressGen = currentMousePressGeneration()
             guard isLeftMouseButtonDown, let rect = try await window.getQuickRect(.cancellable) else { return }
+            // Revalidate after suspension so a mouse-up that happened during `getQuickRect` cannot be overwritten.
+            guard isLeftMouseButtonDown, currentMousePressGeneration() == pressGen else { return }
             guard let lastAppliedLayoutRect = window.lastAppliedLayoutPhysicalRect else { return }
             // Only the dragged window's minimum can go down, to the size the app shows. Windows that shrink because it grows
             // keep theirs, so that they stay on the screen
@@ -88,7 +94,7 @@ private func resizeWithMouse(_ window: Window) async throws { // todo cover with
                     }
                 }
             }
-            currentlyManipulatedWithMouseWindowId = window.windowId
+            markManipulatedWithMouse(window.windowId, pressGeneration: pressGen)
     }
 }
 

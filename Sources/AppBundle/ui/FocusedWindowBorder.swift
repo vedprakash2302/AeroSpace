@@ -38,19 +38,53 @@ final class FocusedWindowBorder {
         window.isReleasedWhenClosed = false
         window.level = .normal
         window.collectionBehavior = [.transient, .ignoresCycle, .fullScreenNone]
+        window.alphaValue = 0
         window.contentView = borderView
         return window
     }()
     private let borderView = BorderView()
     private var lastState: FocusedBorderState? = nil
+    /// Whether `window` is currently ordered in WindowServer (possibly invisible at alpha 0 during a drag or brief transition).
+    private var isWindowOrdered = false
+    private var idleOrderOutJob: Task<Void, Never>? = nil
     private var targetRect: Rect?
     private weak var target: MacWindow?
     private weak var draggedTarget: MacWindow?
+    private var draggedTargetGeneration: UInt64? = nil
+    private var activeDrag: ActiveDrag? = nil
+    /// Last release generation handled by `dragEnded`, deduplicating tap + AppKit global monitor deliveries.
+    private var lastEndedUpGeneration: UInt64? = nil
+    /// Bounded window after a tiled drag ends before AX/layout snaps the tile back into its slot.
+    private var pendingTiledSnap: PendingTiledSnap? = nil
+    /// True when a floating three-finger drag stopped moving and the border was restored before macOS's ~660 ms delayed mouse-up.
+    private var settledDuringDrag = false
+    private var lastDragActivityAt: ContinuousClock.Instant = .now
+    private var dragSettleJob: Task<Void, Never>? = nil
     private var confirmed: (layout: Rect?, rect: Rect)?
+    /// Single source of truth for zero-IPC popup gesture sizing on mouse-down; invalidated on resize/hide.
+    private var confirmedSizeCache: (windowId: OpaqueWindowId, size: CGSize)? = nil
     /// The focused window may have been raised since the border was ordered, leaving the border behind other windows.
     /// See: invalidateOrder
     private var orderInvalidated = false
     private var reorderJob: Task<Void, Never>? = nil
+    private let moveWakeSignal = AwaitableSignal()
+    private var moveWakeGeneration: UInt64 = 0
+
+    private struct ActiveDrag {
+        let generation: UInt64
+        let startPoint: CGPoint
+        let gestureWindowDrag: Bool
+        let isLikelyThreeFingerDrag: Bool
+        /// Target already evaluated against a live `targetRect` when `dragBegan` ran; never re-evaluated during text selection.
+        let evaluatedTargetWindowId: OpaqueWindowId?
+    }
+
+    private struct PendingTiledSnap {
+        let windowId: OpaqueWindowId
+        let startedAt: ContinuousClock.Instant
+        let suppressUntil: ContinuousClock.Instant
+        let confirmUntil: ContinuousClock.Instant
+    }
 
     private init() {}
 
@@ -59,56 +93,307 @@ final class FocusedWindowBorder {
         orderInvalidated = false
         reorderJob?.cancel()
         reorderJob = nil
-        withdraw()
+        dragSettleJob?.cancel()
+        dragSettleJob = nil
+        settledDuringDrag = false
+        confirmedSizeCache = nil
+        clearNotifyMainOnNextDrag()
+        withdraw(keepOrdered: false)
+    }
+
+    /// Clear drag-suppression state when AeroSpace is disabled mid-drag.
+    func resetDragState() {
+        draggedTarget = nil
+        draggedTargetGeneration = nil
+        activeDrag = nil
+        pendingTiledSnap = nil
+        settledDuringDrag = false
+        dragSettleJob?.cancel()
+        dragSettleJob = nil
+        clearNotifyMainOnNextDrag()
+    }
+
+    /// Hide while a drag is actively suppressing the border. Keeps the window ordered at alpha 0 so macOS 26 does not
+    /// pay the 7–60 ms `orderOut` + `UIIntelligenceSupport`/`CoreSpotlight` XPC churn and 34 ms WindowServer re-realization.
+    fileprivate func hideForDrag() {
+        target = nil
+        orderInvalidated = false
+        reorderJob?.cancel()
+        reorderJob = nil
+        withdraw(keepOrdered: true)
+    }
+
+    /// Called when an eligible focused window is already being manipulated (e.g. an unfocused floating window whose
+    /// `AXMoved` arrived before it became `target`), ensuring drag ownership and 3-finger settle are established.
+    fileprivate func suppressForDrag(_ window: MacWindow) {
+        if draggedTarget !== window {
+            draggedTarget = window
+            draggedTargetGeneration = currentMousePressGeneration()
+            settledDuringDrag = false
+            clearNotifyMainOnNextDrag()
+            lastDragActivityAt = .now
+        }
+        hideForDrag()
+        scheduleDragSettleIfEligible(for: window)
     }
 
     func hide(ifTarget window: Window) {
-        if draggedTarget === window { draggedTarget = nil }
-        if target === window { hide() }
+        if confirmedSizeCache?.windowId == window.windowId { confirmedSizeCache = nil }
+        if pendingTiledSnap?.windowId == window.windowId { pendingTiledSnap = nil }
+        let wasDragged = draggedTarget === window
+        if wasDragged {
+            draggedTarget = nil
+            draggedTargetGeneration = nil
+            settledDuringDrag = false
+            dragSettleJob?.cancel()
+            dragSettleJob = nil
+            clearNotifyMainOnNextDrag()
+        }
+        if target === window || (wasDragged && target == nil) { hide() }
+    }
+
+    func confirmedSize(for window: Window) -> CGSize? {
+        guard let cached = confirmedSizeCache, cached.windowId == window.windowId else { return nil }
+        if let macWindow = window as? MacWindow, macWindow.macApp.hasPendingFrameChange(macWindow.windowId) { return nil }
+        return cached.size
+    }
+
+    func invalidateConfirmedSize(for window: Window) {
+        if confirmedSizeCache?.windowId == window.windowId { confirmedSizeCache = nil }
     }
 
     /// The pointer starts moving well before many apps send AXMoved. Use the displayed frame, not an AX query, for
-    /// title bars and resize handles. The AX notification also covers apps with custom drag regions.
-    func dragBegan(at point: CGPoint) {
-        guard let target, let targetRect, isBorderDragStart(point, frame: targetRect) else { return }
+    /// title bars, resize handles, and `NSWindowShouldDragOnGesture` (`Cmd+Ctrl+Drag`). The AX notification also
+    /// covers apps with custom drag regions.
+    func dragBegan(_ gesture: MouseDragGesture) {
+        // Clean up any leftover state from an earlier drag whose release was superseded by this new press.
+        dragSettleJob?.cancel()
+        dragSettleJob = nil
+        settledDuringDrag = false
+        pendingTiledSnap = nil
+        clearNotifyMainOnNextDrag()
+        if draggedTargetGeneration != gesture.generation {
+            draggedTarget = nil
+            draggedTargetGeneration = nil
+        }
+
+        let resolvedGestureDrag = gesture.hasWindowDragModifiers && isWindowDragOnGestureEnabled()
+        let evaluatedTargetWindowId = targetRect != nil ? target?.windowId : nil
+        activeDrag = ActiveDrag(
+            generation: gesture.generation,
+            startPoint: gesture.startPoint,
+            gestureWindowDrag: resolvedGestureDrag,
+            isLikelyThreeFingerDrag: gesture.isLikelyThreeFingerDrag,
+            evaluatedTargetWindowId: evaluatedTargetWindowId,
+        )
+        lastDragActivityAt = .now
+        if let draggedTarget {
+            scheduleDragSettleIfEligible(for: draggedTarget)
+            return
+        }
+        guard let target, let frame = targetRect ?? target.fastBorderRect ?? target.borderLayoutRect else { return }
+        guard isBorderDragStart(gesture.startPoint, frame: frame, gestureWindowDrag: resolvedGestureDrag) else { return }
         dragged(target)
     }
 
+    /// A floating three-finger drag resumed after settling quietly: re-hide in the same display frame.
+    func dragResumed(generation: UInt64) {
+        guard let activeDrag, activeDrag.generation == generation,
+              let window = draggedTarget, settledDuringDrag
+        else { return }
+        settledDuringDrag = false
+        lastDragActivityAt = .now
+        window.borderVisibility.invalidate()
+        hideForDrag()
+        scheduleDragSettleIfEligible(for: window)
+    }
+
     func dragged(_ window: Window) {
-        guard let target, target === window else { return }
-        draggedTarget = target
-        target.borderVisibility.invalidate()
-        hide()
+        lastDragActivityAt = .now
+        guard let macWindow = window as? MacWindow else { return }
+        if draggedTarget === macWindow {
+            if settledDuringDrag {
+                settledDuringDrag = false
+                clearNotifyMainOnNextDrag()
+                macWindow.borderVisibility.invalidate()
+                hideForDrag()
+                scheduleDragSettleIfEligible(for: macWindow)
+            } else if dragSettleJob == nil {
+                scheduleDragSettleIfEligible(for: macWindow)
+            }
+            return
+        }
+        guard target === macWindow || globalFocus.windowOrNil === macWindow || currentlyManipulatedWithMouseWindowId == macWindow.windowId else {
+            return
+        }
+        draggedTarget = macWindow
+        draggedTargetGeneration = activeDrag?.generation ?? currentMousePressGeneration()
+        settledDuringDrag = false
+        pendingTiledSnap = nil
+        clearNotifyMainOnNextDrag()
+        macWindow.borderVisibility.invalidate()
+        hideForDrag()
+        scheduleDragSettleIfEligible(for: macWindow)
     }
 
     func isBeingDragged(_ window: Window) -> Bool {
-        (draggedTarget === window || currentlyManipulatedWithMouseWindowId == window.windowId) && isLeftMouseButtonDown
+        if settledDuringDrag && draggedTarget === window { return false }
+        // Bounded suppression while waiting for AppKit's global `.leftMouseUp` to run `resetManipulatedWithMouseIfPossible()`.
+        if !window.isFloating,
+           let snap = pendingTiledSnap,
+           snap.windowId == window.windowId,
+           currentlyManipulatedWithMouseWindowId == window.windowId,
+           ContinuousClock.now < snap.suppressUntil
+        {
+            return true
+        }
+        return (draggedTarget === window || currentlyManipulatedWithMouseWindowId == window.windowId) && isLeftMouseButtonDown
     }
 
     /// Start the geometry read at mouse-up, in parallel with the drag-end layout. Never reuse the pre-drag slot.
-    func dragEnded() {
-        defer { draggedTarget = nil }
+    func dragEnded(upGeneration: UInt64? = nil) {
+        let currentGen = currentMousePressGeneration()
+        if let upGeneration {
+            guard currentGen == upGeneration else { return }
+            lastEndedUpGeneration = upGeneration
+        } else {
+            // A delayed AppKit global mouse-up from an earlier drag must never cancel a newer active press or
+            // duplicate a release already handled by the event tap.
+            if isLeftMouseButtonDown { return }
+            if let lastEndedUpGeneration, lastEndedUpGeneration == currentGen { return }
+            lastEndedUpGeneration = currentGen
+        }
+
+        let previousDraggedTarget = draggedTarget
+        let wasSettled = settledDuringDrag
+        draggedTarget = nil
+        draggedTargetGeneration = nil
+        activeDrag = nil
+        settledDuringDrag = false
+        dragSettleJob?.cancel()
+        dragSettleJob = nil
+        clearNotifyMainOnNextDrag()
+
+        // If a floating three-finger drag already settled cleanly, verify in place without flashing the border off.
+        if wasSettled, let current = target, current === previousDraggedTarget, lastState != nil {
+            if let (focused, id) = focusedBorderTarget(config.focusedBorder), focused === current {
+                verify(current, nativeId: id, immediately: true, afterDrag: true)
+            } else {
+                hide()
+            }
+            return
+        }
+
         // A refresh may already have hidden the border while the button was down, before the first drag event.
-        guard target == nil, draggedTarget != nil || currentlyManipulatedWithMouseWindowId != nil,
-              let (current, id) = focusedBorderTarget(config.focusedBorder),
-              current === draggedTarget || current.windowId == currentlyManipulatedWithMouseWindowId
-        else { return }
-        current.borderVisibility.invalidate()
+        guard target == nil, previousDraggedTarget != nil || currentlyManipulatedWithMouseWindowId != nil else {
+            if lastState == nil && isWindowOrdered { withdraw(keepOrdered: false) }
+            return
+        }
+        let now = ContinuousClock.now
         // The drag-end pre-layout snaps a tile into its slot. Don't flash its free-drag frame first.
-        if !current.isFloating, current.windowId == currentlyManipulatedWithMouseWindowId { return }
-        update(current, nativeId: id)
+        if let manipulatedId = currentlyManipulatedWithMouseWindowId,
+           let focused = globalFocus.windowOrNil as? MacWindow,
+           !focused.isFloating, focused.windowId == manipulatedId
+        {
+            pendingTiledSnap = PendingTiledSnap(
+                windowId: focused.windowId,
+                startedAt: now,
+                suppressUntil: now + .milliseconds(150),
+                confirmUntil: now + .milliseconds(500),
+            )
+            return
+        }
+        guard let (current, id) = focusedBorderTarget(config.focusedBorder),
+              current === previousDraggedTarget || current.windowId == currentlyManipulatedWithMouseWindowId
+        else {
+            if lastState == nil && isWindowOrdered { withdraw(keepOrdered: false) }
+            return
+        }
+        // For a short tiled drag released before AX set `currentlyManipulatedWithMouseWindowId`, still guard against
+        // confirming an unsnapped free-drag frame against a stale pre-drag `appliedAt`.
+        if !current.isFloating {
+            pendingTiledSnap = PendingTiledSnap(
+                windowId: current.windowId,
+                startedAt: now,
+                suppressUntil: now,
+                confirmUntil: now + .milliseconds(500),
+            )
+        }
+        current.borderVisibility.invalidate()
+        update(current, nativeId: id, afterDrag: true)
     }
 
     func hideUnlessOwned(by pid: pid_t) {
         if let target, target.app.pid != pid { hide() }
     }
 
-    private func withdraw() {
+    private func withdraw(keepOrdered: Bool) {
         confirmed = nil
         targetRect = nil
-        if lastState == nil { return }
+        let wasVisible = lastState != nil
         lastState = nil
+        guard isWindowOrdered else { return }
+        if !keepOrdered {
+            orderOutWindow()
+            return
+        }
+        if wasVisible {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            borderView.layer?.isHidden = true
+            CATransaction.commit()
+            window.alphaValue = 0
+            CATransaction.flush()
+        }
+        scheduleIdleOrderOutIfNeeded()
+    }
+
+    private func orderOutWindow() {
+        idleOrderOutJob?.cancel()
+        idleOrderOutJob = nil
+        confirmed = nil
+        targetRect = nil
+        lastState = nil
+        guard isWindowOrdered else { return }
+        isWindowOrdered = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        borderView.layer?.isHidden = true
+        CATransaction.commit()
+        window.alphaValue = 0
         window.orderOut(nil)
+        CATransaction.flush()
+    }
+
+    private func scheduleIdleOrderOutIfNeeded() {
+        idleOrderOutJob?.cancel()
+        idleOrderOutJob = nil
+        // Never order out while a drag is actively suppressing the border.
+        guard draggedTarget == nil, currentlyManipulatedWithMouseWindowId == nil else { return }
+        idleOrderOutJob = Task.startUnstructured { @MainActor in
+            defer { if !Task.isCancelled { self.idleOrderOutJob = nil } }
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, self.lastState == nil, self.isWindowOrdered,
+                  self.draggedTarget == nil, currentlyManipulatedWithMouseWindowId == nil
+            else { return }
+            self.orderOutWindow()
+        }
+    }
+
+    private func scheduleDragSettleIfEligible(for window: MacWindow) {
+        guard let activeDrag,
+              DragSettlePolicy.shouldSettleWhileButtonHeld(
+                  isFloating: window.isFloating,
+                  isLikelyThreeFingerDrag: activeDrag.isLikelyThreeFingerDrag,
+                  isThreeFingerDragEnabled: isThreeFingerDragEnabled(),
+              )
+        else { return }
+        scheduleDragSettle(for: window, generation: activeDrag.generation)
+    }
+
+    private func signalMoveWake() {
+        moveWakeGeneration &+= 1
+        moveWakeSignal.signal()
     }
 
     /// The next update orders the border below the window again, even if nothing else changed. E.g. macOS raises the
@@ -121,19 +406,33 @@ final class FocusedWindowBorder {
     func restored(_ window: MacWindow, rect: Rect) {
         guard target === window, let (current, id) = focusedBorderTarget(config.focusedBorder), current === window else { return }
         confirmed = (window.borderLayoutRect, rect)
+        confirmedSizeCache = (window.windowId, rect.size)
         show(around: rect, belowNativeWindowId: id, floating: window.isFloating)
         orderInvalidated = false
         verify(window, nativeId: id, immediately: false)
     }
 
-    /// An AX move may arrive after even the last restore check. Moves matching our own frame don't trigger a refresh.
+    /// An AX move may arrive while a border check is sleeping or after the last restore check.
+    /// Moves matching our own frame don't trigger a refresh.
     func movedWhileWaiting(_ window: MacWindow) {
-        guard target === window, window.cornerRestore == nil, reorderJob == nil,
-              let (current, id) = focusedBorderTarget(config.focusedBorder), current === window else { return }
+        guard target === window, window.cornerRestore == nil else { return }
+        if reorderJob != nil {
+            if lastState == nil { signalMoveWake() }
+            return
+        }
+        guard let (current, id) = focusedBorderTarget(config.focusedBorder), current === window else { return }
         verify(window, nativeId: id, immediately: true)
     }
 
-    fileprivate func update(_ window: MacWindow, nativeId: CGWindowID) {
+    private func matchesActiveDrag(for window: MacWindow, liveRect: Rect) -> Bool {
+        guard let activeDrag, draggedTarget == nil,
+              activeDrag.evaluatedTargetWindowId != window.windowId,
+              isLeftMouseButtonDown, currentMousePressGeneration() == activeDrag.generation
+        else { return false }
+        return isBorderDragStart(activeDrag.startPoint, frame: liveRect, gestureWindowDrag: activeDrag.gestureWindowDrag)
+    }
+
+    fileprivate func update(_ window: MacWindow, nativeId: CGWindowID, afterDrag: Bool = false) {
         let changed = target !== window
         if changed {
             reorderJob?.cancel()
@@ -145,7 +444,7 @@ final class FocusedWindowBorder {
         if let restore = window.cornerRestore {
             // A cancelled layout may have queued the frame and never reached the batch at the end of the session.
             if !restore.started { CornerRestore.verify([window]) }
-            withdraw()
+            withdraw(keepOrdered: true)
             return
         }
         let layout = window.borderLayoutRect
@@ -158,12 +457,12 @@ final class FocusedWindowBorder {
             // using it again: e.g. AXMainWindowChanged may arrive before AXUIElementDestroyed.
             if changed || !orderInvalidated { show(around: rect, belowNativeWindowId: nativeId, floating: window.isFloating) }
         } else if changed || window.borderVisibility != .visible {
-            withdraw()
+            withdraw(keepOrdered: true)
         }
         // Activation, unhide and AX focus events often land together. Don't cancel an in-flight first sample for
         // the same window: its first successful presentation always orders the border anyway.
         if changed || (orderInvalidated && lastState != nil) || (reorderJob == nil && (needsSample || orderInvalidated)) {
-            verify(window, nativeId: nativeId, immediately: needsSample || orderInvalidated)
+            verify(window, nativeId: nativeId, immediately: needsSample || orderInvalidated, afterDrag: afterDrag)
         } else if reorderJob == nil, previous?.frame != lastState?.frame {
             // A resize alone doesn't raise the window. Check for e.g. a clamped size once, without reordering it.
             verify(window, nativeId: nativeId, immediately: false, resizeOnly: true)
@@ -186,27 +485,106 @@ final class FocusedWindowBorder {
             width: bounds.width,
             height: bounds.height,
         )
+        let needsReveal = lastState == nil || !isWindowOrdered || window.alphaValue < 1
         let state = FocusedBorderState(frame: frame, color: color, width: cfg.width, radius: cfg.radius,
                                        belowNativeWindowId: belowNativeWindowId, drawAbove: geometry.drawAbove)
-        let changes = FocusedBorderChanges(from: lastState, to: state, orderInvalidated: reorder)
+        let changes = FocusedBorderChanges(from: needsReveal ? nil : lastState, to: state, orderInvalidated: reorder)
         if changes.isEmpty { return }
+        idleOrderOutJob?.cancel()
+        idleOrderOutJob = nil
         lastState = state
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
         if changes.contains(.style) {
             borderView.setStyle(color: color.nsColor.cgColor, width: width, radius: CGFloat(cfg.radius))
         }
         // The content view follows the size of the window, and its layer follows the size of the view
         if changes.contains(.frame) { window.setFrame(frame, display: false) }
         window.order(geometry.drawAbove ? .above : .below, relativeTo: Int(belowNativeWindowId))
+        borderView.layer?.isHidden = false
+        CATransaction.commit()
+        if needsReveal {
+            // Flush geometry/layer changes while alpha is 0 so an old frame can never flash before revealing.
+            CATransaction.flush()
+            window.alphaValue = 1
+        }
+        isWindowOrdered = true
+        CATransaction.flush()
+    }
+
+    private func scheduleDragSettle(for window: MacWindow, generation: UInt64) {
+        dragSettleJob?.cancel()
+        dragSettleJob = Task.startUnstructured { @MainActor in
+            defer { if !Task.isCancelled { self.dragSettleJob = nil } }
+            while !Task.isCancelled {
+                guard self.activeDrag?.generation == generation,
+                      currentMousePressGeneration() == generation,
+                      self.draggedTarget === window,
+                      window.isFloating,
+                      self.lastState == nil
+                else { return }
+                let lastInput = latestMouseDragTimestamp(forGeneration: generation)
+                let lastActivity = maxInstant(self.lastDragActivityAt, lastInput)
+                let deadline = lastActivity + DragSettlePolicy.quietInterval
+                if ContinuousClock.now < deadline {
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                    continue
+                }
+                await self.restoreSettledFloatingDrag(window, generation: generation, quietSince: lastActivity)
+                return
+            }
+        }
+    }
+
+    private func restoreSettledFloatingDrag(_ window: MacWindow, generation: UInt64, quietSince: ContinuousClock.Instant) async {
+        guard let nativeId = window.macApp.nativeWindowId(of: window.windowId), nativeId != kCGNullWindowID else { return }
+        let sampledAt = ContinuousClock.now
+        let snapshots = await fetchWindowSnapshots([nativeId], expected: nil)
+        guard !Task.isCancelled,
+              activeDrag?.generation == generation,
+              currentMousePressGeneration() == generation,
+              draggedTarget === window,
+              window.isFloating,
+              lastState == nil
+        else { return }
+        let latestActivity = maxInstant(lastDragActivityAt, latestMouseDragTimestamp(forGeneration: generation))
+        if latestActivity > quietSince {
+            scheduleDragSettle(for: window, generation: generation)
+            return
+        }
+        guard let snapshots else {
+            withdraw(keepOrdered: false)
+            return
+        }
+        guard let snapshot = snapshots[nativeId],
+              snapshot.placement(for: window.app.pid, on: globalUnsortedMonitorInfos.map(\.visibleRect)) == .visible,
+              let (eligible, eligibleId) = eligibleBorderTarget(config.focusedBorder),
+              eligible === window, eligibleId == nativeId,
+              window.macApp.canConfirmBorder(window.windowId, rect: snapshot.rect, sampledAt: sampledAt)
+        else { return }
+        guard armNotifyMainOnNextDrag(forGeneration: generation, ifLastDragAtMost: quietSince) else {
+            scheduleDragSettle(for: window, generation: generation)
+            return
+        }
+        settledDuringDrag = true
+        target = window
+        confirmed = (window.borderLayoutRect, snapshot.rect)
+        confirmedSizeCache = (window.windowId, snapshot.rect.size)
+        window.borderVisibility = .visible
+        show(around: snapshot.rect, belowNativeWindowId: nativeId, floating: true, reorder: true)
     }
 
     /// Some apps raise themselves well after activation. Keep the retries tied to the target, not to a particular
     /// frame or style. A hide or target change cancels the job, including a WindowServer reply already in flight.
-    private func verify(_ window: MacWindow, nativeId: CGWindowID, immediately: Bool, resizeOnly: Bool = false) {
+    private func verify(
+        _ window: MacWindow,
+        nativeId: CGWindowID,
+        immediately: Bool,
+        resizeOnly: Bool = false,
+        afterDrag: Bool = false,
+    ) {
         reorderJob?.cancel()
-        let afterDrag = draggedTarget === window
+        let isAfterDrag = afterDrag || draggedTarget === window
         let start = ContinuousClock.now
         reorderJob = Task.startUnstructured { @MainActor in
             defer { if !Task.isCancelled { self.reorderJob = nil } }
@@ -217,7 +595,12 @@ final class FocusedWindowBorder {
                 if !shouldCheckBorder(at: delay, elapsed: start.duration(to: .now), hasBorder: self.lastState != nil) { continue }
                 if delay != .zero { try? await Task.sleep(until: start + delay, clock: .continuous) }
                 if Task.isCancelled { return }
-                result = await self.check(window, nativeId: nativeId, reorder: !resizeOnly, afterDrag: afterDrag)
+                result = await self.check(window, nativeId: nativeId, reorder: !resizeOnly, afterDrag: isAfterDrag)
+                if Task.isCancelled { return }
+                if delay == .zero, result == .settling, self.lastState == nil {
+                    result = await self.settlePendingFrame(window, nativeId: nativeId, reorder: !resizeOnly, afterDrag: isAfterDrag)
+                    if Task.isCancelled { return }
+                }
             }
             // Only a conflict at the last deadline needs follow-up. Sleep off the session path, and only
             // while the same target owns the job. Ordinary focus changes and resizes do no extra work.
@@ -241,34 +624,195 @@ final class FocusedWindowBorder {
         }
     }
 
+    /// Wake immediately on whichever arrives first: `setAxFrame` completion, `AXMoved`/`AXResized`, or bounded probes.
+    private func settlePendingFrame(
+        _ window: MacWindow,
+        nativeId: CGWindowID,
+        reorder: Bool,
+        afterDrag: Bool,
+    ) async -> BorderCheck {
+        var result = BorderCheck.settling
+        var wasPending = window.macApp.isFramePending(window.windowId)
+        let frameWatcher: Task<Void, Never>? = wasPending
+            ? Task.startUnstructured { @MainActor in
+                await MacApp.waitForFrames(of: [window], timeout: SettlingCheckSchedule.maxFrameWait)
+                if !Task.isCancelled { self.signalMoveWake() }
+            }
+            : nil
+        defer { frameWatcher?.cancel() }
+
+        var anchor = ContinuousClock.now
+        var probeIndex = 0
+        let overallDeadline = anchor + SettlingCheckSchedule.maxFrameWait
+        while !Task.isCancelled, result == .settling, lastState == nil {
+            let isPendingNow = window.macApp.isFramePending(window.windowId)
+            if wasPending && !isPendingNow {
+                // Frame job just finished: restart post-apply probe offsets from completion.
+                wasPending = false
+                anchor = ContinuousClock.now
+                probeIndex = 0
+            }
+            let appliedAt = window.macApp.frameAppliedAt(window.windowId)
+            let now = ContinuousClock.now
+            let deadline: ContinuousClock.Instant? = if isPendingNow {
+                now < overallDeadline ? min(now + .milliseconds(16), overallDeadline) : nil
+            } else {
+                SettlingCheckSchedule.nextDeadline(
+                    probeIndex: probeIndex,
+                    anchor: anchor,
+                    appliedAt: appliedAt,
+                    now: now,
+                )
+            }
+            guard let deadline else { break }
+            if !isPendingNow { probeIndex += 1 }
+            let generationBeforeWait = moveWakeGeneration
+            let timeout = max(.zero, now.duration(to: deadline))
+            if timeout > .zero {
+                await moveWakeSignal.wait(
+                    until: { self.moveWakeGeneration != generationBeforeWait || self.lastState != nil },
+                    timeout: timeout,
+                )
+            }
+            if Task.isCancelled || lastState != nil { return .complete }
+            result = await check(window, nativeId: nativeId, reorder: reorder, afterDrag: afterDrag)
+        }
+        return result
+    }
+
     private enum BorderCheck { case complete, settling, overview }
 
     private func check(_ window: MacWindow, nativeId: CGWindowID, reorder: Bool, afterDrag: Bool = false) async -> BorderCheck {
         let layout = window.borderLayoutRect
         let frame = lastState?.frame
         let sampledAt = ContinuousClock.now
-        // The pre-drag layout is known to be stale. Go straight to the scaled-window-safe read on drop.
-        let snapshots = await fetchWindowSnapshots([nativeId], expected: targetRect ?? (afterDrag ? nil : layout))
+        // The pre-drag layout is known to be stale for floating windows. For snapped tiles, `layout` is the new slot.
+        let expected: Rect? = targetRect ?? (afterDrag && window.isFloating ? nil : layout)
+        let snapshots = await fetchWindowSnapshots([nativeId], expected: expected)
         guard !Task.isCancelled, target === window else { return .complete }
         guard let (current, id) = focusedBorderTarget(config.focusedBorder), current === window, id == nativeId else {
-            hide()
+            if let focused = eligibleBorderTarget(config.focusedBorder)?.0, isBeingDragged(focused) {
+                suppressForDrag(focused)
+            } else {
+                hide()
+            }
             return .complete
         }
-        guard let snapshots else { return .overview }
+        guard let snapshots else {
+            withdraw(keepOrdered: false)
+            return .overview
+        }
         guard lastState?.frame == frame else { return .settling }
         guard let snapshot = snapshots[nativeId], snapshot.placement(for: window.app.pid, on: globalUnsortedMonitorInfos.map(\.visibleRect)) == .visible else {
             window.borderVisibility.invalidate()
-            withdraw()
+            withdraw(keepOrdered: false)
+            return .complete
+        }
+        if matchesActiveDrag(for: window, liveRect: snapshot.rect) {
+            dragged(window)
             return .complete
         }
         // The layout running alongside a drop can have learned this exact frame while the read was in flight.
         let latest = window.borderLayoutRect
         guard (latest == layout || latest == snapshot.rect),
               window.macApp.canConfirmBorder(window.windowId, rect: snapshot.rect, sampledAt: sampledAt) else { return .settling }
+        if let snap = pendingTiledSnap, snap.windowId == window.windowId {
+            if sampledAt < snap.confirmUntil {
+                guard canConfirmBorderAfterTiledDrag(
+                    observedRect: snapshot.rect,
+                    layoutRect: latest,
+                    settledRect: window.macApp.settledRect(window.windowId),
+                    appliedAt: window.macApp.frameAppliedAt(window.windowId),
+                    dragEndedAt: snap.startedAt,
+                ) else { return .settling }
+            }
+            pendingTiledSnap = nil
+        }
         confirmed = (latest, snapshot.rect)
+        confirmedSizeCache = (window.windowId, snapshot.rect.size)
         window.borderVisibility = .visible
         show(around: snapshot.rect, belowNativeWindowId: nativeId, floating: window.isFloating, reorder: reorder)
         return .complete
+    }
+}
+
+/// Prevent a short tiled drag (released before AX registers manipulation) from flashing a border around the
+/// unsnapped free-drag rect when `MacApp.canConfirmBorder` would otherwise accept a stale pre-drag `appliedAt`.
+func canConfirmBorderAfterTiledDrag(
+    observedRect: Rect,
+    layoutRect: Rect?,
+    settledRect: Rect?,
+    appliedAt: ContinuousClock.Instant?,
+    dragEndedAt: ContinuousClock.Instant,
+) -> Bool {
+    if let layoutRect, observedRect == layoutRect { return true }
+    if let settledRect, observedRect == settledRect { return true }
+    if let appliedAt, appliedAt >= dragEndedAt { return true }
+    return false
+}
+
+private func maxInstant(_ a: ContinuousClock.Instant, _ b: ContinuousClock.Instant?) -> ContinuousClock.Instant {
+    guard let b else { return a }
+    return b > a ? b : a
+}
+
+private func isWindowDragOnGestureEnabled() -> Bool {
+    CFPreferencesCopyValue(
+        "NSWindowShouldDragOnGesture" as CFString,
+        kCFPreferencesAnyApplication,
+        kCFPreferencesCurrentUser,
+        kCFPreferencesAnyHost,
+    ) as? Bool == true
+}
+
+private func isThreeFingerDragEnabled() -> Bool {
+    CFPreferencesCopyAppValue("TrackpadThreeFingerDrag" as CFString, "com.apple.AppleMultitouchTrackpad" as CFString) as? Bool == true ||
+        CFPreferencesCopyAppValue("TrackpadThreeFingerDrag" as CFString, "com.apple.driver.AppleBluetoothMultitouch.trackpad" as CFString) as? Bool == true
+}
+
+/// While macOS's Three-Finger Drag holds `leftMouseDown` for ~660 ms after fingers lift, restore a floating window's
+/// border once drag input and AX geometry notifications have been quiet.
+enum DragSettlePolicy {
+    static let quietInterval: Duration = .milliseconds(100)
+    static let maxThreeFingerFirstDragDeltaNs: UInt64 = 3_000_000
+
+    static func shouldSettleWhileButtonHeld(
+        isFloating: Bool,
+        isLikelyThreeFingerDrag: Bool,
+        isThreeFingerDragEnabled: Bool,
+    ) -> Bool {
+        isFloating && isLikelyThreeFingerDrag && isThreeFingerDragEnabled
+    }
+}
+
+/// Bounded probe offsets after a frame job applies (or when an unverified tile is still settling),
+/// before falling back to the 100 ms clamp grace period.
+enum SettlingCheckSchedule {
+    static let postApplyProbeDelays: [Duration] = [
+        .milliseconds(8),
+        .milliseconds(16),
+        .milliseconds(24),
+        .milliseconds(40),
+    ]
+    static let clampConfirmationDelay: Duration = .milliseconds(102)
+    static let maxFrameWait: Duration = .milliseconds(250)
+
+    static func nextDeadline(
+        probeIndex: Int,
+        anchor: ContinuousClock.Instant,
+        appliedAt: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant,
+    ) -> ContinuousClock.Instant? {
+        if probeIndex < postApplyProbeDelays.count {
+            let probe = anchor + postApplyProbeDelays[probeIndex]
+            if let appliedAt {
+                return min(probe, appliedAt + clampConfirmationDelay)
+            }
+            return probe
+        }
+        guard let appliedAt else { return nil }
+        let clampDeadline = appliedAt + clampConfirmationDelay
+        return now < clampDeadline ? clampDeadline : nil
     }
 }
 
@@ -289,10 +833,18 @@ private extension MacWindow {
 }
 
 /// Mac apps often combine a toolbar and title bar. Leave content selection and dragging files alone.
-func isBorderDragStart(_ point: CGPoint, frame: Rect) -> Bool {
+/// When macOS's `NSWindowShouldDragOnGesture` (`Cmd+Ctrl+Drag`) is active, dragging anywhere inside the
+/// window moves it.
+func isBorderDragStart(_ point: CGPoint, frame: Rect, gestureWindowDrag: Bool = false) -> Bool {
     let edge: CGFloat = 12
     guard point.x >= frame.minX - edge, point.x <= frame.maxX + edge,
           point.y >= frame.minY - edge, point.y <= frame.maxY + edge else { return false }
+    if gestureWindowDrag,
+       point.x >= frame.minX, point.x <= frame.maxX,
+       point.y >= frame.minY, point.y <= frame.maxY
+    {
+        return true
+    }
     return point.y <= frame.minY + 64 || point.y >= frame.maxY - edge ||
         point.x <= frame.minX + edge || point.x >= frame.maxX - edge
 }
@@ -385,7 +937,11 @@ private final class BorderView: NSView {
     let target = focusedBorderTarget(cfg)
     signposter.endInterval("borderStatusCheck", statusState)
     guard let (window, nativeWindowId) = target else {
-        border.hide()
+        if let focused = eligibleBorderTarget(cfg)?.0, border.isBeingDragged(focused) {
+            border.suppressForDrag(focused)
+        } else {
+            border.hide()
+        }
         return
     }
     let applyState = signposter.beginInterval("borderApply")
@@ -400,9 +956,15 @@ func shouldInvalidateFocusedBorderOrder(forAxNotification notif: String) -> Bool
 
 /// The window to draw the border around. Nil if there's none
 @MainActor private func focusedBorderTarget(_ cfg: FocusedBorderConfig) -> (MacWindow, UInt32)? {
+    guard let (window, nativeWindowId) = eligibleBorderTarget(cfg),
+          !FocusedWindowBorder.shared.isBeingDragged(window)
+    else { return nil }
+    return (window, nativeWindowId)
+}
+
+@MainActor private func eligibleBorderTarget(_ cfg: FocusedBorderConfig) -> (MacWindow, UInt32)? {
     guard cfg.isEnabled, TrayMenuModel.shared.isEnabled,
           let window = globalFocus.windowOrNil as? MacWindow,
-          !FocusedWindowBorder.shared.isBeingDragged(window),
           window.lifeStatus == .alive, window.borderVisibility.canVerify,
           MacWindow.allWindowsMap[window.windowId] === window,
           MacApp.allAppsMap[window.app.pid] === window.macApp,
