@@ -6,6 +6,36 @@ import Testing
 @MainActor
 @Suite
 struct FocusedBorderChangesTest {
+    @Test func firstPointerMovementCoversTheToolbarAndResizeHandles() {
+        let popup = Rect(topLeftX: 248, topLeftY: 164, width: 1210, height: 867)
+        assertTrue(isBorderDragStart(CGPoint(x: 529, y: 202), frame: popup))
+        assertTrue(isBorderDragStart(CGPoint(x: 244, y: 400), frame: popup))
+        assertTrue(isBorderDragStart(CGPoint(x: 760, y: 1036), frame: popup))
+        assertFalse(isBorderDragStart(CGPoint(x: 720, y: 344), frame: popup)) // Select text inside the app
+        assertFalse(isBorderDragStart(CGPoint(x: 120, y: 194), frame: popup)) // Another window
+    }
+
+    @Test func dragOnDisplayLeftOfAndAboveMain() {
+        let frame = Rect(topLeftX: -1800, topLeftY: -400, width: 1400, height: 960)
+        assertTrue(isBorderDragStart(CGPoint(x: -1720, y: -378), frame: frame))
+        assertFalse(isBorderDragStart(CGPoint(x: 80, y: 22), frame: frame))
+    }
+
+    @Test func popupAppearingBetweenActivationAndFirstRaise() {
+        let checks = borderCheckTimes(immediately: true, floating: true)
+        for ms in 1 ... 79 {
+            let visibleAt = Duration.milliseconds(ms)
+            let next = checks.first { $0 >= visibleAt } ?? .seconds(1)
+            assertTrue(next - visibleAt <= .milliseconds(8))
+        }
+        // Fast checks stop after success. Preserve the ordinary late raises, including after style changes.
+        let afterSuccess = checks.filter { shouldCheckBorder(at: $0, elapsed: .milliseconds(34), hasBorder: true) && $0 > .zero }
+        assertEquals(afterSuccess, borderCheckTimes(immediately: false, floating: true))
+        assertEquals(checks.last, .milliseconds(530))
+        assertFalse(shouldCheckBorder(at: .milliseconds(16), elapsed: .milliseconds(21), hasBorder: false))
+        assertEquals(borderCheckTimes(immediately: true, floating: false), [.zero] + afterSuccess)
+    }
+
     @Test func hiddenBorderNeedsEverything() {
         assertEquals(FocusedBorderChanges(from: nil, to: state()), [.frame, .style, .order])
     }

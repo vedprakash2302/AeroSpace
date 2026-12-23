@@ -147,6 +147,7 @@ private struct MouseDragState: Sendable {
     /// Windows that AeroSpace manages, tiled or not
     var knownWindows: Set<CGWindowID> = []
     var mouseDown: CGPoint? = nil
+    var sentDragStart = false
     var clamp: CursorClamp? = nil
     /// The tile whose edge the mouse went down on
     var grabbedWindow: CGWindowID? = nil
@@ -189,17 +190,37 @@ private func resizeLimitTapCallback(_: CGEventTapProxy, type: CGEventType, event
             let grab = grabbedEdge(at: location, tiles: tiles) { topmostWindow(at: location, knownWindows: knownWindows) }
             mouseDragState.withLock {
                 $0.mouseDown = location
+                $0.sentDragStart = false
                 $0.clamp = grab?.clamp
                 $0.grabbedWindow = grab?.windowNumber
             }
         case .leftMouseDragged:
-            if let clamp = mouseDragState.withLock({ $0.clamp }) {
-                event.location = clamp.apply(event.location)
+            let (clamp, start) = mouseDragState.withLock { state in
+                let start = state.sentDragStart ? nil : state.mouseDown
+                state.sentDragStart = true
+                return (state.clamp, start)
+            }
+            if let clamp { event.location = clamp.apply(event.location) }
+            // AXMoved can arrive well after WindowServer starts the drag. Send just the first event, never wait for
+            // AppKit or query a window on the input thread.
+            if let start {
+                DispatchQueue.main.async {
+                    if isLeftMouseButtonDown { FocusedWindowBorder.shared.dragBegan(at: start) }
+                }
             }
         case .leftMouseUp:
-            mouseDragState.withLock {
+            let wasDrag = mouseDragState.withLock {
+                $0.mouseDown = nil
                 $0.clamp = nil
                 $0.grabbedWindow = nil
+                return $0.sentDragStart
+            }
+            // The global AppKit mouse-up monitor can be several frames behind the tap. It also handles the case
+            // where the system hasn't published the button release yet when this block runs.
+            if wasDrag {
+                DispatchQueue.main.async {
+                    if !isLeftMouseButtonDown { FocusedWindowBorder.shared.dragEnded() }
+                }
             }
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let tap = unsafe resizeLimitTap { CGEvent.tapEnable(tap: tap, enable: true) }

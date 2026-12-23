@@ -44,6 +44,7 @@ final class FocusedWindowBorder {
     private let borderView = BorderView()
     private var lastState: FocusedBorderState? = nil
     private weak var target: MacWindow?
+    private weak var draggedTarget: MacWindow?
     private var confirmed: (layout: Rect?, rect: Rect)?
     /// The focused window may have been raised since the border was ordered, leaving the border behind other windows.
     /// See: invalidateOrder
@@ -61,7 +62,39 @@ final class FocusedWindowBorder {
     }
 
     func hide(ifTarget window: Window) {
+        if draggedTarget === window { draggedTarget = nil }
         if target === window { hide() }
+    }
+
+    /// The pointer starts moving well before many apps send AXMoved. Use the displayed frame, not an AX query, for
+    /// title bars and resize handles. The AX notification also covers apps with custom drag regions.
+    func dragBegan(at point: CGPoint) {
+        guard let target, let state = lastState else { return }
+        let width = CGFloat(state.width)
+        let frame = state.frame.insetBy(dx: width, dy: width).withYAxisFlipped
+        guard isBorderDragStart(point, frame: frame) else { return }
+        dragged(target)
+    }
+
+    func dragged(_ window: Window) {
+        guard let target, target === window else { return }
+        draggedTarget = target
+        target.borderVisibility.invalidate()
+        hide()
+    }
+
+    /// Start the geometry read at mouse-up, in parallel with the drag-end layout. Never reuse the pre-drag slot.
+    func dragEnded() {
+        defer { draggedTarget = nil }
+        // A refresh may already have hidden the border while the button was down, before the first drag event.
+        guard target == nil, draggedTarget != nil || currentlyManipulatedWithMouseWindowId != nil,
+              let (current, id) = focusedBorderTarget(config.focusedBorder),
+              current === draggedTarget || current.windowId == currentlyManipulatedWithMouseWindowId
+        else { return }
+        current.borderVisibility.invalidate()
+        // The drag-end pre-layout snaps a tile into its slot. Don't flash its free-drag frame first.
+        if !current.isFloating, current.windowId == currentlyManipulatedWithMouseWindowId { return }
+        update(current, nativeId: id)
     }
 
     func hideUnlessOwned(by pid: pid_t) {
@@ -124,7 +157,9 @@ final class FocusedWindowBorder {
         } else if changed || window.borderVisibility != .visible {
             withdraw()
         }
-        if changed || orderInvalidated || (reorderJob == nil && needsSample) {
+        // Activation, unhide and AX focus events often land together. Don't cancel an in-flight first sample for
+        // the same window: its first successful presentation always orders the border anyway.
+        if changed || (orderInvalidated && lastState != nil) || (reorderJob == nil && (needsSample || orderInvalidated)) {
             verify(window, nativeId: nativeId, immediately: needsSample || orderInvalidated)
         } else if reorderJob == nil, previous?.frame != lastState?.frame {
             // A resize alone doesn't raise the window. Check for e.g. a clamped size once, without reordering it.
@@ -166,8 +201,10 @@ final class FocusedWindowBorder {
         let start = ContinuousClock.now
         reorderJob = Task.startUnstructured { @MainActor in
             defer { if !Task.isCancelled { self.reorderJob = nil } }
-            let times: [Duration] = resizeOnly ? [.milliseconds(100)] : verificationTimes
-            for delay in times where immediately || delay != .zero {
+            let times = resizeOnly ? [Duration.milliseconds(100)] : borderCheckTimes(immediately: immediately, floating: window.isFloating)
+            for delay in times {
+                // Don't replay missed deadlines if a WindowServer read took longer than a frame.
+                if !shouldCheckBorder(at: delay, elapsed: start.duration(to: .now), hasBorder: self.lastState != nil) { continue }
                 if delay != .zero { try? await Task.sleep(until: start + delay, clock: .continuous) }
                 if Task.isCancelled { return }
                 let frame = self.lastState?.frame
@@ -178,13 +215,16 @@ final class FocusedWindowBorder {
                     self.hide()
                     return
                 }
-                if self.lastState?.frame != frame || window.borderLayoutRect != layout { continue } // A more recent resize won the race
+                if self.lastState?.frame != frame { continue }
                 guard let snapshot, snapshot.placement(for: window.app.pid, on: globalUnsortedMonitorInfos.map(\.visibleRect)) == .visible else {
                     window.borderVisibility.invalidate()
                     self.withdraw()
                     continue
                 }
-                self.confirmed = (layout, snapshot.rect)
+                // The layout running alongside a drop can have learned this exact frame while the read was in flight.
+                let latest = window.borderLayoutRect
+                if latest != layout, latest != snapshot.rect { continue }
+                self.confirmed = (latest, snapshot.rect)
                 window.borderVisibility = .visible
                 self.show(around: snapshot.rect, belowNativeWindowId: nativeId, floating: window.isFloating, reorder: !resizeOnly)
             }
@@ -210,7 +250,29 @@ private extension MacWindow {
     }
 }
 
-private let verificationTimes: [Duration] = [.zero, .milliseconds(80), .milliseconds(230), .milliseconds(530)]
+/// Mac apps often combine a toolbar and title bar. Leave content selection and dragging files alone.
+func isBorderDragStart(_ point: CGPoint, frame: Rect) -> Bool {
+    let edge: CGFloat = 12
+    guard point.x >= frame.minX - edge, point.x <= frame.maxX + edge,
+          point.y >= frame.minY - edge, point.y <= frame.maxY + edge else { return false }
+    return point.y <= frame.minY + 64 || point.y >= frame.maxY - edge ||
+        point.x <= frame.minX + edge || point.x >= frame.maxX - edge
+}
+
+private let firstReorderMs = 80
+private let reorderTimes: [Duration] = [.milliseconds(firstReorderMs), .milliseconds(230), .milliseconds(530)]
+private let floatingAppearanceTimes = stride(from: 0, to: firstReorderMs, by: 8).map { Duration.milliseconds($0) } + reorderTimes
+
+/// A hidden pop-up may not yet be ordered in when macOS announces activation. Check at roughly frame intervals
+/// until it appears, then only at the usual delayed raises. All deadlines are relative to the original request.
+func borderCheckTimes(immediately: Bool, floating: Bool) -> [Duration] {
+    guard immediately else { return reorderTimes }
+    return floating ? floatingAppearanceTimes : [.zero] + reorderTimes
+}
+
+func shouldCheckBorder(at delay: Duration, elapsed: Duration, hasBorder: Bool) -> Bool {
+    delay == .zero || delay >= .milliseconds(firstReorderMs) || (!hasBorder && elapsed < delay)
+}
 
 struct FocusedBorderState: Equatable {
     let frame: NSRect

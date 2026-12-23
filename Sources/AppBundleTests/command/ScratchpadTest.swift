@@ -148,6 +148,20 @@ struct ScratchpadTest {
         assertEquals(off.size, CGSize(width: 800, height: 1055))
     }
 
+    @Test func testOnlyFreshUnchangedPopupFramesCanSkipTheMoveBeforeShowing() {
+        let frame = Rect(topLeftX: 248, topLeftY: 164, width: 1210, height: 867)
+        func canSkip(_ observed: Rect?, saved: Bool = false, parked: Bool = false, pending: Bool = false) -> Bool {
+            popupAlreadyInPlace(requested: frame, observed: observed, usingSavedFrame: saved, parked: parked, pending: pending)
+        }
+        assertTrue(canSkip(frame))
+        assertFalse(canSkip(frame, saved: true))
+        assertFalse(canSkip(frame, parked: true))
+        assertFalse(canSkip(frame, pending: true))
+        assertFalse(canSkip(nil))
+        assertFalse(canSkip(frame.with(\.topLeftX, -120)))
+        assertFalse(canSkip(frame.with(\.height, 876)))
+    }
+
     @Test func testWhereAPopupIsShown() {
         let appId = TestApp.shared.rawAppBundleId!
         config.scratchpads["notes"] = Scratchpad(appId: appId, widthPercent: 50, heightPercent: 50)

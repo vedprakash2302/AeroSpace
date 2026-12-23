@@ -256,7 +256,26 @@ enum PopupFrame {
     // Move siblings first so `window` stays the most recent child of `workspace.floatingWindowsContainer`
     moveSiblingScratchpadWindows(of: window, scratchpad, to: workspace)
     moveScratchpadWindow(window, to: workspace)
+    // A hidden pop-up often already has the exact requested frame. Don't queue an AX move (and wait for it before
+    // unhide) when the fresh WindowServer read above proves there's nothing to do. A saved frame isn't proof.
+    if let macWindow = window as? MacWindow,
+       popupAlreadyInPlace(
+           requested: rect,
+           observed: current?.rect,
+           usingSavedFrame: savedPreTiling != nil,
+           parked: macWindow.isHiddenInCorner,
+           pending: macWindow.macApp.hasPendingFrameChange(window.windowId),
+       )
+    {
+        macWindow.lastFloatingSize = rect.size
+        macWindow.lastObservedFloatingRect = rect
+        return
+    }
     window.placePopupOnVisibleWorkspace(rect)
+}
+
+func popupAlreadyInPlace(requested: Rect, observed: Rect?, usingSavedFrame: Bool, parked: Bool, pending: Bool) -> Bool {
+    !usingSavedFrame && !parked && !pending && observed == requested
 }
 
 /// The pop-up that each window was last shown as, and its size from the config then, by window

@@ -62,6 +62,7 @@ enum GlobalObserver {
                     // behind other windows, or the app raises its own windows. The refresh that follows orders the
                     // border again, unless the border goes away
                     FocusedWindowBorder.shared.invalidateOrder()
+                    refreshPopupBorder(pid)
                 }
             case NSWorkspace.didHideApplicationNotification:
                 for window in MacWindow.allWindows where window.app.pid == pid { window.invalidateVisibility() }
@@ -87,12 +88,22 @@ enum GlobalObserver {
                 MacApp.allAppsMap[pid]?.resetAxRefreshBackoff()
                 clearSuppressedFallback(forUnhiddenPid: pid)
                 focusedBorderAppState.appUnhidden(pid)
+                refreshPopupBorder(pid)
             case NSWorkspace.didTerminateApplicationNotification:
                 for window in MacWindow.allWindows where window.app.pid == pid { window.invalidateVisibility(.destroyed) }
                 clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
                 focusedBorderAppState.appTerminated(pid)
             default: break
         }
+    }
+
+    /// The shortcut has already picked its pop-up. Start watching for it as soon as macOS acknowledges the unhide,
+    /// without waiting for the app to answer the focus query in the next refresh.
+    @MainActor private static func refreshPopupBorder(_ pid: pid_t) {
+        guard config.focusedBorder.isEnabled, TrayMenuModel.shared.isEnabled,
+              MacApp.allAppsMap[pid]?.isScratchpadApp == true, focusedBorderAppState.isInUse(pid, at: .now),
+              let focused = globalFocus.windowOrNil, focused.app.pid == pid, focused.isFloating else { return }
+        updateFocusedWindowBorder()
     }
 
     private static func onHideApp(_ notification: Notification) {
@@ -205,6 +216,7 @@ enum GlobalObserver {
             MainActor.assumeIsolated { onLeftMouseDown() }
         }
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { _ in
+            MainActor.assumeIsolated { FocusedWindowBorder.shared.dragEnded() }
             if let gesture = MainActor.assumeIsolated({ takePopupMouseGesture() }) {
                 Task.startUnstructured { @MainActor in await finishPopupMouseGesture(gesture) }
             }

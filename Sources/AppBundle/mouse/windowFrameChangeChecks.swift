@@ -125,7 +125,7 @@ func onWindowFrameChanged(_ window: Window?, notif: String) async throws -> Wind
     }
     let mayBeDragged = mayBeManipulatedWithMouse(window)
     // The first drag notification can wait on the app for its focused window. Hide before that wait.
-    if mayBeDragged { FocusedWindowBorder.shared.hide(ifTarget: window) }
+    if mayBeDragged { FocusedWindowBorder.shared.dragged(window) }
     let frameOutcome: FrameChangeOutcome
     if let window = window as? MacWindow {
         if window.borderVisibility == .unverified { FocusedWindowBorder.shared.movedWhileWaiting(window) }
