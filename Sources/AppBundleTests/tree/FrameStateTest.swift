@@ -6,6 +6,27 @@ import Testing
 @MainActor
 @Suite(.serializedGlobally)
 struct FrameStateTest {
+    @Test func restoreRetryMustNotClobberPendingOrNewerFrames() {
+        let now = ContinuousClock.now
+        let frame = RequestedFrame(topLeft: Point(x: 28, y: 46), size: CGSize(width: 1672, height: 1039))
+        var state = FrameState(requested: frame, job: RunLoopJob(.cancellable))
+        assertFalse(state.canRetryRestore(frame, sampledAt: now))
+        state.appliedAt = now
+        assertFalse(state.canRetryRestore(frame, sampledAt: now - .milliseconds(1)))
+        assertFalse(state.canRetryRestore(frame, sampledAt: now + .milliseconds(99)))
+        assertTrue(state.canRetryRestore(frame, sampledAt: now + .milliseconds(150)))
+        let moved = RequestedFrame(topLeft: Point(x: 108, y: 100), size: frame.size)
+        assertFalse(state.canRetryRestore(moved, sampledAt: now + .seconds(1)))
+    }
+
+    @Test func failedRestoreCanRetryButParkingCannot() {
+        let frame = RequestedFrame(topLeft: Point(x: 28, y: 46), size: nil)
+        let job = RunLoopJob(.cancellable)
+        job.cancel()
+        assertTrue(FrameState(requested: frame, job: job).canRetryRestore(frame, sampledAt: .now))
+        assertFalse(FrameState(requested: frame, isCornerHide: true, job: job).canRetryRestore(frame, sampledAt: .now))
+    }
+
     @Test func jobYetToSetTheFrame() {
         let state = FrameState(requested: RequestedFrame(topLeft: Point(x: 28, y: 46), size: nil), job: RunLoopJob(.cancellable))
         assertNotNil(state.checked(windowServerRect: rect(500, 500, 1000, 800)))

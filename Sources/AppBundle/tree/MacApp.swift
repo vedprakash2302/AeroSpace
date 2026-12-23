@@ -220,16 +220,21 @@ final class MacApp: AbstractApp {
 
     // todo merge together with detectNewWindows
     func getFocusedWindow(_ cm: CancellationMode) async throws -> Window? {
+        let sample = focusedBorderAppState.beginFocusSample()
         let result = try await thread?.runInLoop(cm) { [nsApp, axApp, windows] job -> AxQueryResult<UInt32?> in
-            switch axApp.threadGuarded.getIndividualResult(Ax.focusedWindowAttr) {
-                case .value(let focused):
-                    let id = try windows.threadGuarded.getOrRegisterAxWindow(windowId: focused.windowId, focused.ax.cast, nsApp, job)?.windowId
+            switch axApp.threadGuarded.focusedWindowResult() {
+                case .value(let focused?):
+                    guard let id = try windows.threadGuarded.getOrRegisterAxWindow(windowId: focused.windowId, focused.ax, nsApp, job)?.windowId else { return .unavailable }
                     return .value(id)
+                case .value(nil): return .value(nil)
                 case .timedOut:
                     return .timedOut
                 case .unavailable:
                     return .unavailable
             }
+        }
+        if case .value(let nativeId) = result, !Task.isCancelled {
+            focusedBorderAppState.recordFocusSample(sample, pid: pid, hasWindow: nativeId != nil)
         }
         switch result {
             case .value(let nativeWindowId?):
@@ -425,6 +430,15 @@ final class MacApp: AbstractApp {
     /// Where the window server had the window after the frame that AeroSpace set last, if nothing moved it since
     func settledRect(_ windowId: OpaqueWindowId) -> Rect? {
         currentFrame(windowId)?.settled
+    }
+
+    /// A restore can fail even though AX reported success. Retry only the same request, never a pending job or a
+    /// newer move. A frame check may already have discarded the failed request.
+    func retryCornerRestore(_ windowId: OpaqueWindowId, frame: RequestedFrame, observed: Rect, sampledAt: ContinuousClock.Instant) {
+        if hasPendingFrameChange(windowId) { return }
+        if let state = frames[windowId], !state.canRetryRestore(frame, sampledAt: sampledAt) { return }
+        forgetRequestedFrame(windowId)
+        setAxFrame(windowId, frame.topLeft, frame.size, previousRect: observed)
     }
 
     /// Something may have moved the window without AeroSpace noticing, e.g. macOS while the displays changed. The next frame
@@ -891,6 +905,12 @@ final class MacApp: AbstractApp {
            backgroundTabFingerprint == fingerprints[frontmostTabId]
         {
             let tabGroupWindowId = getOrRegisterOpaqueWindowId(backgroundTabId)
+            // The logical window survives a native tab change, but the old tab's visibility and AX notifications
+            // describe a different WindowServer window. The new tab may replace one that was just destroyed.
+            if let window = MacWindow.allWindowsMap[tabGroupWindowId] {
+                window.invalidateVisibility()
+                window.borderVisibility = .unverified
+            }
             windowIdMapping.put(tabGroupWindowId, frontmostTabId)
             cancelFrameJob(tabGroupWindowId) // The frame was set for the other tab
             aliveOrInvisible[backgroundTabId] = nil
@@ -1328,6 +1348,12 @@ struct FrameState {
     var appliedAt: ContinuousClock.Instant? {
         get { completion.appliedAt }
         set { completion.appliedAt = newValue }
+    }
+
+    func canRetryRestore(_ frame: RequestedFrame, sampledAt: ContinuousClock.Instant) -> Bool {
+        guard !isCornerHide, requested == frame else { return false }
+        guard let appliedAt else { return job.isCancelled }
+        return sampledAt - appliedAt >= .milliseconds(100)
     }
 
     /// The state after the window server told that the window is at `rect` (nil if it doesn't know the window). Nil if

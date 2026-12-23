@@ -108,6 +108,9 @@ import Common
         guard let state = windowStates[window.windowId] else { continue }
         let isMacosFullscreen = state == .nativeFullscreen
         let isMacosMinimized = state == .nativeMinimized
+        if !isMacosMinimized, let macWindow = window as? MacWindow, macWindow.borderVisibility == .minimized {
+            macWindow.borderVisibility = .unverified
+        }
         let isMacosWindowOfHiddenApp = !isMacosFullscreen && !isMacosMinimized && hiddenApps[window.app.pid] == true
         switch window.layoutReason {
             case .standard:
@@ -169,6 +172,7 @@ import Common
 /// minimized, native fullscreen), remembering where it was so that ``exitMacOsNativeUnconventionalState`` can put it back
 @MainActor func enterMacOsNativeUnconventionalState(window: Window, container: NonLeafTreeNodeObject, adaptiveWeight: CGFloat) {
     guard let parent = window.windowParentCases else { return }
+    (window as? MacWindow)?.invalidateVisibility(container === macosMinimizedWindowsContainer ? .minimized : .unverified)
     let workspaceBefore = window.nodeWorkspace
     let prevMru = container is MacosHiddenAppsWindowsContainer ? workspaceBefore?.mostRecentWindowInMruOrder : nil
     let wasKeptOpenPopup = container === macosMinimizedWindowsContainer && window.isKeptOpenPopup

@@ -136,7 +136,7 @@ func runHeavyCompleteRefreshSession(
             if optimisticallyPreLayoutWorkspaces == .yes {
                 if shouldLayoutWorkspaces { try await layoutWorkspaces() }
                 onPreLayoutDone()
-                try await updateFocusedWindowBorder()
+                updateFocusedWindowBorder()
             }
 
             let nativeFocused = try await getNativeFocusedWindow(.cancellable)
@@ -154,7 +154,7 @@ func runHeavyCompleteRefreshSession(
             await refreshModel_nonCancellable()
             // Update the border before querying every background app in `refresh()` and `normalizeLayoutReason()`,
             // so a slow background app can't delay the border on the newly focused or resized window
-            try await updateFocusedWindowBorder()
+            updateFocusedWindowBorder()
             try await refresh()
             gcMonitors()
             refreshAutoDetectedSharedWindows(force: true)
@@ -180,7 +180,7 @@ func runHeavyCompleteRefreshSession(
                 recordDeskState()
                 checkMinimumSizesAfterLayout()
             }
-            try await updateFocusedWindowBorder()
+            updateFocusedWindowBorder()
         }
     }
     switch res {
@@ -241,7 +241,7 @@ func runLightSession<T>(
         signposter.endInterval("updateTrayText", trayState)
         SecureInputPanel.shared.refresh()
         let borderState = signposter.beginInterval("updateFocusedWindowBorder")
-        try await updateFocusedWindowBorder()
+        updateFocusedWindowBorder()
         signposter.endInterval("updateFocusedWindowBorder", borderState)
         // A drag gets one when the mouse button goes up. See: resetManipulatedWithMouseIfPossible
         if !event.isFocusFollowsMouse && !isDraggingWindowWithMouse { trailingRefresh = event }
@@ -292,7 +292,9 @@ private func refresh() async throws {
     }
     for (app, windows) in mapping {
         for (windowId, lifeStatus) in windows {
-            try await MacWindow.getOrRegister(windowId: windowId, macApp: app).lifeStatus = lifeStatus
+            let window = try await MacWindow.getOrRegister(windowId: windowId, macApp: app)
+            if lifeStatus != .alive, window.lifeStatus == .alive { window.invalidateVisibility() }
+            window.lifeStatus = lifeStatus
         }
     }
 
@@ -300,10 +302,17 @@ private func refresh() async throws {
     Workspace.garbageCollectUnusedWorkspaces()
 }
 
-func refreshObs(_: AXObserver, _ ax: AXUIElement, notif: CFString, _: UnsafeMutableRawPointer?) {
+func refreshObs(_: AXObserver, _ ax: AXUIElement, notif: CFString, _ refcon: UnsafeMutableRawPointer?) {
     let notif = notif as String
-    let pid = ax.pid
+    // A destroyed AX element isn't safe to query. The observer runs on its app's thread and the subscription carries
+    // the window number. An app-level focus notification has no window number.
+    let pid = axTaskLocalAppThreadToken?.pid ?? ax.pid
+    let nativeId = unsafe axRefconToNativeWindowId(refcon)
     Task.startUnstructured { @MainActor in
+        if let nativeId, let pid, let window = Window.get(byNativeId: nativeId, pid: pid) as? MacWindow,
+           let state = BorderVisibility(notification: notif) {
+            window.invalidateVisibility(state)
+        }
         if !TrayMenuModel.shared.isEnabled { return }
         if let pid { MacApp.allAppsMap[pid]?.resetAxRefreshBackoff() }
         if shouldInvalidateFocusedBorderOrder(forAxNotification: notif) {
@@ -613,6 +622,7 @@ private func layoutWorkspaces(focusing pendingFocus: PendingNativeFocus? = nil) 
     if !didWaitForRaises && !backgroundRaises.isEmpty {
         await MacApp.waitForFrames(of: [], alsoWaitingFor: backgroundRaises, timeout: timeout - ContinuousClock.now)
     }
+    CornerRestore.verify(shownWindows)
 }
 
 /// Whether `target` overlaps another window shown on the same workspace (e.g. an accordion container or overlapping

@@ -10,21 +10,71 @@ func windowServerRect(_ windowId: CGWindowID) -> Rect? {
 /// Same as ``windowServerRect``, for many windows at the cost of one request. Windows that the window server doesn't know
 /// are left out
 func windowServerRects(_ windowIds: [CGWindowID]) -> [CGWindowID: Rect] {
-    if windowIds.isEmpty { return [:] }
-    // The array holds the ids themselves, not NSNumbers
-    var ids: [UnsafeRawPointer?] = unsafe windowIds.map { unsafe UnsafeRawPointer(bitPattern: UInt($0)) }
-    guard let array = unsafe CFArrayCreate(nil, &ids, ids.count, nil),
-          let infos = CGWindowListCreateDescriptionFromArray(array) as? [[String: Any]]
-    else { return [:] }
+    guard let infos = windowDescriptions(windowIds) else { return [:] }
     var result: [CGWindowID: Rect] = [:]
     for info in infos {
         guard let windowId = info[kCGWindowNumber as String] as? CGWindowID,
-              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-              let rect = CGRect(dictionaryRepresentation: bounds)
+              let rect = windowBounds(info)
         else { continue }
-        result[windowId] = Rect(topLeftX: rect.minX, topLeftY: rect.minY, width: rect.width, height: rect.height)
+        result[windowId] = rect
     }
     return result
+}
+
+private func windowDescriptions(_ windowIds: [CGWindowID]) -> [[String: Any]]? {
+    if windowIds.isEmpty { return [] }
+    // The array holds the ids themselves, not NSNumbers
+    var ids: [UnsafeRawPointer?] = unsafe windowIds.map { unsafe UnsafeRawPointer(bitPattern: UInt($0)) }
+    guard let array = unsafe CFArrayCreate(nil, &ids, ids.count, nil) else { return nil }
+    return CGWindowListCreateDescriptionFromArray(array) as? [[String: Any]]
+}
+
+private func windowBounds(_ info: [String: Any]) -> Rect? {
+    guard let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+          let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+    return Rect(topLeftX: rect.minX, topLeftY: rect.minY, width: rect.width, height: rect.height)
+}
+
+struct WindowServerSnapshot: Sendable {
+    let pid: pid_t
+    let rect: Rect
+    let isOnScreen: Bool
+    let alpha: Double
+
+    enum Placement { case visible, offscreen, unavailable }
+
+    func placement(for owner: pid_t, on displays: [Rect]) -> Placement {
+        guard pid == owner, isOnScreen, alpha > 0, rect.width > 1, rect.height > 1, !displays.isEmpty else { return .unavailable }
+        return displays.contains(where: rect.isVisible) ? .visible : .offscreen
+    }
+}
+
+extension Rect {
+    // hideInCorner leaves a point inside the usable display. macOS can also push the title bar up by several dozen
+    // points, so neither kCGWindowIsOnscreen nor a nonempty intersection is enough. Allow genuinely small windows.
+    func isVisible(on display: Rect) -> Bool {
+        min(maxX, display.maxX) - max(minX, display.minX) >= min(16, width) &&
+            min(maxY, display.maxY) - max(minY, display.minY) >= min(16, height)
+    }
+}
+
+// Border work must never queue ahead of a session waiting for frame checks.
+private let visibilityQueue = DispatchQueue(label: "Aeroman.windowVisibility", qos: .userInitiated)
+
+func fetchWindowSnapshots(_ ids: [CGWindowID]) async -> [CGWindowID: WindowServerSnapshot] {
+    if ids.isEmpty || Task.isCancelled { return [:] }
+    return await withCheckedContinuation { continuation in
+        visibilityQueue.async {
+            var result: [CGWindowID: WindowServerSnapshot] = [:]
+            for info in windowDescriptions(ids) ?? [] {
+                guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                      let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                      let rect = windowBounds(info), let alpha = info[kCGWindowAlpha as String] as? Double else { continue }
+                result[id] = WindowServerSnapshot(pid: pid, rect: rect, isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool == true, alpha: alpha)
+            }
+            continuation.resume(returning: result)
+        }
+    }
 }
 
 private let windowServerRectsQueue = DispatchQueue(label: "AeroSpace.windowServerRects", qos: .userInitiated)
@@ -71,11 +121,7 @@ func fetchWindowServerRectsAsync(
 /// Which of `windowIds` the window server still knows as belonging to `ownerPid`. Used when an app's AX calls time out
 /// (`kAXErrorCannotComplete`) so its live windows aren't falsely garbage-collected while genuinely closed ones still are
 func windowServerKnownWindowIds(_ windowIds: [CGWindowID], ownerPid: pid_t) -> Set<CGWindowID> {
-    if windowIds.isEmpty { return [] }
-    var ids: [UnsafeRawPointer?] = unsafe windowIds.map { unsafe UnsafeRawPointer(bitPattern: UInt($0)) }
-    guard let array = unsafe CFArrayCreate(nil, &ids, ids.count, nil),
-          let infos = CGWindowListCreateDescriptionFromArray(array) as? [[String: Any]]
-    else { return Set(windowIds) }
+    guard let infos = windowDescriptions(windowIds) else { return Set(windowIds) }
     var result: Set<CGWindowID> = []
     for info in infos {
         guard let windowId = info[kCGWindowNumber as String] as? CGWindowID,

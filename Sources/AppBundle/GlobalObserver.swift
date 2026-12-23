@@ -6,7 +6,10 @@ enum GlobalObserver {
         let nsApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         let name = notification.name
         // Delivered on the main queue. Before the lock screen is filtered out: it's in front then
-        MainActor.assumeIsolated { trackApp(name, nsApp) }
+        MainActor.assumeIsolated {
+            trackApp(name, nsApp)
+            if name == NSWorkspace.activeSpaceDidChangeNotification { invalidateDisplayVisibility() }
+        }
         // Third line of defence against lock screen window. See: closedWindowsCache
         // Second and third lines of defence are technically needed only to avoid potential flickering
         if nsApp?.bundleIdentifier == lockScreenAppBundleId {
@@ -50,6 +53,7 @@ enum GlobalObserver {
                     noteAppActivatedForFallbackSuppression(pid: pid)
                 }
                 focusedBorderAppState.appActivated(pid)
+                FocusedWindowBorder.shared.hideUnlessOwned(by: pid)
                 if nsApp?.bundleIdentifier == lockScreenAppBundleId {
                     // No refresh follows for the lock screen. It covers the windows anyway
                     FocusedWindowBorder.shared.hide()
@@ -60,6 +64,7 @@ enum GlobalObserver {
                     FocusedWindowBorder.shared.invalidateOrder()
                 }
             case NSWorkspace.didHideApplicationNotification:
+                for window in MacWindow.allWindows where window.app.pid == pid { window.invalidateVisibility() }
                 if let app = MacApp.allAppsMap[pid] {
                     let wasAlreadyHiddenByAeroSpace = app.hasActiveOptimisticHiddenTrue
                     let focusedWorkspace = storedFocusedWorkspace(forPid: pid)
@@ -83,6 +88,7 @@ enum GlobalObserver {
                 clearSuppressedFallback(forUnhiddenPid: pid)
                 focusedBorderAppState.appUnhidden(pid)
             case NSWorkspace.didTerminateApplicationNotification:
+                for window in MacWindow.allWindows where window.app.pid == pid { window.invalidateVisibility(.destroyed) }
                 clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
                 focusedBorderAppState.appTerminated(pid)
             default: break
@@ -128,16 +134,26 @@ enum GlobalObserver {
         // Delivered on the main queue. Apps could be activated or hidden while the user was switched out, and the displays
         // could change
         invalidateMonitorInfosCache()
-        MainActor.assumeIsolated { seedFocusedBorderAppState() }
+        MainActor.assumeIsolated {
+            seedFocusedBorderAppState()
+            invalidateDisplayVisibility()
+        }
     }
 
     private static func onScreenParametersChanged(_: Notification) {
         // Delivered on the main queue
         invalidateMonitorInfosCache()
+        MainActor.assumeIsolated { invalidateDisplayVisibility() }
         Task.startUnstructured { @MainActor in
             if !TrayMenuModel.shared.isEnabled { return }
             onDisplayConfigurationChanged()
         }
+    }
+
+    @MainActor private static func invalidateDisplayVisibility() {
+        MacWindow.invalidateAllVisibility()
+        // A change in usable screen area (e.g. the Dock) doesn't need to leave the border off until desk restore.
+        updateFocusedWindowBorder()
     }
 
     @MainActor

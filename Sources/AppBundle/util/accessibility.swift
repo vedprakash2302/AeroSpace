@@ -359,18 +359,43 @@ enum AxQueryResult<T> {
 extension AxQueryResult: Sendable where T: Sendable {}
 
 extension AXUIElement: AxUiElementMock {
-    func getIndividualResult<Attr: ReadableAttr>(_ attr: Attr) -> AxQueryResult<Attr.T> {
+    private func readAttribute<Attr: ReadableAttr>(_ attr: Attr) -> AxQueryResult<AnyObject?> {
         let state = signposter.beginInterval("getIndividual(_:)", "attr: \(attr.key) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
         defer { signposter.endInterval("getIndividual(_:)", state) }
         var raw: AnyObject?
         let err = unsafe AXUIElementCopyAttributeValue(self, attr.key as CFString, &raw)
         switch err {
-            case .success:
-                return raw.flatMap(attr.getter).map { .value($0) } ?? .unavailable
+            case .success: return .value(raw)
+            case .noValue: return .value(nil)
             case .cannotComplete:
                 return .timedOut
             default:
                 return .unavailable
+        }
+    }
+
+    func getIndividualResult<Attr: ReadableAttr>(_ attr: Attr) -> AxQueryResult<Attr.T> {
+        switch readAttribute(attr) {
+            case .value(let raw): raw.flatMap(attr.getter).map { .value($0) } ?? .unavailable
+            case .timedOut: .timedOut
+            case .unavailable: .unavailable
+        }
+    }
+
+    /// Distinguish a definite lack of native focus (including Finder's desktop) from an app that didn't answer.
+    /// Uses the same attribute and window-number reads as getIndividualResult(Ax.focusedWindowAttr).
+    func focusedWindowResult() -> AxQueryResult<WindowIdAndAxUiElement?> {
+        switch readAttribute(Ax.focusedWindowAttr) {
+            case .value(nil): return .value(nil)
+            case .value(let raw?):
+                let ax = raw as! AXUIElement
+                switch ax.containingNativeWindowIdResult(allowZero: true) {
+                    case .value(kCGNullWindowID): return .value(nil)
+                    case .value(let id): return .value((id, ax))
+                    case .timedOut, .unavailable: return .unavailable
+                }
+            case .timedOut: return .timedOut
+            case .unavailable: return .unavailable
         }
     }
 
@@ -420,13 +445,13 @@ extension AXUIElement: AxUiElementMock {
         return AXUIElementSetAttributeValue(self, attr.key as CFString, value) == .success
     }
 
-    func containingNativeWindowIdResult() -> AxQueryResult<CGWindowID> {
+    func containingNativeWindowIdResult(allowZero: Bool = false) -> AxQueryResult<CGWindowID> {
         let state = signposter.beginInterval("containingNativeWindowId()", "axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
         defer { signposter.endInterval("containingNativeWindowId()", state) }
         var cgWindowId = CGWindowID()
         let err = unsafe _AXUIElementGetWindow(self, &cgWindowId)
         switch err {
-            case .success where cgWindowId != kCGNullWindowID:
+            case .success where allowZero || cgWindowId != kCGNullWindowID:
                 return .value(cgWindowId)
             case .cannotComplete:
                 return .timedOut

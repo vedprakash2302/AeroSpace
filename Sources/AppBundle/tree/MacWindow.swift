@@ -4,6 +4,26 @@ import Common
 final class MacWindow: Window {
     let macApp: MacApp
     private var prevUnhiddenProportionalPositionInsideWorkspaceRect: Point?
+    @MainActor var borderVisibility = BorderVisibility.unverified
+    @MainActor var cornerRestore: CornerRestore?
+
+    @MainActor func invalidateVisibility(_ state: BorderVisibility? = nil) {
+        if let state, borderVisibility != .destroyed {
+            borderVisibility = state
+        } else {
+            borderVisibility.invalidate()
+        }
+        cornerRestore = nil
+        FocusedWindowBorder.shared.hide(ifTarget: self)
+    }
+
+    @MainActor static func invalidateAllVisibility() {
+        FocusedWindowBorder.shared.hide()
+        for window in allWindowsMap.values {
+            window.cornerRestore = nil
+            window.borderVisibility.invalidate()
+        }
+    }
 
     @MainActor private init(
         _ id: OpaqueWindowId,
@@ -84,6 +104,7 @@ final class MacWindow: Window {
 
     @MainActor
     override func setNativeMinimized(_ value: Bool) {
+        if value { invalidateVisibility(.minimized) }
         macApp.setNativeMinimized(windowId, value)
     }
 
@@ -94,6 +115,7 @@ final class MacWindow: Window {
         if MacWindow.allWindowsMap.removeValue(forKey: windowId) == nil {
             return
         }
+        invalidateVisibility(.destroyed)
         if !skipClosedWindowsCache { cacheClosedWindowIfNeeded() }
         markWindowAsReallyClosedIfScreenIsUnlocked(windowId)
         // While the screen is locked, windows only seem closed. See: closedWindowsCache
@@ -160,6 +182,7 @@ final class MacWindow: Window {
             knownRect = windowRect
             // Check for isHiddenInCorner for the second time because of the suspension point above
             if !isHiddenInCorner {
+                invalidateVisibility()
                 let topLeftCorner = windowRect.topLeftCorner
                 let monitorRect = windowRect.center.monitorApproximation.rect // Similar to layoutFloatingWindow. Non idempotent
                 let absolutePoint = topLeftCorner - monitorRect.topLeftCorner
@@ -204,6 +227,7 @@ final class MacWindow: Window {
         guard let parent else { return nil }
 
         var floatingRect: Rect? = nil
+        var floatingPosition: Point?
         switch getChildParentRelation(child: self, parent: parent) {
             // Just a small optimization to avoid unnecessary AX calls for non floating windows
             // Tiling windows should be unhidden with layoutRecursive anyway
@@ -218,7 +242,8 @@ final class MacWindow: Window {
                 newX = newX.coerce(in: workspaceRect.minX ... max(workspaceRect.minX, workspaceRect.maxX - windowWidth))
                 newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
 
-                setAxFrame(Point(x: newX, y: newY), nil)
+                floatingPosition = Point(x: newX, y: newY)
+                setAxFrame(floatingPosition, nil)
                 if let lastFloatingSize {
                     floatingRect = Rect(topLeftX: newX, topLeftY: newY, width: lastFloatingSize.width, height: lastFloatingSize.height)
                     lastObservedFloatingRect = floatingRect
@@ -228,6 +253,10 @@ final class MacWindow: Window {
         }
 
         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
+        if nodeWorkspace.isVisible, TrayMenuModel.shared.isEnabled, isFloating || parent is TilingContainer {
+            borderVisibility.invalidate()
+            cornerRestore = CornerRestore(workspace: nodeWorkspace, floatingPosition: floatingPosition)
+        }
         return floatingRect
     }
 
@@ -266,6 +295,9 @@ final class MacWindow: Window {
     /// rather than back to where it was once it's unhidden from the corner. See: unhideFromCorner
     @MainActor
     func placeOnVisibleWorkspace(_ rect: Rect) {
+        if isHiddenInCorner, let nodeWorkspace {
+            cornerRestore = CornerRestore(workspace: nodeWorkspace, floatingPosition: rect.topLeftCorner)
+        }
         prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
         lastFloatingSize = rect.size
         lastObservedFloatingRect = rect

@@ -7,6 +7,44 @@ import Testing
 struct FocusedBorderAppStateTest {
     private let now = ContinuousClock.now
 
+    @Test func desktopInTheSameAppDoesNotKeepTheOldWindowBorder() {
+        var state = FocusedBorderAppState()
+        state.appActivated(1)
+        let sample = state.beginFocusSample()
+        state.recordFocusSample(sample, pid: 1, hasWindow: false)
+        assertEquals(state.frontmostPid, 1)
+        assertFalse(state.isInUse(1, at: now))
+        let focus = state.beginFocusSample()
+        state.recordFocusSample(focus, pid: 1, hasWindow: true)
+        assertTrue(state.isInUse(1, at: now))
+    }
+
+    @Test func delayedWindowlessReplyCannotOverrideActivationOrANewerSample() {
+        var state = FocusedBorderAppState()
+        state.appActivated(1)
+        let stale = state.beginFocusSample()
+        state.activatedByAeroSpace(1, now: now)
+        state.recordFocusSample(stale, pid: 1, hasWindow: false)
+        assertTrue(state.isInUse(1, at: now + .seconds(1)))
+        let old = state.beginFocusSample()
+        _ = state.beginFocusSample() // A timeout doesn't disqualify the window either
+        state.recordFocusSample(old, pid: 1, hasWindow: false)
+        assertTrue(state.isInUse(1, at: now + .seconds(1)))
+    }
+
+    @Test func explicitActivationHasTimeToAcquireNativeFocus() {
+        var state = FocusedBorderAppState()
+        state.appActivated(1)
+        state.activatedByAeroSpace(1, now: now)
+        let sample = state.beginFocusSample()
+        state.recordFocusSample(sample, pid: 1, hasWindow: false)
+        assertTrue(state.isInUse(1, at: now))
+        assertFalse(state.isInUse(1, at: now + FocusedBorderAppState.optimisticActivationTtl))
+        state.appActivated(2)
+        state.appActivated(1)
+        assertTrue(state.isInUse(1, at: now + .seconds(2)))
+    }
+
     @Test func activation() {
         var state = FocusedBorderAppState()
         assertFalse(state.isInUse(1, at: now))

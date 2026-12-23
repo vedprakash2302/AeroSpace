@@ -33,8 +33,8 @@ struct EnableCommand: Command {
             }
             await activateMode_nonCancellable(mainModeId)
         } else {
+            MacWindow.invalidateAllVisibility()
             await activateMode_nonCancellable(nil)
-            FocusedWindowBorder.shared.hide()
         }
         return .succ
     }
