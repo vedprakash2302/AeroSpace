@@ -34,6 +34,7 @@ struct FocusCommand: Command {
                 }
             case .windowId(let windowId):
                 if let windowToFocus = Window.get(byId: windowId) {
+                    let request = PopupHandoff.newRequest()
                     let isParkedWithTiledPopup = windowToFocus.parent is MacosHiddenAppsWindowsContainer
                         && (windowToFocus.isParkedTiledPopup || windowToFocus.app.tiledPopupWindow != nil)
                     if windowToFocus.scratchpad != nil,
@@ -52,9 +53,11 @@ struct FocusCommand: Command {
                             }
                         } else if let macWindow = windowToFocus as? MacWindow, let scratchpad = windowToFocus.scratchpad {
                             clearSuppressedFallbackAfterPopupHide()
-                            guard await showScratchpadWindow(macWindow, scratchpad, to: globalFocus.workspace, activating: true) else {
+                            guard await showAndFocusScratchpadWindow(macWindow, scratchpad, to: globalFocus.workspace) else {
+                                if request != PopupHandoff.latestRequest { return .succ }
                                 return .fail(io.err("Failed to unhide window with ID \(windowId)"))
                             }
+                            return .succ
                         } else {
                             return .fail(io.err("Window with ID \(windowId) is hidden"))
                         }

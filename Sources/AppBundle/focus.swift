@@ -88,6 +88,8 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
         return true
     }
     let oldFocus = globalFocus
+    // Don't let a pop-up still waiting for frames take focus back from a newer selection.
+    PopupHandoff.newRequest()
     if let oldWindow = oldFocus.windowOrNil, (oldWindow.scratchpad == nil || oldWindow.isKeptOpenPopup), !oldWindow.isHiddenPopup {
         lastNonPopupFocusedWindowByWorkspace[oldFocus.workspace.name] = oldWindow.windowId
     }

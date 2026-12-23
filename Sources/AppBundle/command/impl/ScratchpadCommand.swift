@@ -10,8 +10,11 @@ struct ScratchpadCommand: Command {
         guard let scratchpad = config.scratchpads[name] else {
             return .fail(io.err("Unknown scratchpad '\(name)'. Scratchpads are defined in [scratchpad.\(name)] config table"))
         }
+        let request = PopupHandoff.newRequest()
         let nsApp = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == scratchpad.appId && !$0.isTerminated }
-        guard let nsApp, let app = try? await MacApp.getOrRegister(nsApp) else {
+        let registered: MacApp? = if let nsApp { try? await MacApp.getOrRegister(nsApp) } else { nil }
+        guard request == PopupHandoff.latestRequest else { return .succ }
+        guard let nsApp, let app = registered else {
             // Its window will be summoned once detected. See: runOnWindowDetected
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: scratchpad.appId) else {
                 return .fail(io.err("Can't find app with bundle id '\(scratchpad.appId)'"))
@@ -64,22 +67,20 @@ struct ScratchpadCommand: Command {
             return .succ
         }
         clearSuppressedFallbackAfterPopupHide()
-        let wasHidden = app.isAppHidden
         if shouldFocusPopupWindowInPlace(window) {
             guard await focusPopupWindowInPlace(window, nsApp: nsApp, hideOtherPopups: true) else {
                 return .fail(io.err("Failed to unhide '\(name)'"))
             }
             return .succ
         }
-        guard await showScratchpadWindow(window, scratchpad, to: focus.workspace, activating: true) else {
+        guard await showAndFocusScratchpadWindow(window, scratchpad, to: focus.workspace) else {
+            if request != PopupHandoff.latestRequest { return .succ }
             return .fail(io.err("Failed to unhide '\(name)'"))
         }
-        _ = window.focusWindow()
-        // Done already for an app that was hidden. See: showScratchpadWindow
-        if !wasHidden {
+        if !PopupHandoff.isTarget(window) {
             hideOtherPopupsAndSuppressFallback(for: window, otherThan: app)
+            window.nativeFocus()
         }
-        window.nativeFocus()
         return .succ
     }
 }
@@ -342,25 +343,22 @@ func resizedPopupFrame(_ rect: Rect, to size: CGSize, in area: Rect) -> Rect {
 
 /// Summons the window, and shows its app if it's hidden. The app is shown only once the window is in place: macOS slides a
 /// window that waits in the corner back into view when its app is shown, e.g. after a workspace switch hid it there.
-/// `activating`: the app is activated, and another pop-up that is shown goes away at once. See: hidePopups
-@MainActor @discardableResult func showScratchpadWindow(_ window: MacWindow, _ scratchpad: Scratchpad, to workspace: Workspace, activating: Bool = false) async -> Bool {
+@MainActor func showAndFocusScratchpadWindow(_ window: MacWindow, _ scratchpad: Scratchpad, to workspace: Workspace) async -> Bool {
+    let request = PopupHandoff.latestRequest
+    let previous = globalFocus.windowOrNil
     summonScratchpadWindow(window, scratchpad, to: workspace)
     let app = window.macApp
-    let nsApp = app.nsApp
-    guard app.isAppHidden else { return true }
-    // Shown anew, at its size from the config. A size chosen before it was hidden that wasn't remembered is stale
-    if let (name, _) = window.namedScratchpad { popupSizesChosenByUser[name] = nil }
-    let windowsToWaitFor = [window] + siblingScratchpadWindows(of: window).compactMap { $0 as? MacWindow }
-    await MacApp.waitForFrames(of: windowsToWaitFor, timeout: .milliseconds(250))
-    guard app.unhideApp() else { return false }
-    if activating {
-        // An app hides at once while it's active, and takes a while once another app is activated: e.g. Microsoft Edge or
-        // WhatsApp stay in sight for more than 100 ms. So the other pop-up is hidden before this app is activated, right
-        // after: macOS would activate yet another app meanwhile otherwise. This app is shown first, so that the screen
-        // doesn't show what's behind them for a moment
-        let hidAny = hideOtherPopupsAndSuppressFallback(for: window, otherThan: app)
-        if hidAny { MacApp.activateNow(nsApp) }
+    if app.isAppHidden {
+        // Shown anew, at its size from the config. A size chosen before it was hidden that wasn't remembered is stale
+        if let (name, _) = window.namedScratchpad { popupSizesChosenByUser[name] = nil }
+        let windowsToWaitFor = [window] + siblingScratchpadWindows(of: window).compactMap { $0 as? MacWindow }
+        await MacApp.waitForFrames(of: windowsToWaitFor, timeout: .milliseconds(250))
+        guard request == PopupHandoff.latestRequest, window.lifeStatus == .alive,
+              MacWindow.allWindowsMap[window.windowId] === window, window.nodeWorkspace === workspace, globalFocus.workspace === workspace,
+              app.unhideApp() else { return false }
     }
+    guard window.focusWindow() else { return false }
+    PopupHandoff.begin(from: previous, to: window)
     return true
 }
 
@@ -580,6 +578,7 @@ func shouldHidePopupsOnAppActivation(
         isConfirmedFrontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
         isAwaitingExpectedFocus: isAwaitingExpectedFocusAfterPopupHide(forActivatedPid: pid),
     ) else { return }
+    if PopupHandoff.ignoresActivation(pid, isPopup: isScratchpadBundleId(nsApp.bundleIdentifier, in: config.scratchpads)) { return }
     let label = nsApp.localizedName ?? nsApp.bundleIdentifier ?? "pid \(pid)"
     _ = hidePopups(otherThanPid: pid, reason: "activated \(label)")
 }

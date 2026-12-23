@@ -25,6 +25,7 @@ final class MacApp: AbstractApp {
     // todo: start prunning after we get rid of closedWindowsCache
     private var windowIdMapping = BiDictionary<OpaqueWindowId, UInt32>()
     @MainActor private static var focusJob: RunLoopJob? = nil
+    @MainActor private static var focusJobWindowId: OpaqueWindowId?
     /// Raises the incoming focused window before outgoing windows hide. See: raiseWithoutActivating
     private var preHideRaiseJob: RunLoopJob? = nil
     /// Tracks AX refresh timeouts and in-flight probes so a hung background app doesn't stall every subsequent refresh
@@ -54,6 +55,12 @@ final class MacApp: AbstractApp {
     /*conforms*/ var bundlePath: String? { nsApp.bundleURL?.path }
 
     @MainActor private var optimisticHidden: (value: Bool, expiresAt: ContinuousClock.Instant)? = nil
+    @MainActor private var pendingHideUntil: ContinuousClock.Instant?
+
+    @MainActor func consumePendingHide() -> Bool {
+        defer { pendingHideUntil = nil }
+        return pendingHideUntil.map { .now < $0 } ?? false
+    }
 
     @MainActor var isAppHidden: Bool {
         if let optimisticHidden, ContinuousClock.now < optimisticHidden.expiresAt {
@@ -82,6 +89,7 @@ final class MacApp: AbstractApp {
     @MainActor @discardableResult func hideApp() -> Bool {
         guard !nsApp.isTerminated else { return false }
         setOptimisticHidden(true)
+        pendingHideUntil = optimisticHidden?.expiresAt
         _ = nsApp.hide()
         return true
     }
@@ -246,6 +254,10 @@ final class MacApp: AbstractApp {
         }
     }
 
+    @MainActor static func cancelNativeFocus(of windowId: OpaqueWindowId) {
+        if focusJobWindowId == windowId { focusJob?.cancel() }
+    }
+
     @MainActor func nativeFocus(_ windowId: OpaqueWindowId) {
         if serverArgs.isReadOnly { return }
         MacApp.focusJob?.cancel()
@@ -258,6 +270,7 @@ final class MacApp: AbstractApp {
         {
             nsApp.activateIgnoringOtherApps()
         } else {
+            MacApp.focusJobWindowId = windowId
             MacApp.focusJob = withWindowAsync(windowId, .cancellable) { [nsApp] window, job in
                 try job.checkCancellation()
                 // Raise firstly to make sure that by the time we activate the app, the window would be already on top

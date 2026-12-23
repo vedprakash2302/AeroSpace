@@ -133,6 +133,7 @@ private struct SuppressedFallbackFocus {
     if nativeFocused?.parent is MacosPopupWindowsContainer {
         return
     }
+    if let nativeFocused, PopupHandoff.ignoresFocusSample(nativeFocused, now: now) { return }
     if let suppressed = suppressedFallbackAfterPopupHide {
         let liveCaptured = suppressed.capturedFallback.flatMap { captured in
             captured.generation == appActivationGeneration && now < captured.until ? captured : nil

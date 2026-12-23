@@ -335,7 +335,8 @@ final class PendingNativeFocus {
 
     /// Nothing to focus if the session didn't change the focus
     init(focusBefore: Window?, focusAfter: Window?) {
-        window = focusBefore != focusAfter ? focusAfter : nil
+        // A pop-up handoff already issued native focus; only a confirmed activation can dismiss its predecessor.
+        if let focusAfter, focusBefore != focusAfter, !PopupHandoff.isTarget(focusAfter) { window = focusAfter }
         didMoveToEmptyWorkspace = focusBefore != nil && focusAfter == nil
     }
 
@@ -346,7 +347,7 @@ final class PendingNativeFocus {
     func focusIfPending() {
         // Another session may have moved the focus while this one waited for the windows. The stale one must not take
         // the macOS focus back
-        if let window, window == globalFocus.windowOrNil {
+        if let window, window == globalFocus.windowOrNil, !PopupHandoff.isTarget(window) {
             if let macWindow = window as? MacWindow {
                 let (_, activePids) = hidePopups(
                     otherThan: macWindow.macApp,

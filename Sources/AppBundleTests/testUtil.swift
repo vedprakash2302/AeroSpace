@@ -74,7 +74,9 @@ func setUpWorkspacesForTests() {
     check(globalFocus.workspace === Workspace.all.singleOrNil(), Workspace.all.map(\.description).joined(separator: ", "))
     check(mainMonitorInfo.setVisibleWorkspace(globalFocus.workspace))
 
-    for app in [TestApp.shared, TestApp.other] {
+    PopupHandoff.newRequest()
+    appForTests = nil
+    for app in [TestApp.shared, TestApp.other, TestApp.fallback] {
         app.focusedWindow = nil
         app.windows = []
         app.isAppHidden = false

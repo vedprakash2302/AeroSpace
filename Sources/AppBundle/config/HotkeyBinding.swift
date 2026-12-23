@@ -4,6 +4,7 @@ import Foundation
 import HotKey
 
 @MainActor private var hotkeys: [String: HotKey] = [:]
+@MainActor private var latestPopupPress: UInt64 = 0
 
 @MainActor func resetHotKeys() {
     // Explicitly unregister all hotkeys. We cannot always rely on destruction of the HotKey object to trigger
@@ -34,11 +35,18 @@ extension HotKey {
         hotkeys[binding.descriptionWithKeyCode] = HotKey(key: binding.keyCode, modifiers: binding.modifiers, keyDownHandler: {
             Task.startUnstructured {
                 if let activeMode {
+                    // Light sessions can finish their initial native focus queries out of order. An older direct
+                    // pop-up binding mustn't run after a newer one (or turn that newer summon into a dismissal).
+                    let commands = config.modes[activeMode]?.bindings[binding.descriptionWithKeyCode]?.commands
+                    let isPopupPress = if case .cmd(is ScratchpadCommand) = commands { true } else { false }
+                    if isPopupPress { latestPopupPress &+= 1 }
+                    let press = latestPopupPress
                     broadcastEvent(.bindingTriggered(
                         mode: activeMode,
                         binding: binding.descriptionWithKeyNotation,
                     ))
                     try await runLightSession(.hotkeyBinding, .checkServerIsEnabledOrDie()) { () throws in
+                        if isPopupPress, press != latestPopupPress { return }
                         _ = await config.modes[activeMode]?.bindings[binding.descriptionWithKeyCode]?.commands
                             .run(.defaultEnv, .emptyStdin)
                     }

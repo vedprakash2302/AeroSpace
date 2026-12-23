@@ -397,7 +397,9 @@ extension Window {
     hideOtherPopups: Bool = false,
 ) async -> Bool {
     let app = window.app
+    let request = PopupHandoff.latestRequest
     guard await unhidePopupAppInPlace(app) else { return false }
+    guard request == PopupHandoff.latestRequest else { return true }
     if window.parent is MacosMinimizedWindowsContainer {
         window.setNativeMinimized(false)
         if hideOtherPopups, let macApp = app as? MacApp {

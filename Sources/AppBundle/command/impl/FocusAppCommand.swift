@@ -7,6 +7,7 @@ struct FocusAppCommand: Command {
 
     func run(_ env: CmdEnv, _ io: CmdIo) async -> BinaryExitCode {
         let query = args.app.val
+        let request = PopupHandoff.newRequest()
         guard let nsApp = findRunningAppForFocusApp(query) else {
             if args.noLaunch { return .fail(io.err("App '\(query)' is not running")) }
             guard let url = findAppUrlForFocusApp(query) else { return .fail(io.err("Can't find app '\(query)'")) }
@@ -19,7 +20,9 @@ struct FocusAppCommand: Command {
         }
         let pid = nsApp.processIdentifier
         if let scratchpad = config.scratchpads.values.first(where: { $0.appId == nsApp.bundleIdentifier }) {
-            guard let macApp = try? await MacApp.getOrRegister(nsApp),
+            let registered = try? await MacApp.getOrRegister(nsApp)
+            guard request == PopupHandoff.latestRequest else { return .succ }
+            guard let macApp = registered,
                   let window = macApp.keptOpenPopupWindowCandidate ?? macApp.scratchpadWindowCandidate
             else {
                 clearSuppressedFallbackAfterPopupHide()
@@ -35,11 +38,11 @@ struct FocusAppCommand: Command {
                 }
                 return .succ
             }
-            guard await showScratchpadWindow(window, scratchpad, to: globalFocus.workspace) else {
+            let focusBefore = globalFocus.windowOrNil
+            guard await showAndFocusScratchpadWindow(window, scratchpad, to: globalFocus.workspace) else {
+                if request != PopupHandoff.latestRequest { return .succ }
                 return .fail(io.err("Failed to unhide '\(query)'"))
             }
-            let focusBefore = globalFocus.windowOrNil
-            _ = window.focusWindow()
             // Unlike the scratchpad command, it never hides the app
             if focusBefore == globalFocus.windowOrNil && !nsApp.isActive { window.nativeFocus() }
             return .succ

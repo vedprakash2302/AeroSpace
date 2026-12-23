@@ -21,6 +21,8 @@ final class TestApp: AbstractApp {
     /// For tests about windows of different apps
     @MainActor
     static let other = TestApp(pid: 1, rawAppBundleId: "bobko.AeroSpace.test-app-2")
+    @MainActor
+    static let fallback = TestApp(pid: 2, rawAppBundleId: "bobko.AeroSpace.test-app-3")
 
     private init(pid: Int32, rawAppBundleId: String) {
         self.pid = pid

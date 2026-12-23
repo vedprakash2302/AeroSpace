@@ -6,10 +6,21 @@ enum GlobalObserver {
         let nsApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         let name = notification.name
         // Delivered on the main queue. Before the lock screen is filtered out: it's in front then
-        MainActor.assumeIsolated {
+        let superseded = MainActor.assumeIsolated {
+            if name == NSWorkspace.didUnhideApplicationNotification, let pid = nsApp?.processIdentifier,
+               MacApp.allAppsMap[pid]?.hasActiveOptimisticHiddenTrue == true,
+               PopupHandoff.supersedesVisibilityChange(of: pid, hidden: false)
+            {
+                return true
+            }
             trackApp(name, nsApp)
-            if name == NSWorkspace.activeSpaceDidChangeNotification { invalidateDisplayVisibility() }
+            if name == NSWorkspace.activeSpaceDidChangeNotification {
+                PopupHandoff.newRequest()
+                invalidateDisplayVisibility()
+            }
+            return false
         }
+        if superseded { return }
         // Third line of defence against lock screen window. See: closedWindowsCache
         // Second and third lines of defence are technically needed only to avoid potential flickering
         if nsApp?.bundleIdentifier == lockScreenAppBundleId {
@@ -110,12 +121,24 @@ enum GlobalObserver {
         let notifName = notification.name.rawValue
         let nsApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         let name = notification.name
-        MainActor.assumeIsolated { trackApp(name, nsApp) }
+        let superseded = MainActor.assumeIsolated {
+            if let pid = nsApp?.processIdentifier, let app = MacApp.allAppsMap[pid],
+               app.consumePendingHide(), PopupHandoff.supersedesVisibilityChange(of: pid, hidden: true)
+            {
+                app.unhideApp()
+                return true
+            }
+            trackApp(name, nsApp)
+            return false
+        }
+        if superseded { return }
         let pid = nsApp?.processIdentifier
         let appId = nsApp?.bundleIdentifier
         Task.startUnstructured { @MainActor in
             guard let token: RunSessionGuard = .isServerEnabled else { return }
             try await runLightSession(.globalObserver(notifName), token) {
+                // This session may have been waiting for AX while a shortcut showed the same pop-up again.
+                if let pid, let app = MacApp.allAppsMap[pid], app.isScratchpadApp, !app.isAppHidden { return }
                 // Also when the app hid itself, e.g. cmd-h. A pop-up that AeroSpace hid was remembered already
                 clearRecentlyLaunchedScratchpadApp(appId)
                 rememberScratchpadSize(appId: appId)
