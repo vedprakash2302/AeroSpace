@@ -43,7 +43,7 @@ struct FloatingFill {
     if isOn {
         guard let current = await floatingFrame(window, on: workspace) else { return false }
         window.floatingFill = FloatingFill(previous: RelativeRect(current, in: monitor.visibleRect), filledAt: .now)
-        placeFloating(window, noOuterGaps ? monitor.visibleRect : monitor.visibleRectPaddedByOuterGaps, on: workspace, from: current)
+        placeFloating(window, noOuterGaps ? monitor.visibleRectPaddedByBorder : monitor.visibleRectPaddedByOuterGaps, on: workspace, from: current)
     } else {
         guard let fill = window.floatingFill else { return false }
         window.floatingFill = nil

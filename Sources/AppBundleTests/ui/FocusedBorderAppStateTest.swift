@@ -7,15 +7,47 @@ import Testing
 struct FocusedBorderAppStateTest {
     private let now = ContinuousClock.now
 
+    @Test func onlyFreshConflictsCanUndoAnUnacknowledgedWindowSwitch() {
+        var state = FocusedBorderAppState()
+        state.appActivated(1)
+        state.activatedByAeroSpace(1, windowId: 2, now: now)
+        let early = state.beginFocusSample(now: now + .milliseconds(10))
+        state.recordFocusSample(early, pid: 1, windowId: 1)
+        assertFalse(state.shouldReconcile(1, insteadOf: 2, pid: 1))
+        let late = state.beginFocusSample(now: now + .seconds(1))
+        _ = state.beginFocusSample(now: now + .seconds(1)) // Newer request timed out
+        state.recordFocusSample(late, pid: 1, windowId: 1)
+        assertFalse(state.shouldReconcile(1, insteadOf: 2, pid: 1))
+        let fresh = state.beginFocusSample(now: now + .seconds(1))
+        state.recordFocusSample(fresh, pid: 1, windowId: 1)
+        assertFalse(state.shouldReconcile(1, insteadOf: 3, pid: 1))
+        assertTrue(state.shouldReconcile(1, insteadOf: 2, pid: 1))
+        assertFalse(state.shouldReconcile(1, insteadOf: 2, pid: 1))
+    }
+
+    @Test func acknowledgedOrSupersededWindowSwitchCannotReclaimFocus() {
+        var state = FocusedBorderAppState()
+        state.appActivated(1)
+        state.activatedByAeroSpace(1, windowId: 2, now: now)
+        let sample = state.beginFocusSample(now: now)
+        state.recordFocusSample(sample, pid: 1, windowId: 2)
+        #expect(state.expectedWindow == nil)
+        state.activatedByAeroSpace(1, windowId: 3, now: now)
+        let late = state.beginFocusSample(now: now + .seconds(1))
+        state.appActivated(2)
+        state.recordFocusSample(late, pid: 1, windowId: 1)
+        assertFalse(state.shouldReconcile(1, insteadOf: 3, pid: 1))
+    }
+
     @Test func desktopInTheSameAppDoesNotKeepTheOldWindowBorder() {
         var state = FocusedBorderAppState()
         state.appActivated(1)
         let sample = state.beginFocusSample()
-        state.recordFocusSample(sample, pid: 1, hasWindow: false)
+        state.recordFocusSample(sample, pid: 1, windowId: nil)
         assertEquals(state.frontmostPid, 1)
         assertFalse(state.isInUse(1, at: now))
         let focus = state.beginFocusSample()
-        state.recordFocusSample(focus, pid: 1, hasWindow: true)
+        state.recordFocusSample(focus, pid: 1, windowId: 10)
         assertTrue(state.isInUse(1, at: now))
     }
 
@@ -24,11 +56,11 @@ struct FocusedBorderAppStateTest {
         state.appActivated(1)
         let stale = state.beginFocusSample()
         state.activatedByAeroSpace(1, now: now)
-        state.recordFocusSample(stale, pid: 1, hasWindow: false)
+        state.recordFocusSample(stale, pid: 1, windowId: nil)
         assertTrue(state.isInUse(1, at: now + .seconds(1)))
         let old = state.beginFocusSample()
         _ = state.beginFocusSample() // A timeout doesn't disqualify the window either
-        state.recordFocusSample(old, pid: 1, hasWindow: false)
+        state.recordFocusSample(old, pid: 1, windowId: nil)
         assertTrue(state.isInUse(1, at: now + .seconds(1)))
     }
 
@@ -37,7 +69,7 @@ struct FocusedBorderAppStateTest {
         state.appActivated(1)
         state.activatedByAeroSpace(1, now: now)
         let sample = state.beginFocusSample()
-        state.recordFocusSample(sample, pid: 1, hasWindow: false)
+        state.recordFocusSample(sample, pid: 1, windowId: nil)
         assertTrue(state.isInUse(1, at: now))
         assertFalse(state.isInUse(1, at: now + FocusedBorderAppState.optimisticActivationTtl))
         state.appActivated(2)

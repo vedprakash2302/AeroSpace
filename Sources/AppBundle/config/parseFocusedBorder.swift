@@ -9,6 +9,10 @@ struct FocusedBorderConfig: Withable, Equatable {
     var radius: Int = 10
 
     var isEnabled: Bool { width > 0 }
+
+    /// Only one window is outlined at a time: adjacent tiles share one strip, not two. Keep the saved
+    /// spacing intact so reducing or disabling the border restores the user's smaller gaps.
+    func effectiveGap(_ configured: Int) -> Int { isEnabled ? max(configured, width) : configured }
 }
 
 struct RgbaColor: Equatable, Sendable {

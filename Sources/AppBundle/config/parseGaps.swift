@@ -67,17 +67,20 @@ struct ResolvedGaps {
         let right: Int
     }
 
-    @MainActor init(gaps: Gaps, monitor: any MonitorInfo) {
+    @MainActor init(gaps: Gaps, monitor: any MonitorInfo, border: FocusedBorderConfig = config.focusedBorder) {
+        // Resolve display-specific overrides first. Layout, minimum sizes and mouse resize limits must
+        // all agree on how much space is available, regardless of which tile is focused.
+        func gap(_ value: DynamicConfigValue<Int>) -> Int { border.effectiveGap(value.getValue(for: monitor)) }
         inner = .init(
-            vertical: gaps.inner.vertical.getValue(for: monitor),
-            horizontal: gaps.inner.horizontal.getValue(for: monitor),
+            vertical: gap(gaps.inner.vertical),
+            horizontal: gap(gaps.inner.horizontal),
         )
 
         outer = .init(
-            left: gaps.outer.left.getValue(for: monitor),
-            bottom: gaps.outer.bottom.getValue(for: monitor),
-            top: gaps.outer.top.getValue(for: monitor),
-            right: gaps.outer.right.getValue(for: monitor),
+            left: gap(gaps.outer.left),
+            bottom: gap(gaps.outer.bottom),
+            top: gap(gaps.outer.top),
+            right: gap(gaps.outer.right),
         )
     }
 }

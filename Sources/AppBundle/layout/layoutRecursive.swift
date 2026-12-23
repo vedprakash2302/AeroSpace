@@ -11,7 +11,10 @@ extension Workspace {
         // If monitors are aligned vertically and the monitor below has smaller width, then macOS may not allow the
         // window on the upper monitor to take full width. rect.height - 1 resolves this problem
         // But I also faced this problem in monitors horizontal configuration. ¯\_(ツ)_/¯
-        try await layoutRecursive(rect.topLeftCorner, width: rect.width, height: rect.height - 1, virtual: rect, LayoutContext(self, knownFloatingRects: knownFloatingRects))
+        // When the bottom gap is just the stroke, it already reserves that point. Don't leave a seam.
+        let context = LayoutContext(self, knownFloatingRects: knownFloatingRects)
+        let fitsBorder = config.focusedBorder.isEnabled && context.resolvedGaps.outer.bottom == config.focusedBorder.width
+        try await layoutRecursive(rect.topLeftCorner, width: rect.width, height: fitsBorder ? rect.height : rect.height - 1, virtual: rect, context)
     }
 }
 
@@ -134,10 +137,20 @@ extension Window {
 
     @MainActor
     fileprivate func layoutFullscreen(_ context: LayoutContext) {
-        let monitorRect = noOuterGapsInFullscreen
-            ? context.workspace.workspaceMonitorInfo.visibleRect
-            : context.workspace.workspaceMonitorInfo.visibleRectPaddedByOuterGaps
-        setAxFrame(monitorRect.topLeftCorner, CGSize(width: monitorRect.width, height: monitorRect.height))
+        let rect = fullscreenRect(on: context.workspace.workspaceMonitorInfo)
+        setAxFrame(rect.topLeftCorner, rect.size)
+    }
+
+    @MainActor func fullscreenRect(on monitor: MonitorInfo) -> Rect {
+        noOuterGapsInFullscreen ? monitor.visibleRectPaddedByBorder : monitor.visibleRectPaddedByOuterGaps
+    }
+
+    /// Fullscreen deliberately has no ordinary tiling slot (e.g. for mouse resizing), but the frame that the
+    /// layout requests still changes when the workspace moves between monitors or the outer gaps change.
+    @MainActor var borderLayoutRect: Rect? {
+        if isFloating { return lastObservedFloatingRect }
+        if isFullscreen, let workspace = nodeWorkspace { return fullscreenRect(on: workspace.workspaceMonitorInfo) }
+        return lastAppliedLayoutPhysicalRect
     }
 }
 
@@ -154,6 +167,10 @@ extension TilingContainer {
 
         let lastIndex = inhabitedChildren.indices.last
         let rawGap = context.resolvedGaps.inner.get(orientation).toDouble()
+        // Split one shared strip at a single integral boundary. Rounding a half-point position and a
+        // half-point size independently can otherwise leave too little space for an odd-width stroke.
+        let alignEdges = config.focusedBorder.isEnabled && rawGap == CGFloat(config.focusedBorder.width)
+        func align(_ edge: CGFloat) -> CGFloat { (edge + 0.5).rounded(.down) }
         // Gaps. Consider 4 cases:
         // 1. Multiple children. Layout first child
         // 2. Multiple children. Layout last child
@@ -174,10 +191,17 @@ extension TilingContainer {
         )
         for (i, child) in inhabitedChildren.enumerated() {
             let size = sizes[i]
+            var origin = i == 0 ? point : point.addingOffset(orientation, rawGap / 2)
+            var length = size - gap(i)
+            if alignEdges {
+                let start = orientation == .h ? origin.x : origin.y
+                length = align(start + length) - align(start)
+                origin = origin.addingOffset(orientation, align(start) - start)
+            }
             try await child.layoutRecursive(
-                i == 0 ? point : point.addingOffset(orientation, rawGap / 2),
-                width: orientation == .h ? size - gap(i) : width,
-                height: orientation == .v ? size - gap(i) : height,
+                origin,
+                width: orientation == .h ? length : width,
+                height: orientation == .v ? length : height,
                 virtual: Rect(
                     topLeftX: virtualPoint.x,
                     topLeftY: virtualPoint.y,

@@ -28,16 +28,19 @@ private let missionControlShownAt = OSAllocatedUnfairLock<ContinuousClock.Instan
 /// The Dock covers every display with a window at the Dock's level while Mission Control is shown, also while it's going
 /// away. The Dock itself is at that level too, but it's never as big as a display
 private func isMissionControlCoverOnScreen() -> Bool {
-    guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
+    guard let infos = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return false }
     var count: UInt32 = 0
-    guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+    guard unsafe CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
     var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
     guard unsafe CGGetActiveDisplayList(count, &displays, &count) == .success else { return false }
-    let displayBounds = displays.prefix(Int(count)).map { CGDisplayBounds($0) }
+    return hasMissionControlCover(in: infos, displayBounds: displays.prefix(Int(count)).map { CGDisplayBounds($0) })
+}
+
+func hasMissionControlCover(in infos: [[String: Any]], displayBounds: [CGRect]) -> Bool {
     let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
     return infos.contains { info in
-        guard (info[kCGWindowOwnerName as String] as? String) == "Dock",
-              (info[kCGWindowLayer as String] as? Int) == dockLevel,
+        guard (info[kCGWindowLayer as String] as? Int) == dockLevel,
+              (info[kCGWindowOwnerName as String] as? String) == "Dock",
               let dict = info[kCGWindowBounds as String] as? NSDictionary,
               let bounds = CGRect(dictionaryRepresentation: dict)
         else { return false }

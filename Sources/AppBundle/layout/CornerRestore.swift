@@ -46,7 +46,7 @@ final class CornerRestore {
                 pending.removeAll { $0.window.cornerRestore !== $0.restore }
                 if pending.isEmpty { return }
                 let sampledAt = ContinuousClock.now
-                let snapshots = await fetchWindowSnapshots(pending.map(\.nativeId))
+                guard let snapshots = await fetchWindowSnapshots(pending.map(\.nativeId)) else { continue }
                 let displays = globalUnsortedMonitorInfos.map(\.visibleRect)
                 for check in pending where check.window.cornerRestore === check.restore {
                     check.restore.observe(check, snapshots[check.nativeId], displays, retry: retry, sampledAt: sampledAt)
@@ -55,6 +55,7 @@ final class CornerRestore {
             }
             for check in pending where check.window.cornerRestore === check.restore {
                 check.window.cornerRestore = nil // A later event can still verify it, but won't start another retry loop
+                FocusedWindowBorder.shared.movedWhileWaiting(check.window)
             }
         }
     }
@@ -74,6 +75,7 @@ final class CornerRestore {
         guard let snapshot else { return }
         switch snapshot.placement(for: window.app.pid, on: displays) {
             case .visible:
+                guard window.macApp.canConfirmBorder(id, rect: snapshot.rect, sampledAt: sampledAt) else { return }
                 window.cornerRestore = nil
                 window.borderVisibility = .visible
                 FocusedWindowBorder.shared.restored(window, rect: snapshot.rect)
@@ -87,7 +89,7 @@ final class CornerRestore {
         let frame: RequestedFrame
         switch window.windowParentCases {
             case .tilingContainer:
-                guard let slot = window.lastAppliedLayoutPhysicalRect else { return }
+                guard let slot = window.borderLayoutRect else { return }
                 frame = RequestedFrame(topLeft: slot.topLeftCorner, size: slot.size)
             case .floatingWindowsContainer:
                 guard let floatingPosition else { return }

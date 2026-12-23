@@ -15,23 +15,46 @@ struct FocusedBorderAppState {
     private(set) var optimisticFrontmost: (pid: pid_t, expiresAt: ContinuousClock.Instant)? = nil
     private(set) var hiddenPids: Set<pid_t> = []
     private var focusSample: UInt64 = 0
+    private var sampleAfterDeadline = false
     private var windowlessPid: pid_t?
+    /// Switching windows inside the frontmost app need not produce an app activation. A refused raise
+    /// leaves the native ID unchanged, which the regular focus cache correctly ignores during a switch.
+    private(set) var expectedWindow: (pid: pid_t, id: OpaqueWindowId, expiresAt: ContinuousClock.Instant)?
+    private var conflictingWindow: OpaqueWindowId?
 
-    mutating func beginFocusSample() -> UInt64 {
+    mutating func beginFocusSample(now: ContinuousClock.Instant = .now) -> UInt64 {
         focusSample &+= 1
+        sampleAfterDeadline = expectedWindow.map { now >= $0.expiresAt } ?? false
+        conflictingWindow = nil
         return focusSample
     }
 
     /// Logical focus is retained when the user clicks the desktop. Only a definitive native reply can disqualify
     /// the border; timeouts, unsupported attributes and stale replies must not clear it.
-    mutating func recordFocusSample(_ sample: UInt64, pid: pid_t, hasWindow: Bool) {
+    mutating func recordFocusSample(_ sample: UInt64, pid: pid_t, windowId: OpaqueWindowId?) {
         guard sample == focusSample, pid == frontmostPid else { return }
-        windowlessPid = hasWindow ? nil : pid
+        windowlessPid = windowId == nil ? pid : nil
+        guard let expectedWindow, expectedWindow.pid == pid, let windowId else { return }
+        if windowId == expectedWindow.id {
+            self.expectedWindow = nil
+        } else if sampleAfterDeadline {
+            conflictingWindow = windowId
+        }
+    }
+
+    /// Only a fresh AX answer counts, never the WindowServer Z-order fallback on timeout.
+    mutating func shouldReconcile(_ observed: OpaqueWindowId, insteadOf logical: OpaqueWindowId?, pid: pid_t) -> Bool {
+        guard let expectedWindow, expectedWindow.pid == pid, expectedWindow.id == logical,
+              conflictingWindow == observed, frontmostPid == pid, !hiddenPids.contains(pid) else { return false }
+        self.expectedWindow = nil
+        conflictingWindow = nil
+        return true
     }
 
     /// What macOS tells when asked. An activation by AeroSpace that is yet to be told about still counts
     mutating func seed(frontmostPid: pid_t?, hiddenPids: Set<pid_t>) {
         focusSample &+= 1
+        expectedWindow = nil
         windowlessPid = nil
         self.frontmostPid = frontmostPid
         self.hiddenPids = hiddenPids
@@ -40,6 +63,8 @@ struct FocusedBorderAppState {
     /// macOS told that the app is in front
     mutating func appActivated(_ pid: pid_t) {
         focusSample &+= 1
+        if expectedWindow?.pid != pid { expectedWindow = nil }
+        conflictingWindow = nil
         windowlessPid = nil
         frontmostPid = pid
         optimisticFrontmost = nil
@@ -47,6 +72,7 @@ struct FocusedBorderAppState {
     }
 
     mutating func appHidden(_ pid: pid_t) {
+        if expectedWindow?.pid == pid { expectedWindow = nil }
         hiddenPids.insert(pid)
     }
 
@@ -56,15 +82,18 @@ struct FocusedBorderAppState {
 
     /// macOS activates another app and tells about it
     mutating func appTerminated(_ pid: pid_t) {
+        if expectedWindow?.pid == pid { expectedWindow = nil }
         hiddenPids.remove(pid)
         if frontmostPid == pid { frontmostPid = nil }
         if optimisticFrontmost?.pid == pid { optimisticFrontmost = nil }
     }
 
     /// AeroSpace asked macOS to activate the app. macOS tells once it did, unless the app was in front already
-    mutating func activatedByAeroSpace(_ pid: pid_t, now: ContinuousClock.Instant) {
+    mutating func activatedByAeroSpace(_ pid: pid_t, windowId: OpaqueWindowId? = nil, now: ContinuousClock.Instant) {
         focusSample &+= 1
         windowlessPid = nil
+        conflictingWindow = nil
+        expectedWindow = pid == frontmostPid ? windowId.map { (pid, $0, now + Self.optimisticActivationTtl) } : nil
         optimisticFrontmost = (pid, now + Self.optimisticActivationTtl)
     }
 
@@ -93,16 +122,21 @@ struct FocusedBorderAppState {
 
 /// AeroSpace asked macOS to activate the app. If macOS doesn't tell in time that it did, e.g. the activation failed, the
 /// border is updated again, so that it doesn't stay on a window of an app that isn't in front
-@MainActor func recordActivationByAeroSpace(_ pid: pid_t) {
+@MainActor func recordActivationByAeroSpace(_ pid: pid_t, windowId: OpaqueWindowId? = nil) {
     let now = ContinuousClock.now
-    focusedBorderAppState.activatedByAeroSpace(pid, now: now)
+    focusedBorderAppState.activatedByAeroSpace(pid, windowId: windowId, now: now)
     let expiresAt = now + FocusedBorderAppState.optimisticActivationTtl
     Task.startUnstructured { @MainActor in
         try? await Task.sleep(until: expiresAt + .milliseconds(1), clock: .continuous)
-        guard focusedBorderAppState.optimisticFrontmost?.expiresAt == expiresAt,
-              !focusedBorderAppState.isInUse(pid, at: .now),
-              TrayMenuModel.shared.isEnabled
-        else { return }
-        updateFocusedWindowBorder()
+        guard TrayMenuModel.shared.isEnabled else { return }
+        if let expected = focusedBorderAppState.expectedWindow, expected.expiresAt == expiresAt,
+           globalFocus.windowOrNil?.windowId == expected.id
+        {
+            // Reuse the normal, cancellable native sample. Don't adopt an early reply that may predate the raise.
+            scheduleCancellableCompleteRefreshSession(.ax("unconfirmed window focus"))
+        }
+        if focusedBorderAppState.optimisticFrontmost?.expiresAt == expiresAt, !focusedBorderAppState.isInUse(pid, at: .now) {
+            updateFocusedWindowBorder()
+        }
     }
 }

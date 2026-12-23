@@ -75,6 +75,11 @@ struct SpacingPreset: Equatable {
 }
 
 extension ConfigDocument {
+    /// Display the live layout value without overwriting a smaller saved value or display override.
+    func effectiveGapValue(_ kind: GapKind, _ target: GapTarget) -> Int {
+        previewBorder.effectiveGap(gapValue(kind, target))
+    }
+
     func gapValue(_ kind: GapKind, _ target: GapTarget) -> Int {
         let side = kind.sides[0]
         let draft = gap(side.group, side.rawValue)
@@ -165,14 +170,21 @@ struct PreviewGeometry {
     let menuHeight: CGFloat
     let regions: [GapSide: CGRect]
     let scale: CGFloat
+    let lineWidth: CGFloat
 
-    init(size: CGSize, doc: ConfigDocument, target: GapTarget) {
+    init(size: CGSize, doc: ConfigDocument, target: GapTarget, editingBorder: Bool = false) {
         let factor = size.width / 1100
         scale = factor
         let menu = 24 * factor
         menuHeight = menu
+        // The border editor magnifies thin strokes. Reserve the same space that the canvas will paint.
+        let border = doc.previewBorder
+        let thickness = CGFloat(border.width)
+        let line = editingBorder ? min(thickness, 3 + thickness * factor) : max(1, thickness * factor)
+        let minimum = border.isEnabled ? line : 0
+        lineWidth = minimum
         func gap(_ side: GapSide, _ dimension: CGFloat) -> CGFloat {
-            min(max(CGFloat(doc.gapValue(.side(side), target)) * factor, 0), dimension * 0.3)
+            min(max(CGFloat(doc.gapValue(.side(side), target)) * factor, minimum), dimension * 0.3)
         }
         let left = gap(.left, size.width), right = gap(.right, size.width)
         let top = gap(.top, size.height - menu), bottom = gap(.bottom, size.height - menu)

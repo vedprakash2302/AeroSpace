@@ -6,6 +6,22 @@ import Testing
 @MainActor
 @Suite(.serializedGlobally)
 struct FrameStateTest {
+    @Test func slowResizeCannotConfirmTheOldSizeAgainstTheNewLayout() {
+        let start = ContinuousClock.now
+        let old = rect(28, 46, 1000, 800)
+        let desired = rect(28, 46, 800, 800)
+        let request = RequestedFrame(topLeft: desired.topLeftCorner, size: desired.size)
+        var state = FrameState(requested: request, job: RunLoopJob(.cancellable), previousRect: old)
+        #expect(!state.canConfirmBorder(rect: old, sampledAt: start + .milliseconds(100)))
+        state.appliedAt = start + .milliseconds(180)
+        // The read may have started before the frame landed and not returned until much later.
+        #expect(!state.canConfirmBorder(rect: old, sampledAt: start + .milliseconds(170)))
+        #expect(!state.canConfirmBorder(rect: old, sampledAt: start + .milliseconds(195)))
+        #expect(state.canConfirmBorder(rect: desired, sampledAt: start + .milliseconds(195)))
+        // A real app minimum or terminal grid remains authoritative once the frame has settled.
+        #expect(state.canConfirmBorder(rect: rect(28, 46, 824, 800), sampledAt: start + .milliseconds(290)))
+    }
+
     @Test func restoreRetryMustNotClobberPendingOrNewerFrames() {
         let now = ContinuousClock.now
         let frame = RequestedFrame(topLeft: Point(x: 28, y: 46), size: CGSize(width: 1672, height: 1039))

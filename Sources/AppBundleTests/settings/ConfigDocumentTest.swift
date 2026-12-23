@@ -104,6 +104,26 @@ struct ConfigDocumentTest {
         #expect(config.config.gaps.outer.left != .constant(8))
     }
 
+    @Test func testPreviewUsesOneSharedBorderAndPreservesTheSavedGaps() {
+        var document = doc("""
+            [focused-border]
+            width = 3
+            [gaps]
+            inner.horizontal = [{ monitor."built-in" = 1 }, 10]
+            """)
+        let size = CGSize(width: 550, height: 330)
+        let preview = PreviewGeometry(size: size, doc: document, target: .builtIn)
+        #expect(preview.upper.minX - preview.main.maxX == 1.5)
+        #expect(preview.main.minX == 1.5)
+        #expect(document.effectiveGapValue(.betweenWindows, .builtIn) == 3)
+        #expect(document.effectiveGapValue(.betweenWindows, .everyDisplay) == 10)
+        let magnified = PreviewGeometry(size: size, doc: document, target: .builtIn, editingBorder: true)
+        #expect(magnified.upper.minX - magnified.main.maxX == magnified.lineWidth)
+        document.set(["focused-border", "width"], nil)
+        #expect(document.effectiveGapValue(.betweenWindows, .builtIn) == 1)
+        #expect(document.effectiveGapValue(.edges, .builtIn) == 0)
+    }
+
     @Test func testPreviewScalesAllSixGapsIndependently() {
         let document = doc("""
             [gaps]

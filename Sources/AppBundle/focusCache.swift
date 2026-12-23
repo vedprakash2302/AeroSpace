@@ -167,6 +167,14 @@ private struct SuppressedFallbackFocus {
             return
         }
     }
+    if let nativeFocused, nativeFocused.windowId == lastKnownNativeFocusedWindowId,
+       focusedBorderAppState.expectedWindow != nil, nativeFocused.lifeStatus == .alive,
+       nativeFocused.nodeWorkspace?.isVisible == true, !nativeFocused.isHiddenPopup,
+       focusedBorderAppState.shouldReconcile(nativeFocused.windowId, insteadOf: globalFocus.windowOrNil?.windowId, pid: nativeFocused.app.pid)
+    {
+        // A -> request B -> still A. The native ID didn't change, but the logical focus and border must.
+        lastKnownNativeFocusedWindowId = nil
+    }
     if nativeFocused?.windowId != lastKnownNativeFocusedWindowId {
         onNativeFocusChangedForScratchpads(from: lastKnownNativeFocusedWindowId.flatMap(Window.get(byId:)), to: nativeFocused)
         _ = nativeFocused?.focusWindow()

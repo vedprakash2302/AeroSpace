@@ -143,13 +143,16 @@ struct LookPane: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
-            .help("Between windows: \(preset.betweenWindows) pt · Sides & bottom: \(preset.edges) pt · Top: \(preset.top) pt")
+            .help("Between windows: \(border.effectiveGap(preset.betweenWindows)) pt · Sides & bottom: \(border.effectiveGap(preset.edges)) pt · Top: \(border.effectiveGap(preset.top)) pt")
         }
     }
 
     @ViewBuilder private var gaps: some View {
         HStack {
             Text("Window gaps").font(.headline)
+            if border.isEnabled {
+                Text("Minimum \(border.width) pt for the focus border").font(.caption).foregroundStyle(.secondary)
+            }
             Spacer()
             Button {
                 if model.doc.usesSeparateGaps(target) { confirmLink = true } else { separate.toggle() }
@@ -160,7 +163,7 @@ struct LookPane: View {
             .confirmationDialog("Link gap values?", isPresented: $confirmLink, titleVisibility: .visible) {
                 Button("Link values") { model.doc.linkGaps(target); separate = false }
             } message: {
-                Text("Rows and columns will use \(model.doc.gapValue(.betweenWindows, target)) pt. Sides and bottom will use \(model.doc.gapValue(.edges, target)) pt. The top edge stays separate.")
+                Text("Rows and columns will use \(model.doc.effectiveGapValue(.betweenWindows, target)) pt. Sides and bottom will use \(model.doc.effectiveGapValue(.edges, target)) pt. The top edge stays separate.")
             }
         }.frame(height: 32)
         if individual {
@@ -177,9 +180,10 @@ struct LookPane: View {
     }
 
     private func gapSlider(_ kind: GapKind) -> some View {
-        SettingSlider(
-            title: kind.title, value: model.binding({ $0.gapValue(kind, target) }, { $0.setGapValue($1, kind, target) }),
-            range: 0 ... 48, entryRange: 0 ... 500, labelWidth: individual ? 57 : 148,
+        let minimum = min(32, max(0, border.width))
+        return SettingSlider(
+            title: kind.title, value: model.binding({ $0.effectiveGapValue(kind, target) }, { $0.setGapValue($1, kind, target) }),
+            range: minimum ... 48, entryRange: minimum ... 500, labelWidth: individual ? 57 : 148,
             reset: model.doc.canResetGap(kind, target) ? { model.doc.setGapValue(nil, kind, target) } : nil,
             editing: { active in
                 if active { highlighted = kind } else if highlighted == kind { highlighted = nil }

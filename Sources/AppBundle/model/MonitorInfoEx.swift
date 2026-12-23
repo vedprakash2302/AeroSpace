@@ -1,4 +1,11 @@
 extension MonitorInfo {
+    /// Fullscreen without configured outer gaps still needs room for the focus stroke.
+    @MainActor var visibleRectPaddedByBorder: Rect {
+        let inset = config.focusedBorder.width.toDouble()
+        return Rect(topLeftX: visibleRect.minX + inset, topLeftY: visibleRect.minY + inset,
+                    width: visibleRect.width - 2 * inset, height: visibleRect.height - 2 * inset)
+    }
+
     @MainActor
     var visibleRectPaddedByOuterGaps: Rect {
         let topLeft = visibleRect.topLeftCorner

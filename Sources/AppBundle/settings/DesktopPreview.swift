@@ -30,7 +30,7 @@ struct DesktopPreview: View {
         DesktopWallpaper()
             .overlay {
                 Canvas { context, size in
-                    let layout = PreviewGeometry(size: size, doc: doc, target: target)
+                    let layout = PreviewGeometry(size: size, doc: doc, target: target, editingBorder: editingBorder)
                     let scale = layout.scale
                     let border = doc.previewBorder
                     context.fill(Path(CGRect(origin: .zero, size: CGSize(width: size.width, height: layout.menuHeight))), with: .color(.black.opacity(0.35)))
@@ -49,9 +49,7 @@ struct DesktopPreview: View {
                         content.scaleBy(x: scale, y: scale)
                         draw(artwork, in: content, width: rect.width / scale, height: rect.height / scale)
                         if focused && border.isEnabled {
-                            // Magnify fine strokes in the border editor so 1, 2 and 3 pt remain distinguishable.
-                            let thickness = CGFloat(border.width)
-                            let line = editingBorder ? min(thickness, 3 + thickness * scale) : max(1, thickness * scale)
+                            let line = layout.lineWidth
                             let color = artwork == .floating ? border.floatingColor ?? border.color : border.color
                             let path = Path(roundedRect: rect.insetBy(dx: -line / 2, dy: -line / 2), cornerRadius: CGFloat(border.radius) * scale + line / 2)
                             context.stroke(path, with: .color(Color(color)), lineWidth: line)
@@ -75,7 +73,7 @@ struct DesktopPreview: View {
                             let anchor = CGPoint(x: min(max(region.midX, 29), size.width - 29), y: min(max(region.midY, 17), size.height - 17))
                             let label = CGRect(x: anchor.x - 24, y: anchor.y - 10, width: 48, height: 20)
                             context.fill(Path(roundedRect: label, cornerRadius: 6), with: .color(.black.opacity(0.88)))
-                            context.draw(Text("\(doc.gapValue(highlighted, target)) pt").font(.caption.weight(.medium)).foregroundColor(.white), at: anchor)
+                            context.draw(Text("\(doc.effectiveGapValue(highlighted, target)) pt").font(.caption.weight(.medium)).foregroundColor(.white), at: anchor)
                         }
                     }
                 }
@@ -85,7 +83,7 @@ struct DesktopPreview: View {
             .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityLabel("Desktop preview")
-            .accessibilityValue(GapSide.allCases.map { "\($0.title): \(doc.gapValue(.side($0), target)) pt" }.joined(separator: ", "))
+            .accessibilityValue(GapSide.allCases.map { "\($0.title): \(doc.effectiveGapValue(.side($0), target)) pt" }.joined(separator: ", "))
     }
 
     private enum Artwork { case notes, code, player, floating }

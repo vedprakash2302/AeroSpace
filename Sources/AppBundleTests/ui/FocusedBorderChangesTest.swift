@@ -64,6 +64,10 @@ struct FocusedBorderChangesTest {
 
     @Test func onlyOrderChanged() {
         assertEquals(FocusedBorderChanges(from: state(), to: state(belowNativeWindowId: 2)), [.order])
+        var constrained = state()
+        constrained.drawAbove = true
+        assertEquals(FocusedBorderChanges(from: state(), to: constrained), [.order])
+        assertEquals(FocusedBorderChanges(from: constrained, to: state()), [.order])
     }
 
     @Test func everythingChanged() {

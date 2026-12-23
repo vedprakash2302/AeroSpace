@@ -242,7 +242,7 @@ final class MacApp: AbstractApp {
             }
         }
         if case .value(let nativeId) = result, !Task.isCancelled {
-            focusedBorderAppState.recordFocusSample(sample, pid: pid, hasWindow: nativeId != nil)
+            focusedBorderAppState.recordFocusSample(sample, pid: pid, windowId: nativeId.map(getOrRegisterOpaqueWindowId))
         }
         switch result {
             case .value(let nativeWindowId?):
@@ -261,7 +261,7 @@ final class MacApp: AbstractApp {
     @MainActor func nativeFocus(_ windowId: OpaqueWindowId) {
         if serverArgs.isReadOnly { return }
         MacApp.focusJob?.cancel()
-        recordActivationByAeroSpace(pid)
+        recordActivationByAeroSpace(pid, windowId: lastFocusedNativeWindowOpaqueId == windowId ? nil : windowId)
         // Performance optimization. If possible avoid doing AX requests
         // (important for apps which are slow at responding even such basic AX requests. E.g. Godot)
         // Beware of the macOS bug: https://github.com/nikitabobko/AeroSpace/issues/101
@@ -443,6 +443,10 @@ final class MacApp: AbstractApp {
     /// Where the window server had the window after the frame that AeroSpace set last, if nothing moved it since
     func settledRect(_ windowId: OpaqueWindowId) -> Rect? {
         currentFrame(windowId)?.settled
+    }
+
+    func canConfirmBorder(_ windowId: OpaqueWindowId, rect: Rect, sampledAt: ContinuousClock.Instant) -> Bool {
+        currentFrame(windowId)?.canConfirmBorder(rect: rect, sampledAt: sampledAt) ?? true
     }
 
     /// A restore can fail even though AX reported success. Retry only the same request, never a pending job or a
@@ -1366,6 +1370,14 @@ struct FrameState {
     func canRetryRestore(_ frame: RequestedFrame, sampledAt: ContinuousClock.Instant) -> Bool {
         guard !isCornerHide, requested == frame else { return false }
         guard let appliedAt else { return job.isCancelled }
+        return sampledAt - appliedAt >= .milliseconds(100)
+    }
+
+    /// An old or partially applied frame must not become the confirmation for a newer layout. Use the
+    /// start of the read, not the time its reply arrived. After the commit grace period a clamp is real.
+    func canConfirmBorder(rect: Rect, sampledAt: ContinuousClock.Instant) -> Bool {
+        if requested.matches(rect) || settled == rect { return true }
+        guard let appliedAt else { return false }
         return sampledAt - appliedAt >= .milliseconds(100)
     }
 

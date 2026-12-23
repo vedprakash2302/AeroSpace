@@ -61,19 +61,42 @@ extension Rect {
 // Border work must never queue ahead of a session waiting for frame checks.
 private let visibilityQueue = DispatchQueue(label: "Aeroman.windowVisibility", qos: .userInitiated)
 
-func fetchWindowSnapshots(_ ids: [CGWindowID]) async -> [CGWindowID: WindowServerSnapshot] {
+/// A nil batch means the desktop is temporarily scaled, not that any window disappeared. For geometry we
+/// don't already know, read the Dock cover and windows in *one* WindowServer list so they describe the same
+/// instant. The common case (a window in its expected slot) still only asks for that window.
+@MainActor func fetchWindowSnapshots(_ ids: [CGWindowID], expected: Rect? = nil) async -> [CGWindowID: WindowServerSnapshot]? {
     if ids.isEmpty || Task.isCancelled { return [:] }
+    // Use the same cached display configuration as the layout. Don't ask CoreGraphics about each screen again.
+    let displays = globalUnsortedMonitorInfos.map { CGRect(x: $0.rect.minX, y: $0.rect.minY, width: $0.width, height: $0.height) }
     return await withCheckedContinuation { continuation in
         visibilityQueue.async {
+            if ids.count == 1, let expected, let info = windowDescriptions(ids)?.first,
+               let snapshot = WindowServerSnapshot(info), snapshot.rect == expected, snapshot.isOnScreen
+            {
+                continuation.resume(returning: [ids[0]: snapshot])
+                return
+            }
+            let infos = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+            guard !hasMissionControlCover(in: infos, displayBounds: displays) else {
+                continuation.resume(returning: nil)
+                return
+            }
             var result: [CGWindowID: WindowServerSnapshot] = [:]
-            for info in windowDescriptions(ids) ?? [] {
-                guard let id = info[kCGWindowNumber as String] as? CGWindowID,
-                      let pid = info[kCGWindowOwnerPID as String] as? pid_t,
-                      let rect = windowBounds(info), let alpha = info[kCGWindowAlpha as String] as? Double else { continue }
-                result[id] = WindowServerSnapshot(pid: pid, rect: rect, isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool == true, alpha: alpha)
+            let wanted = Set(ids)
+            for info in infos {
+                guard let id = info[kCGWindowNumber as String] as? CGWindowID, wanted.contains(id) else { continue }
+                result[id] = WindowServerSnapshot(info)
             }
             continuation.resume(returning: result)
         }
+    }
+}
+
+private extension WindowServerSnapshot {
+    init?(_ info: [String: Any]) {
+        guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+              let rect = windowBounds(info), let alpha = info[kCGWindowAlpha as String] as? Double else { return nil }
+        self.init(pid: pid, rect: rect, isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool == true, alpha: alpha)
     }
 }
 

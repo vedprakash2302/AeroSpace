@@ -5,6 +5,17 @@ import Testing
 
 @Suite
 struct BorderVisibilityTest {
+    @Test func overviewCoverAndThumbnailAreInTheSameSnapshot() {
+        let display = CGRect(x: -1440, y: -420, width: 1440, height: 900)
+        func info(_ owner: String, _ bounds: CGRect) -> [String: Any] {
+            [kCGWindowOwnerName as String: owner, kCGWindowLayer as String: Int(CGWindowLevelForKey(.dockWindow)),
+             kCGWindowBounds as String: bounds.dictionaryRepresentation]
+        }
+        let thumbnail = info("Editor", display.insetBy(dx: 320, dy: 200))
+        #expect(hasMissionControlCover(in: [thumbnail, info("Dock", display)], displayBounds: [.zero, display]))
+        #expect(!hasMissionControlCover(in: [info("Editor", display), info("Dock", display.insetBy(dx: 0, dy: 410))], displayBounds: [display]))
+    }
+
     private let main = Rect(topLeftX: 0, topLeftY: 38, width: 1728, height: 1079)
     private let other = Rect(topLeftX: -1920, topLeftY: -400, width: 1920, height: 1080)
 

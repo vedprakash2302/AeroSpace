@@ -362,9 +362,11 @@ func resizedPopupFrame(_ rect: Rect, to size: CGSize, in area: Rect) -> Rect {
     return true
 }
 
-func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) -> Rect {
-    let width = (rect.width * CGFloat(scratchpad.widthPercent) / 100).rounded()
-    let height = (rect.height * CGFloat(scratchpad.heightPercent) / 100).rounded()
+@MainActor func scratchpadFrame(_ scratchpad: Scratchpad, monitorVisibleRect rect: Rect) -> Rect {
+    // Keep percentages relative to the whole display, but leave room for the stroke at 100%.
+    let margin = CGFloat(config.focusedBorder.width) * 2
+    let width = min((rect.width * CGFloat(scratchpad.widthPercent) / 100).rounded(), max(0, rect.width - margin))
+    let height = min((rect.height * CGFloat(scratchpad.heightPercent) / 100).rounded(), max(0, rect.height - margin))
     return Rect(
         topLeftX: (rect.topLeftX + (rect.width - width) / 2).rounded(),
         topLeftY: (rect.topLeftY + (rect.height - height) / 2).rounded(),
