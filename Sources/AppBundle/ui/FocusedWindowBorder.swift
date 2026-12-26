@@ -67,6 +67,9 @@ final class FocusedWindowBorder {
     /// See: invalidateOrder
     private var orderInvalidated = false
     private var reorderJob: Task<Void, Never>? = nil
+    private var windowGoneJob: Task<Void, Never>? = nil
+    /// The last window that went away with the border on it. An app doesn't always tell that it shows its window again
+    private var goneWindowId: CGWindowID? = nil
     private let moveWakeSignal = AwaitableSignal()
     private var moveWakeGeneration: UInt64 = 0
 
@@ -403,6 +406,53 @@ final class FocusedWindowBorder {
         if target != nil { orderInvalidated = true }
     }
 
+    /// Before any sample of the window, so that it can't go away unnoticed in between
+    private func observeOrder(of nativeId: CGWindowID) {
+        // A native tab that took over is observed too, until the refresh learns about it
+        if WindowOrderObserver.shared.observedIds.first == nativeId { return }
+        WindowOrderObserver.shared.observe([nativeId] + [goneWindowId].filterNotNil().filter { $0 != nativeId })
+    }
+
+    func onWindowOrderEvent(_ event: WindowOrderEvent) {
+        let observedIds = WindowOrderObserver.shared.observedIds
+        switch event {
+            case .shown(let id):
+                if goneWindowId == id {
+                    goneWindowId = nil
+                    if TrayMenuModel.shared.isEnabled { scheduleCancellableCompleteRefreshSession(.ax("window shown again")) }
+                }
+                if observedIds.contains(id), lastState == nil { updateFocusedWindowBorder() }
+            case .gone(let id):
+                if id == goneWindowId, id != observedIds.first { // Only hidden before, destroyed now. The border is elsewhere
+                    goneWindowId = nil
+                    return
+                }
+                guard observedIds.contains(id), let window = target ?? draggedTarget else { return }
+                windowGoneJob?.cancel()
+                guard lastState != nil, let rect = targetRect else { return windowGone(window, id) }
+                windowGoneJob = Task.startUnstructured { @MainActor in
+                    // Switching native tabs swaps one window for another in the same place. The border must not blink
+                    let replacement = await fetchWindowInSamePlace(rect, ownerPid: window.app.pid, except: id)
+                    guard !Task.isCancelled, self.target === window || self.draggedTarget === window else { return }
+                    guard let replacement else { return self.windowGone(window, id) }
+                    if let first = observedIds.first { WindowOrderObserver.shared.observe([first, replacement]) }
+                }
+        }
+    }
+
+    private func windowGone(_ window: MacWindow, _ nativeId: CGWindowID) {
+        // Not destroyed for sure: it can come back. Until then, no sample confirms it
+        window.invalidateVisibility()
+        Task.startUnstructured { @MainActor in
+            // A minimized window goes away too, slightly before macOS tells that it's minimized. A refresh follows that,
+            // and the hiding of an app, anyway
+            try? await Task.sleep(for: .milliseconds(50))
+            guard TrayMenuModel.shared.isEnabled, window.borderVisibility.canVerify, !window.macApp.isAppHidden else { return }
+            self.goneWindowId = nativeId
+            scheduleCancellableCompleteRefreshSession(.ax("window gone"))
+        }
+    }
+
     func restored(_ window: MacWindow, rect: Rect) {
         guard target === window, let (current, id) = focusedBorderTarget(config.focusedBorder), current === window else { return }
         confirmed = (window.borderLayoutRect, rect)
@@ -439,7 +489,9 @@ final class FocusedWindowBorder {
             reorderJob = nil
             target = window
             confirmed = nil
+            windowGoneJob?.cancel()
         }
+        observeOrder(of: nativeId)
         // A returning workspace has one check for all its windows. Don't order against a predicted slot in the meantime.
         if let restore = window.cornerRestore {
             // A cancelled layout may have queued the frame and never reached the batch at the end of the session.

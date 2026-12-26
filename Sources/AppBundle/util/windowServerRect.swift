@@ -92,6 +92,27 @@ private let visibilityQueue = DispatchQueue(label: "Aeroman.windowVisibility", q
     }
 }
 
+/// Another on-screen window of the app with the same frame, e.g. the native tab that was switched to
+func fetchWindowInSamePlace(_ rect: Rect, ownerPid: pid_t, except windowId: CGWindowID) async -> CGWindowID? {
+    await withCheckedContinuation { continuation in
+        visibilityQueue.async {
+            let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            continuation.resume(returning: windowInSamePlace(rect, ownerPid: ownerPid, except: windowId, in: infos))
+        }
+    }
+}
+
+func windowInSamePlace(_ rect: Rect, ownerPid: pid_t, except windowId: CGWindowID, in infos: [[String: Any]]) -> CGWindowID? {
+    for info in infos {
+        guard info[kCGWindowLayer as String] as? Int == 0,
+              let id = info[kCGWindowNumber as String] as? CGWindowID, id != windowId,
+              let snapshot = WindowServerSnapshot(info),
+              snapshot.pid == ownerPid, snapshot.isOnScreen, snapshot.alpha > 0, snapshot.rect == rect else { continue }
+        return id
+    }
+    return nil
+}
+
 private extension WindowServerSnapshot {
     init?(_ info: [String: Any]) {
         guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
