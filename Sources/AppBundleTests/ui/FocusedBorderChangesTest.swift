@@ -107,12 +107,50 @@ struct FocusedBorderChangesTest {
         let start = Rect(topLeftX: 50, topLeftY: 60, width: 600, height: 500)
         let moved = Rect(topLeftX: 120, topLeftY: 90, width: 600, height: 500)
         var motion = BorderDragMotion(initialRect: start, grabbedEdge: true)
+        let now = ContinuousClock.now
         #expect(motion.isResize)
         assertFalse(motion.record(start))
-        assertTrue(motion.record(moved))
+        assertTrue(motion.record(moved, at: now))
         #expect(!motion.isResize)
-        #expect(motion.quietInterval <= .milliseconds(20))
-        assertFalse(motion.record(moved))
+        let deadline = motion.revealDeadline(since: now)
+        #expect(deadline <= now + .milliseconds(30))
+        assertFalse(motion.record(moved, at: now + .milliseconds(15)))
+        #expect(motion.revealDeadline(since: now) == deadline)
+    }
+
+    @Test func slowDragDoesNotRevealBetweenOnePointSteps() {
+        var rect = Rect(topLeftX: 50, topLeftY: 60, width: 600, height: 500)
+        var motion = BorderDragMotion(initialRect: rect)
+        var now = ContinuousClock.now
+        // WindowServer can report a burst of fine adjustments, then a much longer pause as the drag slows.
+        for gap in [10, 10, 35, 10, 83, 342, 42, 25, 12, 50, 225, 17, 67, 183, 42, 291] {
+            let next = now + .milliseconds(gap)
+            #expect(motion.revealDeadline(since: now) > next)
+            rect.topLeftX += 1
+            motion.record(rect, at: next)
+            now = next
+        }
+        #expect(motion.revealDeadline(since: now) <= now + .milliseconds(360))
+
+        // The user flicks the same window. A previous long debounce must no longer apply.
+        let flick = now + .milliseconds(10)
+        rect.topLeftY += 12
+        motion.record(rect, at: flick)
+        #expect(motion.revealDeadline(since: flick) <= flick + .milliseconds(30))
+    }
+
+    @Test func steadyFineAdjustmentsUseABoundedDebounce() {
+        var rect = Rect(topLeftX: 50, topLeftY: 60, width: 600, height: 500)
+        var motion = BorderDragMotion(initialRect: rect)
+        let start = ContinuousClock.now
+        for step in 1 ... 10 {
+            let now = start + .milliseconds(step * 75)
+            rect.topLeftY -= 2 // Several points can arrive in a single report.
+            motion.record(rect, at: now)
+            let deadline = motion.revealDeadline(since: now)
+            #expect(deadline > now + .milliseconds(75))
+            #expect(deadline < now + .milliseconds(200))
+        }
     }
 
     @Test func resizeKeepsItsTimingEvenWhenPositionAndSizeChangeSeparately() {
@@ -123,7 +161,8 @@ struct FocusedBorderChangesTest {
         #expect(motion.isResize)
         motion.record(Rect(topLeftX: 60, topLeftY: 60, width: 590, height: 500))
         #expect(motion.isResize)
-        #expect(motion.quietInterval == .milliseconds(45))
+        let now = ContinuousClock.now
+        #expect(motion.revealDeadline(since: now) == now + .milliseconds(45))
     }
 
     @Test func movesHideImmediatelyEvenWhenResumingDuringFadeIn() throws {

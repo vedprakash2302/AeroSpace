@@ -226,7 +226,14 @@ final class FocusedWindowBorder {
             // push out the deadline or interrupt an in-progress fade-in.
             if let rect = liveRect(of: macWindow) {
                 let wasResize = dragMotion.isResize
-                guard dragMotion.record(rect) else { return }
+                let oldDeadline = dragMotion.revealDeadline(since: lastDragActivityAt)
+                let now = ContinuousClock.now
+                guard dragMotion.record(rect, at: now) else { return }
+                // When a slow drag speeds up, don't leave the timer sleeping through the new deadline.
+                if dragSettleJob != nil, dragMotion.revealDeadline(since: now) < oldDeadline {
+                    dragSettleJob?.cancel()
+                    dragSettleJob = nil
+                }
                 if wasResize && !dragMotion.isResize && lastState == nil && isWindowOrdered {
                     // A grab near the top edge turned out to be a title-bar move. Cut the outgoing fade short.
                     hideDragStroke()
@@ -646,7 +653,7 @@ final class FocusedWindowBorder {
                 else { return }
                 let lastInput = latestMouseDragTimestamp(forGeneration: generation)
                 let lastActivity = maxInstant(self.lastDragActivityAt, lastInput)
-                let deadline = lastActivity + self.dragMotion.quietInterval
+                let deadline = self.dragMotion.revealDeadline(since: lastActivity)
                 if ContinuousClock.now < deadline {
                     try? await Task.sleep(until: deadline, tolerance: .milliseconds(1), clock: .continuous)
                     continue
@@ -907,6 +914,9 @@ private func isThreeFingerDragEnabled() -> Bool {
 struct BorderDragMotion {
     private var rect: Rect?
     private var resized: Bool?
+    private var lastStepAt: ContinuousClock.Instant?
+    private var lastSpacing: Duration?
+    private var fineMoveUntil: ContinuousClock.Instant?
     var grabbedEdge: Bool
 
     init(initialRect: Rect? = nil, grabbedEdge: Bool = false) {
@@ -916,15 +926,41 @@ struct BorderDragMotion {
 
     var isResize: Bool { resized ?? grabbedEdge }
 
-    /// Three-Finger Drag can defer mouse-up by ~660 ms. Allow a quiet frame for a move; apps can take longer
-    /// between steps of an edge resize. A real mouse-up always bypasses this deadline.
-    var quietInterval: Duration { isResize ? .milliseconds(45) : .milliseconds(18) }
+    /// Only used while Three-Finger Drag is holding the button down. Mouse-up bypasses the debounce.
+    func revealDeadline(since lastActivity: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        if isResize { return lastActivity + .milliseconds(45) }
+        guard lastStepAt != nil else { return lastActivity + .milliseconds(120) }
+        return max(lastActivity + .milliseconds(28), fineMoveUntil ?? lastActivity)
+    }
 
-    @discardableResult mutating func record(_ next: Rect) -> Bool {
+    @discardableResult mutating func record(_ next: Rect, at now: ContinuousClock.Instant = .now) -> Bool {
         guard rect != next else { return false }
         if let rect, resized != true { resized = rect.size != next.size }
+        let spacing = lastStepAt.map { now - $0 }
+        if let rect, !isResize {
+            let distance = max(abs(next.minX - rect.minX), abs(next.minY - rect.minY))
+            // Fine adjustments arrive as single points or several coalesced into one report. Keep a slow
+            // drag hidden through a burst of closely spaced steps, but let a fast move reset the deadline.
+            let fine = if let spacing {
+                distance <= 1 || spacing >= .milliseconds(10) * Double(distance)
+            } else {
+                distance <= 2 // No previous step to estimate speed yet.
+            }
+            fineMoveUntil = fine ? max(fineMoveUntil ?? now, now + fineMoveDelay(spacing: spacing)) : nil
+        }
+        lastSpacing = spacing
+        lastStepAt = now
         rect = next
         return true
+    }
+
+    private func fineMoveDelay(spacing: Duration?) -> Duration {
+        guard let spacing else { return .milliseconds(120) }
+        if spacing < .milliseconds(20) { return .milliseconds(45) }
+        // Allow two steps at the current pace, with extra room if the gaps are growing. Bound the wait
+        // well below macOS's ~660 ms delayed release even after a long pause.
+        let increase = max(.zero, spacing - (lastSpacing ?? spacing))
+        return min(.milliseconds(360), max(.milliseconds(120), spacing * 2 + increase * 3))
     }
 }
 
