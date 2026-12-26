@@ -27,6 +27,16 @@ struct WindowOrderObserverTest {
         assertEquals(find([info(id: 2, width: 790)]), nil)
     }
 
+    @Test func stalledTabLookupCannotKeepAClosedWindowOutlined() async {
+        let release = DispatchSemaphore(value: 0)
+        let answer = await fetchWindowInSamePlace(rect, ownerPid: 8, except: 1) {
+            if release.wait(timeout: .now() + 1) == .timedOut { Issue.record("Border waited for the window list") }
+            return [info(id: 2)]
+        }
+        release.signal()
+        #expect(answer == nil)
+    }
+
     private func find(_ infos: [[String: Any]]) -> CGWindowID? {
         windowInSamePlace(rect, ownerPid: 8, except: 1, in: infos)
     }
@@ -40,5 +50,51 @@ struct WindowOrderObserverTest {
             kCGWindowIsOnscreen as String: isOnScreen,
             kCGWindowBounds as String: CGRect(x: 28, y: 49, width: width, height: 600).dictionaryRepresentation,
         ]
+    }
+}
+
+@MainActor
+@Suite(.serializedGlobally)
+struct TileRemovalBorderTest {
+    init() { setUpWorkspacesForTests() }
+
+    @Test func sameAppSurvivorWaitsForLayoutWithoutTheClosedTile() throws {
+        let desk = Workspace.get(byName: "2")
+        let other = Workspace.get(byName: "1")
+        let main = TestWindow.new(id: 1, parent: desk.rootTilingContainer)
+        let second = TestWindow.new(id: 2, parent: desk.rootTilingContainer)
+        let third = TestWindow.new(id: 3, parent: desk.rootTilingContainer)
+        let popup = TestWindow.new(id: 4, parent: desk.floatingWindowsContainer)
+        let unrelated = TestWindow.new(id: 5, parent: other.rootTilingContainer)
+        let now = ContinuousClock.now
+        let firstClose = try #require(PendingTileRemoval(third, now: now))
+        #expect(firstClose.holds(main, now: now + .milliseconds(30)))
+        #expect(firstClose.holds(second, now: now + .milliseconds(33)))
+        #expect(!firstClose.holds(third, now: now))
+        #expect(!firstClose.holds(popup, now: now))
+        #expect(!firstClose.holds(unrelated, now: now))
+        #expect(PendingTileRemoval(popup) == nil)
+        // An early layout, or a layout for a different monitor, cannot release the border.
+        #expect(!firstClose.resolved(by: desk, now: now))
+        third.closeAxWindow()
+        #expect(!firstClose.resolved(by: other, now: now))
+        #expect(firstClose.resolved(by: desk, now: now + .milliseconds(83)))
+        // The next close can arrive before even the first layout has finished.
+        let secondClose = try #require(PendingTileRemoval(second, now: now + .milliseconds(40)))
+        #expect(secondClose.holds(main, now: now + .milliseconds(83)))
+        #expect(!secondClose.resolved(by: desk, now: now + .milliseconds(83)))
+        second.lifeStatus = .invisible
+        #expect(secondClose.resolved(by: desk, now: now + .milliseconds(105)))
+    }
+
+    @Test func cancelledLayoutDoesNotSuppressTheBorderIndefinitely() throws {
+        let desk = Workspace.get(byName: "2")
+        let main = TestWindow.new(id: 1, parent: desk.rootTilingContainer)
+        let closing = TestWindow.new(id: 2, parent: desk.rootTilingContainer)
+        let now = ContinuousClock.now
+        let removal = try #require(PendingTileRemoval(closing, now: now))
+        #expect(removal.holds(main, now: now + .milliseconds(180)))
+        #expect(!removal.holds(main, now: now + .milliseconds(250)))
+        #expect(removal.resolved(by: desk, now: now + .milliseconds(250)))
     }
 }

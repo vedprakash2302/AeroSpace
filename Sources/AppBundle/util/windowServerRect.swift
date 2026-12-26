@@ -60,6 +60,8 @@ extension Rect {
 
 // Border work must never queue ahead of a session waiting for frame checks.
 private let visibilityQueue = DispatchQueue(label: "Aeroman.windowVisibility", qos: .userInteractive)
+// A slow scan for a replacement tab mustn't delay verification of the next focused window.
+private let tabLookupQueue = DispatchQueue(label: "Aeroman.tabLookup", qos: .userInteractive)
 
 /// A nil batch means the desktop is temporarily scaled, not that any window disappeared. For geometry we
 /// don't already know, read the Dock cover and windows in *one* WindowServer list so they describe the same
@@ -92,12 +94,23 @@ private let visibilityQueue = DispatchQueue(label: "Aeroman.windowVisibility", q
     }
 }
 
-/// Another on-screen window of the app with the same frame, e.g. the native tab that was switched to
-func fetchWindowInSamePlace(_ rect: Rect, ownerPid: pid_t, except windowId: CGWindowID) async -> CGWindowID? {
-    await withCheckedContinuation { continuation in
-        visibilityQueue.async {
-            let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-            continuation.resume(returning: windowInSamePlace(rect, ownerPid: ownerPid, except: windowId, in: infos))
+/// Give a native tab swap a chance to keep the stroke, but never leave a closed window outlined
+/// behind a slow WindowServer query. The deadline must run independently of the lookup queue.
+func fetchWindowInSamePlace(
+    _ rect: Rect, ownerPid: pid_t, except windowId: CGWindowID,
+    fetch: @escaping @Sendable () -> [[String: Any]] = {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    },
+) async -> CGWindowID? {
+    let reply = JobContinuation<CGWindowID?>()
+    return try? await withCheckedThrowingContinuation { continuation in
+        guard reply.set(continuation) else { return }
+        // Allow roughly one 120 Hz frame. A late match cannot bring back the old outline.
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(8)) {
+            reply.resume(returning: nil)
+        }
+        tabLookupQueue.async {
+            reply.resume(returning: windowInSamePlace(rect, ownerPid: ownerPid, except: windowId, in: fetch()))
         }
     }
 }

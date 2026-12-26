@@ -447,6 +447,12 @@ final class MacApp: AbstractApp {
         currentFrame(windowId)?.settled
     }
 
+    /// AX can finish before WindowServer has moved the window, or after only one of its edges changed.
+    func hasUnconfirmedFrame(_ windowId: OpaqueWindowId) -> Bool {
+        guard let frame = currentFrame(windowId) else { return false }
+        return frame.settled == nil
+    }
+
     func canConfirmBorder(_ windowId: OpaqueWindowId, rect: Rect, sampledAt: ContinuousClock.Instant) -> Bool {
         currentFrame(windowId)?.canConfirmBorder(rect: rect, sampledAt: sampledAt) ?? true
     }

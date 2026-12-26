@@ -21,6 +21,34 @@ enum BorderVisibility: Equatable {
     var canVerify: Bool { self == .visible || self == .unverified }
 }
 
+/// A focus reply can identify the next tile before the closed tile has been removed from the tree.
+/// Hold only that workspace's tiled border until layout runs. A cancelled layout mustn't strand it.
+@MainActor struct PendingTileRemoval {
+    private weak var workspace: Workspace?
+    private weak var removed: Window?
+    let deadline: ContinuousClock.Instant
+
+    init?(_ window: Window, now: ContinuousClock.Instant = .now) {
+        guard window.parent is TilingContainer, let workspace = window.nodeWorkspace else { return nil }
+        self.workspace = workspace
+        removed = window
+        deadline = now + .milliseconds(250)
+    }
+
+    func holds(_ window: Window, now: ContinuousClock.Instant = .now) -> Bool {
+        guard now < deadline, let workspace else { return false }
+        return window !== removed && window.parent is TilingContainer && window.nodeWorkspace === workspace
+    }
+
+    func resolved(by layout: Workspace, now: ContinuousClock.Instant = .now) -> Bool {
+        if now >= deadline { return true }
+        guard workspace === layout else { return false }
+        // An optimistic layout can still give the disappearing window its old slot.
+        guard let removed, removed.lifeStatus.isInhabited, removed.parent is TilingContainer else { return true }
+        return removed.nodeWorkspace !== layout
+    }
+}
+
 /// Transparent click-through window that draws a border around the focused window.
 /// It's ordered immediately below the focused window, or immediately above it if the stroke has to extend inside.
 /// Child windows (extension popups, sheets, popovers) and windows further in front still cover it.
@@ -71,6 +99,9 @@ final class FocusedWindowBorder {
     private var orderInvalidated = false
     private var reorderJob: Task<Void, Never>? = nil
     private var windowGoneJob: Task<Void, Never>? = nil
+    private var tabReplacement: CGWindowID?
+    private var pendingTileRemoval: PendingTileRemoval?
+    private var movingRect: Rect?
     /// The last window that went away with the border on it. An app doesn't always tell that it shows its window again
     private var goneWindowId: CGWindowID? = nil
     private let moveWakeSignal = AwaitableSignal()
@@ -101,6 +132,8 @@ final class FocusedWindowBorder {
     private init() {}
 
     func hide() {
+        cancelDisappearanceCheck()
+        movingRect = nil
         target = nil
         focusChangedAt = nil
         commandResize = nil
@@ -130,6 +163,8 @@ final class FocusedWindowBorder {
 
     /// Keep the overlay ordered during a drag so it can reappear without an orderOut/orderIn round trip.
     fileprivate func hideForDrag() {
+        cancelDisappearanceCheck()
+        movingRect = nil
         target = nil
         focusChangedAt = nil
         commandResize = nil
@@ -188,6 +223,11 @@ final class FocusedWindowBorder {
     }
 
     func hide(ifTarget window: Window) {
+        if let window = window as? MacWindow, target === window || draggedTarget === window,
+           window.borderVisibility == .destroyed || window.borderVisibility == .minimized
+        {
+            pendingTileRemoval = PendingTileRemoval(window)
+        }
         if confirmedSizeCache?.windowId == window.windowId { confirmedSizeCache = nil }
         if pendingTiledSnap?.windowId == window.windowId { pendingTiledSnap = nil }
         let wasDragged = draggedTarget === window
@@ -500,12 +540,25 @@ final class FocusedWindowBorder {
         WindowOrderObserver.shared.observe([nativeId] + [goneWindowId].filterNotNil().filter { $0 != nativeId })
     }
 
+    private func cancelDisappearanceCheck() {
+        windowGoneJob?.cancel()
+        windowGoneJob = nil
+        tabReplacement = nil
+    }
+
     func onWindowOrderEvent(_ event: WindowOrderEvent) {
         let observedIds = WindowOrderObserver.shared.observedIds
         switch event {
             case .shown(let id):
+                if id == observedIds.first, windowGoneJob != nil || tabReplacement != nil {
+                    // Reordered before the tab lookup replied. Its negative answer is now obsolete.
+                    cancelDisappearanceCheck()
+                    pendingTileRemoval = nil
+                    if let target { verify(target, nativeId: id, immediately: true) }
+                }
                 if goneWindowId == id {
                     goneWindowId = nil
+                    if id == observedIds.first { pendingTileRemoval = nil }
                     if TrayMenuModel.shared.isEnabled { scheduleCancellableCompleteRefreshSession(.ax("window shown again")) }
                 }
                 if observedIds.contains(id), lastState == nil { updateFocusedWindowBorder() }
@@ -528,23 +581,73 @@ final class FocusedWindowBorder {
                     // A custom drag region can be below the title bar. Don't wait for a late AXMoved to
                     // hide the old outline. Selecting text doesn't change the window frame.
                     dragged(target)
+                } else if let target, id == (tabReplacement ?? observedIds.first), windowGoneJob == nil {
+                    frameChangedOutsideDrag(target, id)
                 }
             case .gone(let id):
-                if id == goneWindowId, id != observedIds.first { // Only hidden before, destroyed now. The border is elsewhere
-                    goneWindowId = nil
-                    return
-                }
-                guard observedIds.contains(id), let window = target ?? draggedTarget else { return }
-                windowGoneJob?.cancel()
+                // A hidden window can be destroyed after focus moved. Only the window under the
+                // stroke (including a replacement native tab) can withdraw the current border.
+                if id == goneWindowId, id != observedIds.first { goneWindowId = nil }
+                guard id == (tabReplacement ?? observedIds.first), let window = target ?? draggedTarget else { return }
+                guard windowGoneJob == nil else { return }
+                reorderJob?.cancel()
+                reorderJob = nil
+                // A focus change may cancel the lookup below. An old AX reply must then recheck this
+                // window instead of immediately drawing it from its last known tiling slot.
+                window.borderVisibility.invalidate()
+                confirmedSizeCache = nil
+                pendingTileRemoval = PendingTileRemoval(window)
                 guard lastState != nil, let rect = targetRect else { return windowGone(window, id) }
                 windowGoneJob = Task.startUnstructured { @MainActor in
                     // Switching native tabs swaps one window for another in the same place. The border must not blink
                     let replacement = await fetchWindowInSamePlace(rect, ownerPid: window.app.pid, except: id)
-                    guard !Task.isCancelled, self.target === window || self.draggedTarget === window else { return }
-                    guard let replacement else { return self.windowGone(window, id) }
-                    if let first = observedIds.first { WindowOrderObserver.shared.observe([first, replacement]) }
+                    guard !Task.isCancelled else { return }
+                    self.windowGoneJob = nil
+                    guard self.target === window, self.targetRect == rect else { return }
+                    guard let first = observedIds.first, let replacement else { return self.windowGone(window, id) }
+                    self.followTab(replacement, replacing: first, of: window, at: rect)
                 }
         }
+    }
+
+    private func followTab(_ id: CGWindowID, replacing original: CGWindowID, of window: MacWindow, at rect: Rect) {
+        if id == original {
+            cancelDisappearanceCheck()
+            pendingTileRemoval = nil
+            verify(window, nativeId: id, immediately: true)
+            return
+        }
+        tabReplacement = id
+        WindowOrderObserver.shared.observe([original, id])
+        // It could have closed or moved between the list read and subscribing to it.
+        reorderJob = Task.startUnstructured { @MainActor in
+            defer { if !Task.isCancelled { self.reorderJob = nil } }
+            let snapshot = await fetchWindowSnapshots([id], expected: rect)?[id]
+            guard !Task.isCancelled, self.target === window, self.tabReplacement == id else { return }
+            guard let snapshot, snapshot.rect == rect,
+                  snapshot.placement(for: window.app.pid, on: globalUnsortedMonitorInfos.map(\.visibleRect)) == .visible
+            else { return self.windowGone(window, id) }
+            self.pendingTileRemoval = nil
+        }
+    }
+
+    /// Apps can shrink or move a window during their close animation without a mouse drag.
+    /// Don't leave the old outline up until order-out, or redraw it on each AX notification.
+    private func frameChangedOutsideDrag(_ window: MacWindow, _ id: CGWindowID) {
+        guard let previous = movingRect ?? targetRect else {
+            if reorderJob != nil { signalMoveWake() }
+            return
+        }
+        guard let rect = WindowOrderObserver.shared.currentRect(of: id),
+              !RequestedFrame(topLeft: previous.topLeftCorner, size: previous.size).matches(rect) else { return }
+        if tabReplacement != nil { return windowGone(window, id) }
+        if movingRect == nil {
+            window.borderVisibility.invalidate()
+            confirmedSizeCache = nil
+            withdraw(keepOrdered: true, fadeBackIn: true)
+        }
+        movingRect = rect
+        verify(window, nativeId: id, immediately: true, notBefore: .now + .milliseconds(45))
     }
 
     private func liveRect(of window: MacWindow) -> Rect? {
@@ -562,15 +665,27 @@ final class FocusedWindowBorder {
 
     private func windowGone(_ window: MacWindow, _ nativeId: CGWindowID) {
         // Not destroyed for sure: it can come back. Until then, no sample confirms it
+        if tabReplacement != nil { pendingTileRemoval = PendingTileRemoval(window) }
+        goneWindowId = nativeId
         window.invalidateVisibility()
         Task.startUnstructured { @MainActor in
             // A minimized window goes away too, slightly before macOS tells that it's minimized. A refresh follows that,
             // and the hiding of an app, anyway
             try? await Task.sleep(for: .milliseconds(50))
-            guard TrayMenuModel.shared.isEnabled, window.borderVisibility.canVerify, !window.macApp.isAppHidden else { return }
-            self.goneWindowId = nativeId
+            guard self.goneWindowId == nativeId, TrayMenuModel.shared.isEnabled,
+                  window.borderVisibility == .unverified, !window.macApp.isAppHidden else { return }
             scheduleCancellableCompleteRefreshSession(.ax("window gone"))
         }
+    }
+
+    /// Resume the verification as soon as all the new tile frames have been requested, without waiting
+    /// for the floating windows or other displays. The normal frame checks handle a slow resize or clamp.
+    func didLayoutTiles(_ workspace: Workspace) {
+        guard let removal = pendingTileRemoval, removal.resolved(by: workspace) else { return }
+        pendingTileRemoval = nil
+        guard let target, removal.holds(target), lastState == nil, target.cornerRestore == nil,
+              let (current, id) = focusedBorderTarget(config.focusedBorder), current === target else { return }
+        verify(target, nativeId: id, immediately: true)
     }
 
     func restored(_ window: MacWindow, rect: Rect) {
@@ -585,7 +700,7 @@ final class FocusedWindowBorder {
     /// An AX move may arrive while a border check is sleeping or after the last restore check.
     /// Moves matching our own frame don't trigger a refresh.
     func movedWhileWaiting(_ window: MacWindow) {
-        guard target === window, window.cornerRestore == nil else { return }
+        guard target === window, window.cornerRestore == nil, windowGoneJob == nil, tabReplacement == nil else { return }
         if reorderJob != nil {
             if lastState == nil { signalMoveWake() }
             return
@@ -605,13 +720,16 @@ final class FocusedWindowBorder {
     fileprivate func update(_ window: MacWindow, nativeId: CGWindowID, afterDrag: Bool = false) {
         let changed = target !== window
         if changed {
+            cancelDisappearanceCheck()
+            movingRect = nil
             reorderJob?.cancel()
             reorderJob = nil
             target = window
             focusChangedAt = afterDrag ? nil : .now
             commandResize = nil
             confirmed = nil
-            windowGoneJob?.cancel()
+        } else if windowGoneJob != nil || tabReplacement != nil {
+            return // The old window can still be AX-focused while it is already ordered out.
         }
         observeOrder(of: nativeId)
         // A returning workspace has one check for all its windows. Don't order against a predicted slot in the meantime.
@@ -621,12 +739,23 @@ final class FocusedWindowBorder {
             withdraw(keepOrdered: true)
             return
         }
+        if changed, !afterDrag, let removal = pendingTileRemoval, removal.holds(window) {
+            window.borderVisibility.invalidate()
+            withdraw(keepOrdered: true)
+            verify(window, nativeId: nativeId, immediately: true, notBefore: removal.deadline)
+            return
+        }
         let layout = window.borderLayoutRect
         // During a delayed drop, keep the confirmed outline until WindowServer commits the snap. A predicted
         // slot could be on the other side of the screen while the app still shows the window under the pointer.
         if let snap = pendingTiledSnap, snap.windowId == window.windowId, lastState?.belowNativeWindowId == nativeId,
            ContinuousClock.now < snap.confirmUntil, reorderJob != nil { return }
         if confirmed?.layout != layout { confirmed = nil }
+        // The first update can also come *after* layout, or a background tile may have closed.
+        // Never paint a predicted new slot while AX is still changing the survivor's frame.
+        let unconfirmedTile = confirmed == nil && window.borderVisibility == .visible && !window.isFloating &&
+            window.macApp.hasUnconfirmedFrame(window.windowId)
+        if unconfirmedTile { window.borderVisibility.invalidate() }
         let rect = confirmed?.rect ?? window.fastBorderRect
         let needsSample = window.borderVisibility != .visible || rect == nil
         let previous = lastState
@@ -639,7 +768,7 @@ final class FocusedWindowBorder {
         }
         // Activation, unhide and AX focus events often land together. Don't cancel an in-flight first sample for
         // the same window: its first successful presentation always orders the border anyway.
-        if changed || (orderInvalidated && lastState != nil) || (reorderJob == nil && (needsSample || orderInvalidated)) {
+        if changed || unconfirmedTile || (orderInvalidated && lastState != nil) || (reorderJob == nil && (needsSample || orderInvalidated)) {
             verify(window, nativeId: nativeId, immediately: needsSample || orderInvalidated, afterDrag: afterDrag)
         } else if reorderJob == nil, previous?.frame != lastState?.frame {
             // A resize alone doesn't raise the window. Check for e.g. a clamped size once, without reordering it.
@@ -650,6 +779,7 @@ final class FocusedWindowBorder {
 
     private func show(around rect: Rect, belowNativeWindowId: UInt32, floating: Bool, reorder: Bool = false) {
         guard let target else { return }
+        movingRect = nil
         let cfg = config.focusedBorder
         let color = floating ? cfg.floatingColor ?? cfg.color : cfg.color
         let width = CGFloat(cfg.width)
