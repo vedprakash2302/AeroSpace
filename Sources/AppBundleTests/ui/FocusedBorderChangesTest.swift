@@ -103,16 +103,29 @@ struct FocusedBorderChangesTest {
         ))
     }
 
-    @Test func floatingThreeFingerDragSettlePolicy() {
+    @Test func edgeResizeCanSettleEvenWhenTheFirstMovementWasLate() {
+        for floating in [true, false] {
+            for quickStart in [true, false] {
+                #expect(DragSettlePolicy.shouldSettleWhileButtonHeld(
+                    isFloating: floating,
+                    isEdgeResize: true,
+                    isLikelyThreeFingerDrag: quickStart,
+                    isThreeFingerDragEnabled: true,
+                ))
+            }
+            #expect(!DragSettlePolicy.shouldSettleWhileButtonHeld(
+                isFloating: floating,
+                isEdgeResize: true,
+                isLikelyThreeFingerDrag: true,
+                isThreeFingerDragEnabled: false,
+            ))
+        }
+        #expect(DragSettlePolicy.quietInterval(isEdgeResize: true) < .milliseconds(60))
+    }
+
+    @Test func onlyFloatingThreeFingerMovesSettleBeforeMouseUp() {
         assertTrue(DragSettlePolicy.shouldSettleWhileButtonHeld(
             isFloating: true,
-            isLikelyThreeFingerDrag: true,
-            isThreeFingerDragEnabled: true,
-        ))
-        // Tiled edge resizes update the layout live, so they can settle once quiet without waiting for 3-finger mouse-up.
-        assertTrue(DragSettlePolicy.shouldSettleWhileButtonHeld(
-            isFloating: false,
-            isEdgeResize: true,
             isLikelyThreeFingerDrag: true,
             isThreeFingerDragEnabled: true,
         ))
@@ -126,16 +139,48 @@ struct FocusedBorderChangesTest {
         // Never restore mid-drag while the user physically holds a mouse button.
         assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
             isFloating: true,
-            isEdgeResize: true,
+            isEdgeResize: false,
             isLikelyThreeFingerDrag: false,
             isThreeFingerDragEnabled: true,
         ))
         assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
             isFloating: true,
-            isEdgeResize: true,
+            isEdgeResize: false,
             isLikelyThreeFingerDrag: true,
             isThreeFingerDragEnabled: false,
         ))
+    }
+
+    @Test func resizeFadeSurvivesOrderChecksAndNeverChangesStrokeWidth() throws {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let view = BorderView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        view.setStyle(color: NSColor.systemPink.cgColor, width: 3, radius: 16)
+        view.reveal(for: 7)
+        #expect(view.stroke.animation(forKey: "opacity") == nil)
+        view.fadeOutForDrag()
+        let fadeOut = try #require(view.stroke.animation(forKey: "opacity") as? CABasicAnimation)
+        #expect(fadeOut.toValue as? Float == 0)
+        #expect(view.stroke.opacity == 0)
+        view.reveal(for: 7)
+        let fadeIn = try #require(view.stroke.animation(forKey: "opacity") as? CABasicAnimation)
+        #expect(fadeIn.toValue as? Float == 1)
+        #expect(view.stroke.opacity == 1)
+        // An app can raise itself and the layout can change again before the first fade-in finishes.
+        view.reveal(for: 7)
+        #expect(view.stroke.animation(forKey: "opacity") === fadeIn)
+        #expect(view.stroke.borderWidth == 3)
+        view.reveal(for: 8)
+        #expect(view.stroke.animation(forKey: "opacity") == nil)
+        #expect(view.stroke.opacity == 1)
+        view.fadeOutForDrag()
+        view.clear()
+        #expect(view.stroke.animation(forKey: "opacity") == nil)
+        #expect(view.stroke.opacity == 0)
+        view.reveal(for: 8)
+        #expect(view.stroke.animation(forKey: "opacity") == nil)
+        #expect(view.stroke.opacity == 1)
     }
 
     @Test func settlingCheckScheduleProbesPromptlyThenConfirmsClamps() {
