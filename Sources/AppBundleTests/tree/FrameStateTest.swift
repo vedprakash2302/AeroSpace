@@ -6,6 +6,22 @@ import Testing
 @MainActor
 @Suite(.serializedGlobally)
 struct FrameStateTest {
+    @Test func clampedSizeHintIsLimitedToItsOwnSettledTile() throws {
+        let slot = rect(28, 46, 800, 720)
+        let clamped = rect(28, 46, 864, 720)
+        let request = (slot.topLeftCorner, slot.size)
+        let frame = applied(requested: request, previousRect: rect(28, 46, 1200, 720))
+        #expect(frame.settledTileRect(for: slot) == nil)
+        var checked = try #require(frame.checked(windowServerRect: clamped))
+        #expect(checked.settledTileRect(for: slot) == clamped)
+        #expect(checked.settledTileRect(for: rect(28, 46, 900, 720)) == nil)
+        #expect(checked.settledTileRect(for: rect(100, 46, 800, 720)) == nil)
+        checked.isCheckDeferred = true // Another move arrived while the app was in the background.
+        #expect(checked.settledTileRect(for: slot) == nil)
+        let parked = applied(requested: request, isCornerHide: true).checked(windowServerRect: slot)
+        #expect(parked?.settledTileRect(for: slot) == nil)
+    }
+
     @Test func slowResizeCannotConfirmTheOldSizeAgainstTheNewLayout() {
         let start = ContinuousClock.now
         let old = rect(28, 46, 1000, 800)

@@ -1070,10 +1070,22 @@ final class FocusedWindowBorder {
         let layout = window.borderLayoutRect
         let frame = lastState?.frame
         let sampledAt = ContinuousClock.now
-        // The pre-drag layout is known to be stale for floating windows. For snapped tiles, `layout` is the new slot.
-        let expected: Rect? = commandResize?.pendingFrame ?? targetRect ?? (afterDrag && window.isFloating ? nil : layout)
+        // A clamped tile can still use the single-window read. A mismatch always falls back to
+        // checking the whole desktop, and the live reply still has to pass every check below.
+        let expected: Rect?
+        if checkingOverview {
+            expected = nil
+        } else if let known = commandResize?.pendingFrame ?? targetRect {
+            expected = known
+        } else if window.isFloating {
+            expected = afterDrag ? nil : layout
+        } else if let layout, !afterDrag, pendingTiledSnap?.windowId != window.windowId {
+            expected = window.macApp.settledTileRect(window.windowId, for: layout) ?? layout
+        } else {
+            expected = layout
+        }
         let generation = moveWakeGeneration
-        let snapshots = await fetchWindowSnapshots([nativeId], expected: checkingOverview ? nil : expected)
+        let snapshots = await fetchWindowSnapshots([nativeId], expected: expected)
         guard !Task.isCancelled, target === window else { return .complete }
         guard let (current, id) = focusedBorderTarget(config.focusedBorder), current === window, id == nativeId else {
             if let focused = eligibleBorderTarget(config.focusedBorder)?.0, isBeingDragged(focused) {

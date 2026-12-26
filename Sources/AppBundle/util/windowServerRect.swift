@@ -70,28 +70,60 @@ private let tabLookupQueue = DispatchQueue(label: "Aeroman.tabLookup", qos: .use
     if ids.isEmpty || Task.isCancelled { return [:] }
     // Use the same cached display configuration as the layout. Don't ask CoreGraphics about each screen again.
     let displays = globalUnsortedMonitorInfos.map { CGRect(x: $0.rect.minX, y: $0.rect.minY, width: $0.width, height: $0.height) }
-    return await withCheckedContinuation { continuation in
-        visibilityQueue.async {
-            if ids.count == 1, let expected, let info = windowDescriptions(ids)?.first,
-               let snapshot = WindowServerSnapshot(info), snapshot.rect == expected, snapshot.isOnScreen
-            {
-                continuation.resume(returning: [ids[0]: snapshot])
-                return
+    return await readWindowSnapshots(ids, expected: expected, displays: displays)
+}
+
+/// During a burst of focus changes the serial queue can still contain checks for previous windows.
+/// Skip those before making any calls, and check again before escalating to a full desktop scan.
+@MainActor func readWindowSnapshots(
+    _ ids: [CGWindowID], expected: Rect?, displays: [CGRect],
+    describe: @escaping @Sendable ([CGWindowID]) -> WindowServerSnapshot? = { ids in
+        guard let info = windowDescriptions(ids)?.first, info[kCGWindowNumber as String] as? CGWindowID == ids.first else { return nil }
+        return WindowServerSnapshot(info)
+    },
+    desktop: @escaping @Sendable () -> [[String: Any]] = {
+        CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+    },
+) async -> [CGWindowID: WindowServerSnapshot]? {
+    typealias Reply = (windows: [CGWindowID: WindowServerSnapshot]?, started: ContinuousClock.Instant, finished: ContinuousClock.Instant, scanned: Bool)
+    let queued = ContinuousClock.now
+    let reply = JobContinuation<Reply>()
+    let result: Reply? = try? await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            guard reply.set(continuation) else { return }
+            visibilityQueue.async {
+                guard reply.isAwaitingResult else { return }
+                let started = ContinuousClock.now
+                if ids.count == 1, let expected, let snapshot = describe(ids), snapshot.rect == expected, snapshot.isOnScreen {
+                    reply.resume(returning: ([ids[0]: snapshot], started, .now, false))
+                    return
+                }
+                guard reply.isAwaitingResult else { return }
+                let infos = desktop()
+                guard !hasMissionControlCover(in: infos, displayBounds: displays) else {
+                    reply.resume(returning: (nil, started, .now, true))
+                    return
+                }
+                var windows: [CGWindowID: WindowServerSnapshot] = [:]
+                let wanted = Set(ids)
+                for info in infos {
+                    guard let id = info[kCGWindowNumber as String] as? CGWindowID, wanted.contains(id) else { continue }
+                    windows[id] = WindowServerSnapshot(info)
+                }
+                reply.resume(returning: (windows, started, .now, true))
             }
-            let infos = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-            guard !hasMissionControlCover(in: infos, displayBounds: displays) else {
-                continuation.resume(returning: nil)
-                return
-            }
-            var result: [CGWindowID: WindowServerSnapshot] = [:]
-            let wanted = Set(ids)
-            for info in infos {
-                guard let id = info[kCGWindowNumber as String] as? CGWindowID, wanted.contains(id) else { continue }
-                result[id] = WindowServerSnapshot(info)
-            }
-            continuation.resume(returning: result)
         }
+    } onCancel: {
+        reply.cancel()
     }
+    guard let result, !Task.isCancelled else { return [:] }
+    let resumed = ContinuousClock.now
+    if resumed - queued >= .milliseconds(32) {
+        func ms(_ d: Duration) -> Int { Int(d / .milliseconds(1)) }
+        eventLog("Slow border snapshot: \(ms(resumed - queued)) ms (queue: \(ms(result.started - queued)), " +
+            "read: \(ms(result.finished - result.started)), main thread: \(ms(resumed - result.finished)), desktop scan: \(result.scanned))")
+    }
+    return result.windows
 }
 
 /// Give a native tab swap a chance to keep the stroke, but never leave a closed window outlined
@@ -103,15 +135,20 @@ func fetchWindowInSamePlace(
     },
 ) async -> CGWindowID? {
     let reply = JobContinuation<CGWindowID?>()
-    return try? await withCheckedThrowingContinuation { continuation in
-        guard reply.set(continuation) else { return }
-        // Allow roughly one 120 Hz frame. A late match cannot bring back the old outline.
-        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(8)) {
-            reply.resume(returning: nil)
+    return try? await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            guard reply.set(continuation) else { return }
+            // Allow roughly one 120 Hz frame. A late match cannot bring back the old outline.
+            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(8)) {
+                reply.resume(returning: nil)
+            }
+            tabLookupQueue.async {
+                guard reply.isAwaitingResult else { return }
+                reply.resume(returning: windowInSamePlace(rect, ownerPid: ownerPid, except: windowId, in: fetch()))
+            }
         }
-        tabLookupQueue.async {
-            reply.resume(returning: windowInSamePlace(rect, ownerPid: ownerPid, except: windowId, in: fetch()))
-        }
+    } onCancel: {
+        reply.cancel()
     }
 }
 

@@ -1,4 +1,5 @@
 @testable import AppBundle
+import AppKit
 import Common
 import Foundation
 import os
@@ -7,6 +8,71 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct WindowServerRectTest {
+    private let display = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    private let tile = Rect(topLeftX: 28, topLeftY: 46, width: 864, height: 720)
+
+    @Test func matchingTileStillUsesLiveOpacityAndOwner() async throws {
+        for (pid, alpha) in [(8, 1.0), (8, 0.0), (9, 1.0)] {
+            let live = WindowServerSnapshot(pid: pid_t(pid), rect: tile, isOnScreen: true, alpha: alpha)
+            let windows = await readWindowSnapshots([1], expected: tile, displays: [display], describe: { _ in live }, desktop: {
+                Issue.record("Matching geometry shouldn't require a desktop scan")
+                return []
+            })
+            let snapshot = try #require(windows?[1])
+            let placement = snapshot.placement(for: 8, on: [tile])
+            #expect(placement == (pid == 8 && alpha > 0 ? .visible : .unavailable))
+        }
+    }
+
+    @Test func staleLookupHintCannotConfirmAClosedWindowOrAnOverviewThumbnail() async {
+        let moved = WindowServerSnapshot(pid: 8, rect: Rect(topLeftX: 250, topLeftY: 90, width: 550, height: 480), isOnScreen: true, alpha: 1)
+        let missing = await readWindowSnapshots([1], expected: tile, displays: [display], describe: { _ in moved }, desktop: { [] })
+        #expect(missing?.isEmpty == true)
+        let bounds = display
+        let overview = await readWindowSnapshots([1], expected: tile, displays: [bounds], describe: { _ in moved }, desktop: {
+            [[kCGWindowLayer as String: Int(CGWindowLevelForKey(.dockWindow)), kCGWindowOwnerName as String: "Dock",
+              kCGWindowBounds as String: bounds.dictionaryRepresentation]]
+        })
+        #expect(overview == nil)
+    }
+
+    @Test func cancelledBorderReadsSkipTheQueueAndTheDesktopFallback() async {
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let expected = tile
+        let first = Task { @MainActor in
+            await readWindowSnapshots([1], expected: expected, displays: [], describe: { _ in
+                signal.yield()
+                if release.wait(timeout: .now() + 2) == .timedOut { Issue.record("Cancellation waited on WindowServer") }
+                return nil
+            }, desktop: {
+                Issue.record("A cancelled single-window lookup escalated to a desktop scan")
+                return []
+            })
+        }
+        var events = started.makeAsyncIterator()
+        await events.next()
+        let queued = Task { @MainActor in
+            signal.yield()
+            return await readWindowSnapshots([2], expected: expected, displays: [], describe: { _ in
+                Issue.record("Asked about an obsolete window")
+                return nil
+            }, desktop: {
+                Issue.record("Scanned the desktop for an obsolete window")
+                return []
+            })
+        }
+        await events.next()
+        queued.cancel()
+        first.cancel()
+        #expect(await queued.value?.isEmpty == true)
+        #expect(await first.value?.isEmpty == true)
+        release.signal()
+        // Drain the serial queue so the late reply and both cancellation checks have run.
+        let next = await readWindowSnapshots([3], expected: nil, displays: [], desktop: { [] })
+        #expect(next?.isEmpty == true)
+    }
+
     @Test func nothingToAskFor() async throws {
         let asked = OSAllocatedUnfairLock(initialState: false)
         let rects = try await fetchWindowServerRectsAsync([], .cancellable) { _ in

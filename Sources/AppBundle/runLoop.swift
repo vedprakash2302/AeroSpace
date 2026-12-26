@@ -55,6 +55,15 @@ final class JobContinuation<T>: Sendable {
 
     private let state = OSAllocatedUnfairLock<State>(initialState: .waiting)
 
+    /// A cancellation or timeout may already have resumed the caller while the work was queued.
+    /// This only skips unnecessary work; `takeContinuation` still arbitrates racing replies.
+    var isAwaitingResult: Bool {
+        state.withLock { state in
+            if case .suspended = state { return true }
+            return false
+        }
+    }
+
     /// Returns false if the task was cancelled already. The continuation is resumed then
     func set(_ cont: CheckedContinuation<T, any Error>) -> Bool {
         let isCancelled = state.withLock { state in

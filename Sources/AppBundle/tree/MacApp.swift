@@ -447,6 +447,10 @@ final class MacApp: AbstractApp {
         currentFrame(windowId)?.settled
     }
 
+    func settledTileRect(_ windowId: OpaqueWindowId, for layout: Rect) -> Rect? {
+        currentFrame(windowId)?.settledTileRect(for: layout)
+    }
+
     func canConfirmBorder(_ windowId: OpaqueWindowId, rect: Rect, sampledAt: ContinuousClock.Instant) -> Bool {
         currentFrame(windowId)?.canConfirmBorder(rect: rect, sampledAt: sampledAt) ?? true
     }
@@ -1377,6 +1381,13 @@ struct FrameState {
         guard !isCornerHide, requested == frame else { return false }
         guard let appliedAt else { return job.isCancelled }
         return sampledAt - appliedAt >= .milliseconds(100)
+    }
+
+    /// A minimum size or cell grid can leave a tile at a different size from its slot. Only use
+    /// the result of this layout, and only as a hint for the next live WindowServer query.
+    func settledTileRect(for layout: Rect) -> Rect? {
+        guard !isCornerHide, !isCheckDeferred, requestedRect == layout else { return nil }
+        return settled
     }
 
     /// An old or partially applied frame must not become the confirmation for a newer layout. Use the
