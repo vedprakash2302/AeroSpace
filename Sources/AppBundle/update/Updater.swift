@@ -6,6 +6,7 @@ import Foundation
 struct GitHubRepo: Equatable {
     let owner: String
     let name: String
+    var httpsURL: String { "https://github.com/\(owner)/\(name).git" }
 
     init?(url: String) {
         let url = url.trimmingCharacters(in: .whitespaces)
@@ -20,46 +21,6 @@ struct GitHubRepo: Equatable {
         owner = parts[0]
         name = parts[1]
     }
-}
-
-struct UpdateChange: Equatable, Identifiable {
-    let sha: String
-    /// The first line of the commit message
-    let title: String
-    var id: String { sha }
-}
-
-enum UpdateCheckResult: Equatable {
-    case upToDate
-    /// Newest change first. Empty if the installed version isn't on GitHub, so the changes aren't known
-    case available([UpdateChange])
-}
-
-/// The answer of https://docs.github.com/en/rest/commits/commits#compare-two-commits for `<installed>...<branch>`
-func parseCompareAnswer(_ data: Data) -> UpdateCheckResult? {
-    guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let status = json["status"] as? String else { return nil }
-    switch status {
-        case "identical", "behind": return .upToDate
-        case "ahead", "diverged":
-            let commits = json["commits"] as? [[String: Any]] ?? []
-            let changes = commits.compactMap { commit -> UpdateChange? in
-                guard let sha = commit["sha"] as? String else { return nil }
-                let message = (commit["commit"] as? [String: Any])?["message"] as? String ?? ""
-                let title = message.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
-                return UpdateChange(sha: sha, title: title)
-            }
-            return .available(changes.reversed())
-        default: return nil
-    }
-}
-
-/// The answer of https://docs.github.com/en/rest/commits/commits#get-a-commit for the branch: the sha of its newest commit
-func parseBranchTipAnswer(_ data: Data) -> String? {
-    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    guard let sha = json?["sha"] as? String, sha.utf8.count == 40,
-          sha.utf8.allSatisfy({ (48 ... 57).contains($0) || (97 ... 102).contains($0) }) else { return nil }
-    return sha
 }
 
 /// Checks GitHub for newer commits on the branch that the app was built from, and installs them: the app is built from
@@ -134,45 +95,20 @@ final class Updater: ObservableObject {
     func check() async {
         guard canUpdate, let repo, let updateBranch, !isBusy else { return }
         state = .checking
-        let api = "https://api.github.com/repos/\(repo.owner)/\(repo.name)"
-        let branch = updateBranch.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? updateBranch
         do {
-            let (tip, status) = try await get("\(api)/commits/\(branch)")
-            guard status == 200, let revision = parseBranchTipAnswer(tip) else {
-                state = .failed("Couldn't check the update branch (HTTP \(status)). Try again later.")
-                return
-            }
-            // Compare and install the exact revision the user saw, even if the branch moves while building.
-            var result = UpdateCheckResult.upToDate
-            if revision != gitHash {
-                let (data, compareStatus) = try await get("\(api)/compare/\(gitHash)...\(revision)")
-                if compareStatus == 404 { // The installed commit may only exist locally
-                    result = .available([])
-                } else if compareStatus == 200, let answer = parseCompareAnswer(data) {
-                    result = answer
-                } else {
-                    state = .failed("Couldn't read the changes (HTTP \(compareStatus)). Try again later.")
-                    return
-                }
-            }
+            let result = try await GitUpdateCheck(
+                remote: repo.httpsURL, branch: updateBranch, installed: gitHash,
+                history: Bundle.main.url(forResource: "update-history", withExtension: "txt"),
+            ).check()
             lastCheck = Date()
             UserDefaults.standard.set(lastCheck, forKey: Self.lastCheckKey)
             state = switch result {
                 case .upToDate: .upToDate
-                case .available(let changes): .available(revision: revision, changes: changes)
+                case .available(let revision, let changes): .available(revision: revision, changes: changes)
             }
         } catch {
-            state = .failed("Couldn't reach GitHub: \(error.localizedDescription)")
+            state = .failed("Couldn't check for updates: \(error.localizedDescription)")
         }
-    }
-
-    private func get(_ url: String) async throws -> (Data, Int) {
-        guard let url = URL(string: url) else { throw URLError(.badURL) }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Aeroman/\(aeroSpaceAppVersion)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
     /// Builds the newest version in the background. The app keeps working meanwhile, and is restarted once the new
@@ -190,7 +126,7 @@ final class Updater: ObservableObject {
             process.executableURL = URL(filePath: "/bin/bash")
             process.arguments = [
                 updateScript.path,
-                "--repo", "https://github.com/\(repo.owner)/\(repo.name).git",
+                "--repo", repo.httpsURL,
                 "--branch", updateBranch,
                 "--revision", revision,
                 "--app", Bundle.main.bundlePath,

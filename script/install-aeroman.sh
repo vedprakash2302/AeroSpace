@@ -59,13 +59,18 @@ repo_url=$(git remote get-url origin 2> /dev/null || true)
 case $repo_url in
     git@github.com:*) repo_url="https://github.com/${repo_url#git@github.com:}" ;;
 esac
-version=$(git log -1 --format=%cd --date=format:%Y.%m.%d)
-build_number=$(git rev-list --count HEAD)
+revision=$(git rev-parse HEAD)
+if test "$rebuild" = 0 && test -f .build-info.txt; then
+    # build-release.sh linked this revision into the prebuilt binaries.
+    revision=$(sed -n '2p' .build-info.txt)
+fi
+version=$(git log -1 --format=%cd --date=format:%Y.%m.%d "$revision")
+build_number=$(git rev-list --count "$revision")
 
 scratch=.build-aeroman
 mkdir -p "$scratch"
 build_info_file="$PWD/$scratch/build-info.txt"
-printf '%s\n%s\n%s\n%s\n%s\n' "$version" "$(git rev-parse HEAD)" "$(git rev-parse --short HEAD)" "$repo_url" "$branch" > "$build_info_file"
+printf '%s\n%s\n%s\n%s\n%s\n' "$version" "$revision" "$(git rev-parse --short "$revision")" "$repo_url" "$branch" > "$build_info_file"
 
 build() {
     swift build -c release --scratch-path "$scratch" "$@" \
@@ -94,6 +99,10 @@ mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Helpers" "$staged/Contents/R
 cp "$app_binary" "$staged/Contents/MacOS/Aeroman"
 cp "$cli_binary" "$staged/Contents/Helpers/aeroman"
 cp docs/config-examples/default-config.toml script/aeroman-update.sh "$staged/Contents/Resources/"
+# The installed commit may only exist locally. Include its ancestry so checks can recognize an older branch tip.
+if test "$(git rev-parse --is-shallow-repository)" = false; then
+    git rev-list "$revision" > "$staged/Contents/Resources/update-history.txt"
+fi
 cp LICENSE.txt "$staged/Contents/Resources/"
 
 iconset="$work/AppIcon.iconset"
@@ -177,4 +186,4 @@ if test "$app" = /Applications/Aeroman.app; then
 fi
 
 status "Installed"
-echo "Installed Aeroman $version ($(git rev-parse --short HEAD)) to $app"
+echo "Installed Aeroman $version ($(git rev-parse --short "$revision")) to $app"
