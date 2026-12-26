@@ -198,7 +198,7 @@ func runLightSession<T>(
     shortcutKind: CmdKind? = nil,
     body: @MainActor () async throws -> T,
 ) async throws -> T {
-    try appSwitch?.checkCurrent()
+    try appSwitch?.checkCurrent(at: .dispatch)
     let started = ContinuousClock.now
     let state = signposter.beginInterval(#function, "event: \(event) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
     defer { signposter.endInterval(#function, state) }
@@ -222,18 +222,18 @@ func runLightSession<T>(
                 currentFocusedPid: globalFocus.windowOrNil?.app.pid,
             )
         let nativeFocused = !isDragging ? try await getNativeFocusedWindow(timeout: focusTimeout) : nil
-        try appSwitch?.checkCurrent()
+        try appSwitch?.checkCurrent(at: .focusQuery)
         if let nativeFocused {
             if let window = nativeFocused.value { try await debugWindowsIfRecording(window, .cancellable) }
             // Updating the focus cache itself can summon a pop-up or dismiss the new one.
-            try appSwitch?.checkCurrent()
+            try appSwitch?.checkCurrent(at: .focusCache)
             updateFocusCache(nativeFocused.value)
         }
         if !isDragging { refreshAutoDetectedSharedWindows() }
         let focusBefore = globalFocus.windowOrNil
 
         await refreshModel_nonCancellable()
-        try appSwitch?.checkCurrent()
+        try appSwitch?.checkCurrent(at: .modelRefresh)
         let commandStarted = ContinuousClock.now
         let result = try await body()
         let commandEnded = ContinuousClock.now

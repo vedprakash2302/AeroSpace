@@ -57,6 +57,7 @@ enum GlobalObserver {
         guard let pid = nsApp?.processIdentifier else { return }
         switch name {
             case NSWorkspace.didActivateApplicationNotification:
+                AppSwitchShortcut.observedActivation(pid)
                 clearTiledPopupHiddenForInvisibleWorkspace(pid: pid)
                 MacApp.allAppsMap[pid]?.setOptimisticHidden(false, ttl: .milliseconds(250))
                 MacApp.allAppsMap[pid]?.resetAxRefreshBackoff()

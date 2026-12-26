@@ -3,6 +3,8 @@ import Common
 struct CmdEnv {
     var windowId: OpaqueWindowId? = nil
     var workspaceName: String? = nil
+    /// Only direct keyboard app switches have a trace. Never exported to child processes.
+    var appSwitch: AppSwitchShortcut? = nil
 
     static let defaultEnv: CmdEnv = .init()
 

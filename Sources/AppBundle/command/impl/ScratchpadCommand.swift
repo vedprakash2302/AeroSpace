@@ -13,8 +13,9 @@ struct ScratchpadCommand: Command {
         let request = PopupHandoff.newRequest()
         let nsApp = NSRunningApplication.runningApplications(withBundleIdentifier: scratchpad.appId).first { !$0.isTerminated }
         let registered: MacApp? = if let nsApp { try? await MacApp.getOrRegister(nsApp) } else { nil }
-        guard request == PopupHandoff.latestRequest else { return .succ }
+        guard PopupHandoff.isCurrent(request, shortcut: env.appSwitch, at: .appLookup) else { return .succ }
         guard let nsApp, let app = registered else {
+            env.appSwitch?.action = .launch
             // Its window will be summoned once detected. See: runOnWindowDetected
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: scratchpad.appId) else {
                 return .fail(io.err("Can't find app with bundle id '\(scratchpad.appId)'"))
@@ -26,6 +27,7 @@ struct ScratchpadCommand: Command {
         }
         let focus = globalFocus
         if let kind = focusedKeptOpenPopupKind(of: app, in: focus) {
+            env.appSwitch?.action = .keptOpen
             clearTiledPopupHiddenForInvisibleWorkspace(pid: app.pid)
             switch kind {
                 case .keptLive(let isAutoDetectedOnly):
@@ -49,18 +51,20 @@ struct ScratchpadCommand: Command {
         }
         if let keptOpenWindow = app.keptOpenPopupWindowCandidate {
             clearSuppressedFallbackAfterPopupHide()
-            guard await focusPopupWindowInPlace(keptOpenWindow, nsApp: nsApp, hideOtherPopups: true) else {
+            guard await focusPopupWindowInPlace(keptOpenWindow, nsApp: nsApp, hideOtherPopups: true, appSwitch: env.appSwitch) else {
                 return .fail(io.err("Failed to unhide '\(name)'"))
             }
             return .succ
         }
         if shouldDismissPopupOnShortcut(app: app, in: focus) { // Shown and focused => dismiss
+            env.appSwitch?.action = .dismiss
             let result = hidePopupApp(app, reason: "dismissed", isExplicitDismiss: true)
             guard result.didHide else { return .fail(io.err("Failed to hide '\(name)'")) }
             updateFocusAfterDismissingPopup(workspace: focus.workspace, dismissedPid: app.pid, wasActive: result.wasActive)
             return .succ
         }
         guard let window = app.scratchpadWindowCandidate else {
+            env.appSwitch?.expectActivation(app.pid, action: .reopen)
             clearSuppressedFallbackAfterPopupHide()
             markScratchpadAppLaunched(scratchpad.appId)
             MacApp.reopenOrActivateNow(nsApp)
@@ -68,13 +72,14 @@ struct ScratchpadCommand: Command {
         }
         clearSuppressedFallbackAfterPopupHide()
         if shouldFocusPopupWindowInPlace(window) {
-            guard await focusPopupWindowInPlace(window, nsApp: nsApp, hideOtherPopups: true) else {
+            guard await focusPopupWindowInPlace(window, nsApp: nsApp, hideOtherPopups: true, appSwitch: env.appSwitch) else {
                 return .fail(io.err("Failed to unhide '\(name)'"))
             }
             return .succ
         }
+        env.appSwitch?.expectActivation(app.pid, action: .show)
         guard await showAndFocusScratchpadWindow(window, scratchpad, to: focus.workspace) else {
-            if request != PopupHandoff.latestRequest { return .succ }
+            if !PopupHandoff.isCurrent(request, shortcut: env.appSwitch, at: .popupPlacement) { return .succ }
             return .fail(io.err("Failed to unhide '\(name)'"))
         }
         if !PopupHandoff.isTarget(window) {

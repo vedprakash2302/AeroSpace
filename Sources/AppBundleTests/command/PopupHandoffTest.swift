@@ -157,7 +157,8 @@ struct PopupHandoffTest {
             appForTests = nil
         }
         for (older, newer) in [(popup, browser), (browser, popup), (browser, workspace), (popup, popup)] {
-            let pending = try #require(AppSwitchShortcut.register(older))
+            var log: [String] = []
+            let pending = try #require(AppSwitchShortcut.register(older, bindingId: 9) { log.append($0) })
             staleApp.beforeFocusReply = { _ = AppSwitchShortcut.register(newer) }
             await #expect(throws: CancellationError.self) {
                 try await runLightSession(.hotkeyBinding, .forceRun, appSwitch: pending) {
@@ -166,7 +167,84 @@ struct PopupHandoffTest {
             }
             #expect(globalFocus.windowOrNil === first)
             #expect(!isKnownNativeFocused(editor))
+            #expect(log.count == 2)
+            #expect(log.last?.contains("stage: focusQuery") == true)
+            #expect(log.last?.contains("superseded by") == true)
         }
+    }
+
+    @Test func receiptPrecedesDispatchAndSurvivesImmediateSupersession() async throws {
+        var log: [String] = []
+        let one = parseCommand("scratchpad private-target").cmdOrDie
+        let two = parseCommand("scratchpad other-target").cmdOrDie
+        let pending = try #require(AppSwitchShortcut.register(one, bindingId: 8) { log.append($0) })
+        #expect(log.count == 1)
+        #expect(log.first?.contains("received scratchpad (binding 8)") == true)
+        let newer = try #require(AppSwitchShortcut.register(two, bindingId: 9) { log.append($0) })
+        await #expect(throws: CancellationError.self) {
+            try await runLightSession(.hotkeyBinding, .forceRun, appSwitch: pending) {
+                Issue.record("A superseded shortcut reached its command")
+            }
+        }
+        pending.finish(.cancelled) // The outer session also saw the cancellation.
+        try newer.checkCurrent()
+        #expect(log.count == 3)
+        #expect(log.last?.contains("superseded by scratchpad (stage: dispatch") == true)
+        let ids = log.map { $0.prefix { $0 != ":" } }
+        #expect(ids.first == ids.last)
+        #expect(Set(ids).count == 2)
+        #expect(!log.joined().contains("target"))
+    }
+
+    @Test func popupSupersessionIsNotReportedAsSuccessfulShellCompletion() throws {
+        let cmd = parseCommand("scratchpad private-target").cmdOrDie
+        for stage in [AppSwitchShortcut.Stage.appLookup, .unhide, .popupPlacement] {
+            var log: [String] = []
+            let pending = try #require(AppSwitchShortcut.register(cmd) { log.append($0) })
+            let request = PopupHandoff.newRequest()
+            #expect(PopupHandoff.isCurrent(request, shortcut: pending, at: stage))
+            pending.expectActivation(second.app.pid, action: .show)
+            PopupHandoff.newRequest()
+            #expect(!PopupHandoff.isCurrent(request, shortcut: pending, at: stage))
+            pending.finish(.completed)
+            AppSwitchShortcut.observedActivation(second.app.pid)
+            #expect(log.count == 2)
+            #expect(log.last?.contains("superseded (stage: \(stage.rawValue), action: show") == true)
+        }
+    }
+
+    @Test func failedAndRemovedCommandsGetOneOutcomeWithoutArgumentsOrErrors() async throws {
+        let missing = parseCommand("scratchpad private-target").cmdOrDie
+        for removed in [true, false] {
+            var log: [String] = []
+            let press = try #require(AppSwitchShortcut.register(missing, bindingId: 7) { log.append($0) })
+            await press.runCommand(removed ? nil : missing)
+            press.finish(.completed)
+            #expect(log.count == (removed ? 2 : 3))
+            #expect(log.last?.contains(removed ? "bindingRemoved" : "failed (stage: command") == true)
+            #expect(log.contains { $0.contains("command started") } == !removed)
+            #expect(!log.joined().contains("private-target"))
+            #expect(!log.joined().contains("Unknown scratchpad"))
+            #expect(CmdEnv(appSwitch: press).asMap.isEmpty)
+        }
+    }
+
+    @Test func onlyTheLatestMatchingActivationIsRecordedOnceAndWithinOneSecond() throws {
+        let cmd = parseCommand("focus-app example.private").cmdOrDie
+        var log: [String] = []
+        let old = try #require(AppSwitchShortcut.register(cmd) { log.append($0) })
+        old.expectActivation(first.app.pid, action: .focus)
+        let press = try #require(AppSwitchShortcut.register(cmd) { log.append($0) })
+        press.expectActivation(second.app.pid, action: .focus)
+        press.finish(.completed) // AppKit often notifies after the session exits.
+        AppSwitchShortcut.observedActivation(first.app.pid)
+        AppSwitchShortcut.observedActivation(second.app.pid)
+        AppSwitchShortcut.observedActivation(second.app.pid)
+        let expired = try #require(AppSwitchShortcut.register(cmd) { log.append($0) })
+        expired.expectActivation(first.app.pid, action: .focus)
+        AppSwitchShortcut.observedActivation(first.app.pid, now: .now + .seconds(2))
+        #expect(log.filter { $0.contains("activation observed") }.count == 1)
+        #expect(!log.joined().contains("example.private"))
     }
 
     @Test func relativeActionsKeepEveryPress() throws {

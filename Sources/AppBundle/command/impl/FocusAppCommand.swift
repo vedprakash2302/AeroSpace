@@ -10,6 +10,7 @@ struct FocusAppCommand: Command {
         let request = PopupHandoff.newRequest()
         guard let nsApp = findRunningAppForFocusApp(query) else {
             if args.noLaunch { return .fail(io.err("App '\(query)' is not running")) }
+            env.appSwitch?.action = .launch
             guard let url = findAppUrlForFocusApp(query) else { return .fail(io.err("Can't find app '\(query)'")) }
             clearSuppressedFallbackAfterPopupHide()
             if let bundleId = Bundle(url: url)?.bundleIdentifier, isScratchpadBundleId(bundleId, in: config.scratchpads) {
@@ -21,10 +22,11 @@ struct FocusAppCommand: Command {
         let pid = nsApp.processIdentifier
         if let scratchpad = config.scratchpads.values.first(where: { $0.appId == nsApp.bundleIdentifier }) {
             let registered = try? await MacApp.getOrRegister(nsApp)
-            guard request == PopupHandoff.latestRequest else { return .succ }
+            guard PopupHandoff.isCurrent(request, shortcut: env.appSwitch, at: .appLookup) else { return .succ }
             guard let macApp = registered,
                   let window = macApp.keptOpenPopupWindowCandidate ?? macApp.scratchpadWindowCandidate
             else {
+                env.appSwitch?.expectActivation(pid, action: .reopen)
                 clearSuppressedFallbackAfterPopupHide()
                 markScratchpadAppLaunched(scratchpad.appId)
                 MacApp.reopenOrActivateNow(nsApp)
@@ -33,20 +35,22 @@ struct FocusAppCommand: Command {
             clearSuppressedFallbackAfterPopupHide()
             resetClosedWindowsCache()
             if shouldFocusPopupWindowInPlace(window) {
-                guard await focusPopupWindowInPlace(window, nsApp: nsApp, hideOtherPopups: false) else {
+                guard await focusPopupWindowInPlace(window, nsApp: nsApp, hideOtherPopups: false, appSwitch: env.appSwitch) else {
                     return .fail(io.err("Failed to unhide '\(query)'"))
                 }
                 return .succ
             }
             let focusBefore = globalFocus.windowOrNil
+            env.appSwitch?.expectActivation(pid, action: .show)
             guard await showAndFocusScratchpadWindow(window, scratchpad, to: globalFocus.workspace) else {
-                if request != PopupHandoff.latestRequest { return .succ }
+                if !PopupHandoff.isCurrent(request, shortcut: env.appSwitch, at: .popupPlacement) { return .succ }
                 return .fail(io.err("Failed to unhide '\(query)'"))
             }
             // Unlike the scratchpad command, it never hides the app
             if focusBefore == globalFocus.windowOrNil && !nsApp.isActive { window.nativeFocus() }
             return .succ
         }
+        env.appSwitch?.expectActivation(pid, action: .focus)
         if nsApp.isHidden {
             guard !nsApp.isTerminated else {
                 return .fail(io.err("App '\(query)' is not running"))
@@ -56,10 +60,10 @@ struct FocusAppCommand: Command {
             _ = nsApp.unhide()
             // Its windows come back to their workspaces before one of them is chosen
             try? await syncWindowsOfApp(pid: pid, isHidden: false)
-            guard request == PopupHandoff.latestRequest else { return .succ }
+            guard PopupHandoff.isCurrent(request, shortcut: env.appSwitch, at: .unhide) else { return .succ }
         }
         let macApp = try? await MacApp.getOrRegister(nsApp)
-        guard request == PopupHandoff.latestRequest else { return .succ }
+        guard PopupHandoff.isCurrent(request, shortcut: env.appSwitch, at: .appLookup) else { return .succ }
 
         let windows = MacWindow.allWindows.filter { $0.app.pid == pid && $0.isFocusAppCandidate }
         let candidates = windows.map(\.focusAppWindowCandidate)
@@ -72,11 +76,13 @@ struct FocusAppCommand: Command {
             cycle: args.cycle,
         )
         guard let chosenId, let window = windows.first(where: { $0.windowId == chosenId }) else {
+            env.appSwitch?.action = .reopen
             clearSuppressedFallbackAfterPopupHide()
             MacApp.reopenOrActivateNow(nsApp)
             return .succ
         }
         if window.parent is MacosMinimizedWindowsContainer {
+            env.appSwitch?.action = .unminimize
             window.setNativeMinimized(false)
             MacApp.activateNow(nsApp)
             return .succ

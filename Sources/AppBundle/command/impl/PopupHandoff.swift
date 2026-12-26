@@ -35,6 +35,16 @@ final class PopupHandoff {
         return latestRequest
     }
 
+    /// The command returns success when another request took over, so its exit code alone can't
+    /// distinguish a completed switch from a superseded one.
+    static func isCurrent(_ request: UInt64, shortcut: AppSwitchShortcut?, at stage: AppSwitchShortcut.Stage) -> Bool {
+        guard request == latestRequest else {
+            shortcut?.finish(.superseded, at: stage)
+            return false
+        }
+        return true
+    }
+
     static func isTarget(_ window: Window) -> Bool { current?.target === window }
 
     static func cancelIfTarget(_ window: Window) {

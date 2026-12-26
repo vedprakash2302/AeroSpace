@@ -395,11 +395,13 @@ extension Window {
     _ window: Window,
     nsApp: NSRunningApplication? = nil,
     hideOtherPopups: Bool = false,
+    appSwitch: AppSwitchShortcut? = nil,
 ) async -> Bool {
+    appSwitch?.expectActivation(window.app.pid, action: .focusInPlace)
     let app = window.app
     let request = PopupHandoff.latestRequest
     guard await unhidePopupAppInPlace(app) else { return false }
-    guard request == PopupHandoff.latestRequest else { return true }
+    guard PopupHandoff.isCurrent(request, shortcut: appSwitch, at: .unhide) else { return true }
     if window.parent is MacosMinimizedWindowsContainer {
         window.setNativeMinimized(false)
         if hideOtherPopups, let macApp = app as? MacApp {
