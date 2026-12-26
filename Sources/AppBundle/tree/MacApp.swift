@@ -360,7 +360,12 @@ final class MacApp: AbstractApp {
     ///
     /// `isCornerHide`: the window is hidden in the corner, where macOS can keep it from going exactly where it's asked to.
     /// `previousRect`: where the window is before the change, if it's known. See: FrameState
-    func setAxFrame(_ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?, isCornerHide: Bool = false, previousRect: Rect? = nil) {
+    /// `floatingResize`: source of the starting frame for a keyboard resize. Both sources help
+    /// identify intermediate frames; only a live WindowServer match can eliminate an AX write.
+    func setAxFrame(
+        _ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?, isCornerHide: Bool = false,
+        previousRect: Rect? = nil, floatingResize: ResizeFrameSource? = nil,
+    ) {
         let frame = RequestedFrame(topLeft: topLeft, size: size)
         if hasFrame(windowId, frame) { return }
         // Unless a job of another kind, e.g. for native fullscreen, replaced the last frame job
@@ -368,7 +373,8 @@ final class MacApp: AbstractApp {
         let prevRect = previousRect ?? prevState?.settled ?? prevState?.previousRect
         let monitorVisibleRectForPoint: (Point) -> Rect = { $0.monitorApproximation.visibleRect }
         // Conservative bounds of where the window can be now, without asking the app. See: FrameState.currentEnvelope
-        let envelope = prevState?.currentEnvelope(monitorVisibleRectForPoint: monitorVisibleRectForPoint)
+        let envelope = frameEnvelopeForResize(previous: prevState, verified: floatingResize == .windowServer ? previousRect : nil,
+                                              monitorVisibleRectForPoint: monitorVisibleRectForPoint)
         let sizeMatch = size.map { sizeMatchStatus(envelope: envelope, target: $0) } ?? .differs
         let setOrder: FrameSetOrder = if let topLeft, let size {
             frameSetOrder(
@@ -405,6 +411,8 @@ final class MacApp: AbstractApp {
         frames[windowId] = FrameState(
             requested: frame,
             isCornerHide: isCornerHide,
+            isFloatingResize: floatingResize != nil,
+            followsUnsettledResize: prevState?.isFloatingResize == true && prevState?.settled == nil,
             job: job,
             previousRect: prevRect,
             earlierRequestedRects: prevState?.unconfirmedRequestedRects ?? [],
@@ -425,6 +433,21 @@ final class MacApp: AbstractApp {
     private func currentFrame(_ windowId: OpaqueWindowId) -> FrameState? {
         guard let state = frames[windowId], setFrameJobs[windowId] === state.job, !state.job.isCancelled else { return nil }
         return state
+    }
+
+    /// Even a failed resize can require an AX size read and recentering. A newer request invalidates it.
+    func latestFrameJob(_ windowId: OpaqueWindowId) -> RunLoopJob? { setFrameJobs[windowId] }
+
+    func appliedFrameForResize(_ windowId: OpaqueWindowId) -> Rect? {
+        guard let state = currentFrame(windowId), state.isApplied, state.isFloatingResize else { return nil }
+        return state.settled ?? state.requestedRect
+    }
+
+    @MainActor func waitForResize(_ windowId: OpaqueWindowId) async {
+        guard let state = currentFrame(windowId), !state.isApplied else { return }
+        // The old AX size read waited behind these writes on the app thread. Instead wake up when
+        // this specific job completes or is superseded. Retain the AX fallback if it doesn't signal.
+        await Self.waitForFrames(of: [], alsoWaitingFor: [(state.job, state.completion)], timeout: .milliseconds(150))
     }
 
     /// The window has `frame`, or will have it once the app gets to it, unless something moves the window meanwhile
@@ -1218,6 +1241,14 @@ struct FrameEnvelope: Equatable {
     }
 }
 
+enum ResizeFrameSource { case accessibility, windowServer }
+
+/// Only seed a missing frame history. A deferred or partly applied job still needs its conservative bounds.
+func frameEnvelopeForResize(previous: FrameState?, verified: Rect?, monitorVisibleRectForPoint: (Point) -> Rect) -> FrameEnvelope? {
+    if let previous { return previous.currentEnvelope(monitorVisibleRectForPoint: monitorVisibleRectForPoint) }
+    return verified.map { FrameEnvelope(settled: $0, monitorVisibleRect: monitorVisibleRectForPoint($0.center)) }
+}
+
 /// Whether a window has the size, if it's known without asking the app. See: FrameState.currentEnvelope
 enum SizeMatchStatus: Equatable {
     case matches
@@ -1296,6 +1327,8 @@ struct FrameState {
     let requested: RequestedFrame
     /// The window is hidden in the corner. See: MacWindow.hideInCorner
     let isCornerHide: Bool
+    let isFloatingResize: Bool
+    private let followsUnsettledResize: Bool
     let job: RunLoopJob
     /// Marked by the app's thread, right once the job set the frame. Shared by the copies of the state
     let completion: FrameCompletion
@@ -1319,6 +1352,8 @@ struct FrameState {
     init(
         requested: RequestedFrame,
         isCornerHide: Bool = false,
+        isFloatingResize: Bool = false,
+        followsUnsettledResize: Bool = false,
         job: RunLoopJob,
         previousRect: Rect? = nil,
         earlierRequestedRects: [Rect] = [],
@@ -1327,6 +1362,8 @@ struct FrameState {
     ) {
         self.requested = requested
         self.isCornerHide = isCornerHide
+        self.isFloatingResize = isFloatingResize
+        self.followsUnsettledResize = followsUnsettledResize
         self.job = job
         self.previousRect = previousRect
         self.earlierRequestedRects = earlierRequestedRects
@@ -1424,6 +1461,10 @@ struct FrameState {
     /// The window server is yet to commit all of the frame: it still has the window where an earlier job put it, or
     /// with only the size or only the position that this job set. setFrame sets them one after another
     private func isOnTheWay(_ rect: Rect) -> Bool {
+        // A placement can overtake the size reply of a clamped resize. Until the new frame commits,
+        // either position may have that as-yet-unknown size. Don't drop the new job on that sample.
+        if followsUnsettledResize, let resize = earlierRequestedRects.first, let requestedRect,
+           rect.topLeftCorner == resize.topLeftCorner || rect.topLeftCorner == requestedRect.topLeftCorner { return true }
         let origins = [previousRect].compactMap { $0 } + earlierRequestedRects
         return origins.contains { origin in
             if RequestedFrame(topLeft: origin.topLeftCorner, size: origin.size).matches(rect) { return true }
@@ -1458,6 +1499,9 @@ struct FrameState {
         let expectedTopLeft = requested.topLeft ?? previousRect?.topLeftCorner
         let isInPlace = expectedTopLeft.map { areNear($0.x, rect.topLeftX) && areNear($0.y, rect.topLeftY) } ?? true
         guard isInPlace else { return false }
+        // A floating window can have a maximum size too. Keep the job while the command measures
+        // that size for recentering. A move away from the requested position still supersedes it.
+        if isFloatingResize, !stayedPut { return true }
         // The app doesn't let the window be that small
         if rect.width >= size.width - 1 && rect.height >= size.height - 1 { return true }
         // E.g. terminals snapping down to a whole character cell after moving/resizing

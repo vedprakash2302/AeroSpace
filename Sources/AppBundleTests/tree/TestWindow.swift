@@ -8,6 +8,8 @@ final class TestWindow: Window, CustomStringConvertible {
     var isMacosMinimizedForTest = false
     var nativeStateQueryReturnsNilForTest = false
     var getAxRectCallCount = 0
+    @MainActor var beforeRectReply: (() async -> Void)?
+    @MainActor var beforeSizeReply: (() async -> Void)?
     var getMacosWindowNativeStateCallCount = 0
     var requestedNativeMinimized: Bool? = nil
     var titleForTests: String? = nil
@@ -57,11 +59,15 @@ final class TestWindow: Window, CustomStringConvertible {
 
     @MainActor override func getAxRect(_ cm: CancellationMode) async throws -> Rect? { // todo change to not Optional
         getAxRectCallCount += 1
-        return _rect
+        let rect = _rect
+        await beforeRectReply?()
+        return rect
     }
 
     @MainActor override func getAxSize(_ cm: CancellationMode) async throws -> CGSize? {
-        _rect.map { CGSize(width: $0.width, height: $0.height) }
+        let size = _rect?.size
+        await beforeSizeReply?()
+        return size
     }
 
     override func setAxFrame(_ topLeft: Point?, _ size: CGSize?) {

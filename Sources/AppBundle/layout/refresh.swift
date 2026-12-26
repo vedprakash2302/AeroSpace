@@ -195,6 +195,7 @@ func runLightSession<T>(
     _ event: RefreshSessionEvent,
     _: RunSessionGuard,
     appSwitch: AppSwitchShortcut? = nil,
+    shortcutKind: CmdKind? = nil,
     body: @MainActor () async throws -> T,
 ) async throws -> T {
     try appSwitch?.checkCurrent()
@@ -256,7 +257,7 @@ func runLightSession<T>(
         signposter.endInterval("updateFocusedWindowBorder", borderState)
         if case .hotkeyBinding = event,
            let message = slowShortcutMessage(started: started, commandStarted: commandStarted, commandEnded: commandEnded,
-                                             layoutEnded: layoutEnded, finished: .now)
+                                             layoutEnded: layoutEnded, finished: .now, kind: shortcutKind)
         {
             eventLog(message)
         }

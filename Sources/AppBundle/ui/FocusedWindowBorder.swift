@@ -207,6 +207,60 @@ final class FocusedWindowBorder {
         withdraw(keepOrdered: true, fadeBackIn: true)
     }
 
+    /// If the preceding key press has just applied, the old frame can still be on screen. Let
+    /// its commit wake this press before resorting to an AX query behind the previous one.
+    func startingFrameForResize(_ window: MacWindow) async -> Rect? {
+        if let frame = currentFrameForResize(window) { return frame }
+        guard target === window, let commandResize, commandResize.pendingFrame == nil,
+              let applied = window.macApp.frameAppliedAt(window.windowId),
+              window.macApp.appliedFrameForResize(window.windowId) != nil else { return nil }
+        let remaining = applied + .milliseconds(18) - .now
+        guard remaining > .zero else { return nil }
+        await moveWakeSignal.wait(until: {
+            self.commandResize !== commandResize || self.currentFrameForResize(window) != nil
+        }, timeout: remaining)
+        return currentFrameForResize(window)
+    }
+
+    /// The displayed frame can replace an AX read only while the same window is under observation
+    /// and WindowServer still has it at exactly that frame. Repeats can arrive during the fade.
+    func currentFrameForResize(_ window: MacWindow, completing resize: FloatingResizeRequest? = nil) -> Rect? {
+        guard target === window, window.isFloating, window.cornerRestore == nil, draggedTarget == nil,
+              !checkingOverview, movingRect == nil, windowGoneJob == nil, tabReplacement == nil,
+              !window.macApp.hasPendingFrameChange(window.windowId),
+              let (current, id) = focusedBorderTarget(config.focusedBorder), current === window,
+              goneWindowId != id, awaitingOrderIn != id else { return nil }
+        let expected: Rect?
+        if let resize {
+            guard commandResize === resize, window.macApp.frameAppliedAt(window.windowId) != nil else { return nil }
+            expected = resize.pendingFrame
+        } else if window.borderVisibility == .visible, confirmed?.matches(id, layout: window.borderLayoutRect) == true {
+            expected = confirmed?.rect
+        } else if let commandResize, commandResize.pendingFrame == nil {
+            // A repeat can beat both the next layout and the batch of AX move notifications.
+            expected = window.macApp.appliedFrameForResize(window.windowId)
+        } else {
+            return nil
+        }
+        guard let expected, window.macApp.canConfirmBorder(window.windowId, rect: expected, sampledAt: .now),
+              WindowOrderObserver.shared.currentRect(of: id) == expected else { return nil }
+        return expected
+    }
+
+    /// AX can finish before WindowServer commits the new frame. Wait for the existing notifications
+    /// alongside the app's size reply. Only an exact match can end a slow AX read early.
+    func waitForResizeConfirmation(_ window: MacWindow, _ resize: FloatingResizeRequest) async -> CGSize? {
+        guard let nativeId = window.macApp.nativeWindowId(of: window.windowId),
+              WindowOrderObserver.shared.observedIds.first == nativeId,
+              window.macApp.frameAppliedAt(window.windowId) != nil else { return nil }
+        await moveWakeSignal.wait(until: {
+            self.commandResize !== resize || self.currentFrameForResize(window, completing: resize) != nil
+        }, timeout: .milliseconds(40))
+        guard !Task.isCancelled, let frame = currentFrameForResize(window, completing: resize) else { return nil }
+        resize.preferObservation = true
+        return frame.size
+    }
+
     /// A centred resize moves all four edges at once. Hide the old outline before the first AX write,
     /// and replace any delayed order check with a fresh confirmation of the new frame. Repeated commands
     /// restart the quiet interval without delaying the resize itself.
@@ -1183,6 +1237,7 @@ private func isThreeFingerDragEnabled() -> Bool {
     private let startedAt: ContinuousClock.Instant
     let revealAt: ContinuousClock.Instant
     private(set) var pendingFrame: Rect?
+    var preferObservation = false
 
     init(_ requested: Rect, previous: FloatingResizeRequest?, now: ContinuousClock.Instant = .now) {
         startedAt = now
@@ -1190,6 +1245,7 @@ private func isThreeFingerDragEnabled() -> Bool {
         // Leave room for the next press at the current pace, but keep a single step responsive.
         if let spacing = previous.map({ now - $0.startedAt }), spacing < .milliseconds(200) {
             revealAt = now + min(.milliseconds(160), spacing + .milliseconds(35))
+            preferObservation = previous?.preferObservation == true
         } else {
             revealAt = now + .milliseconds(40)
         }

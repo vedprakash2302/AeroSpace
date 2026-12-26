@@ -61,14 +61,16 @@ extension HotKey {
     for binding in targetBindings.values where !hotkeys.keys.contains(binding.descriptionWithKeyCode) {
         hotkeys[binding.descriptionWithKeyCode] = HotKey(key: binding.keyCode, modifiers: binding.modifiers, keyDownHandler: {
             guard let activeMode else { return }
-            let press = AppSwitchShortcut.register(config.modes[activeMode]?.bindings[binding.descriptionWithKeyCode]?.commands)
+            let commands = config.modes[activeMode]?.bindings[binding.descriptionWithKeyCode]?.commands
+            let press = AppSwitchShortcut.register(commands)
+            let kind: CmdKind? = if case .cmd(let command) = commands { command.info.kind } else { nil }
             Task.startUnstructured {
                 guard let token = RunSessionGuard.isServerEnabled else { return }
                 broadcastEvent(.bindingTriggered(
                     mode: activeMode,
                     binding: binding.descriptionWithKeyNotation,
                 ))
-                try await runLightSession(.hotkeyBinding, token, appSwitch: press) {
+                try await runLightSession(.hotkeyBinding, token, appSwitch: press, shortcutKind: kind) {
                     _ = await config.modes[activeMode]?.bindings[binding.descriptionWithKeyCode]?.commands
                         .run(.defaultEnv, .emptyStdin)
                 }

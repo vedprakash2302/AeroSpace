@@ -246,6 +246,82 @@ struct ResizeCommandTest {
         assertEquals(window.lastFloatingSize, CGSize(width: 450, height: 350))
     }
 
+    @Test func overlappingFloatingResizesKeepEveryPressAndTheChosenPopupSize() async throws {
+        let appId = try #require(TestApp.shared.rawAppBundleId)
+        config.scratchpads["resize"] = Scratchpad(appId: appId, widthPercent: 51, heightPercent: 59)
+        defer { forgetChosenScratchpadSize("resize") }
+        let workspace = Workspace.get(byName: name)
+        let start = Rect(topLeftX: 424, topLeftY: 255, width: 881, height: 640)
+        let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: start)
+        _ = window.focusWindow()
+        window.beforeRectReply = { await Task.yield() }
+        window.beforeSizeReply = { await Task.yield() }
+        let grow = ResizeCommand(args: ResizeCmdArgs(rawArgs: [], dimension: .smart, units: .add(50)))
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0 ..< 5 {
+                group.addTask { @Sendable @MainActor in
+                    let result = await grow.run(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut)
+                    #expect(result.rawValue == 0)
+                }
+            }
+        }
+        let rect = try #require(try await window.getAxRect(.nonCancellable))
+        #expect(rect == Rect(topLeftX: 299, topLeftY: 130, width: 1131, height: 890))
+        #expect(window.lastFloatingSize == rect.size)
+        let chosen = config.scratchpads["resize"]?.withSize(rect.size, monitorVisibleRect: workspace.workspaceMonitorInfo.visibleRect)
+        #expect(scratchpadWithChosenSize("resize") == chosen)
+    }
+
+    @Test func resizeUsesTheFirstReliableMeasurementAndCancelsTheOther() async {
+        let wanted = CGSize(width: 500, height: 400)
+        let clamped = CGSize(width: 520, height: 400)
+        let (began, start) = AsyncStream<Void>.makeStream()
+        let observed = await firstResizeMeasurement(preferObservation: false) {
+            start.yield()
+            try? await Task.sleep(for: .seconds(2))
+            #expect(Task.isCancelled)
+            return nil
+        } observation: {
+            var events = began.makeAsyncIterator()
+            await events.next()
+            return wanted
+        }
+        #expect(observed == wanted)
+        let measured = await firstResizeMeasurement(preferObservation: true) { clamped } observation: { nil }
+        #expect(measured == clamped)
+        let repeated = await firstResizeMeasurement(preferObservation: true) {
+            Issue.record("Started another slow AX read despite a matching live frame")
+            return nil
+        } observation: { wanted }
+        #expect(repeated == wanted)
+    }
+
+    @Test func windowLeavingItsWorkspaceDuringInitialReadIsNotResized() async throws {
+        let start = Rect(topLeftX: 500, topLeftY: 300, width: 400, height: 300)
+        let window = TestWindow.new(id: 1, parent: Workspace.get(byName: name).floatingWindowsContainer, rect: start)
+        _ = window.focusWindow()
+        window.beforeRectReply = { [weak window] in
+            _ = window?.bindAsFloatingWindow(to: Workspace.get(byName: "other"))
+        }
+        let grow = ResizeCommand(args: ResizeCmdArgs(rawArgs: [], dimension: .smart, units: .add(50)))
+        _ = await grow.run(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut)
+        window.beforeRectReply = nil
+        #expect(try await window.getAxRect(.nonCancellable) == start)
+        #expect(window.lastFloatingSize == nil)
+    }
+
+    @Test func aLateSizeReplyCannotRecenterAClosedWindow() async throws {
+        let start = Rect(topLeftX: 500, topLeftY: 300, width: 400, height: 300)
+        let window = TestWindow.new(id: 1, parent: Workspace.get(byName: name).floatingWindowsContainer, rect: start)
+        _ = window.focusWindow()
+        window.minSizeForTests = CGSize(width: 380, height: 200)
+        window.beforeSizeReply = { [weak window] in window?.closeAxWindow() }
+        let shrink = ResizeCommand(args: ResizeCmdArgs(rawArgs: [], dimension: .width, units: .subtract(100)))
+        _ = await shrink.run(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut)
+        #expect(try await window.getAxRect(.nonCancellable)?.topLeftX == 550)
+        #expect(window.lastFloatingSize == nil)
+    }
+
     @Test func testFloating_widthOnlyShrinks() async throws {
         let workspace = Workspace.get(byName: name)
         let window = TestWindow.new(id: 1, parent: workspace.floatingWindowsContainer, rect: Rect(topLeftX: 500, topLeftY: 300, width: 400, height: 300))

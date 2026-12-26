@@ -48,12 +48,13 @@ func slowShortcutMessage(
     commandEnded: ContinuousClock.Instant,
     layoutEnded: ContinuousClock.Instant,
     finished: ContinuousClock.Instant,
+    kind: CmdKind?,
 ) -> String? {
     guard finished - started >= .milliseconds(100) else { return nil }
     func ms(_ duration: Duration) -> Int { Int(duration / .milliseconds(1)) }
     return "Slow shortcut: \(ms(finished - started)) ms (focus query and setup: \(ms(commandStarted - started)), " +
         "command: \(ms(commandEnded - commandStarted)), layout and activation: \(ms(layoutEnded - commandEnded)), " +
-        "tray and border: \(ms(finished - layoutEnded)))"
+        "tray and border: \(ms(finished - layoutEnded)), kind: \(kind?.rawValue ?? "compound"))"
 }
 
 private func openEventLogFile(day: String) -> (day: String, handle: FileHandle)? {

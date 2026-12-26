@@ -300,6 +300,54 @@ struct FrameStateTest {
         assertFalse(second.isApplied)
     }
 
+    @Test func verifiedFloatingResizeSeedsOnlyMissingHistory() throws {
+        let screen = rect(0, 0, 1728, 1117)
+        let start = rect(424, 255, 881, 640)
+        let target = rect(399, 230, 931, 690)
+        #expect(frameEnvelopeForResize(previous: nil, verified: nil) { _ in screen } == nil)
+        let env = try #require(frameEnvelopeForResize(previous: nil, verified: start) { _ in screen })
+        #expect(sizeMatchStatus(envelope: env, target: target.size) == .differs)
+        #expect(frameSetOrder(envelope: env, targetTopLeft: target.topLeftCorner, targetSize: target.size) { _ in screen } == .positionThenSize)
+        var pending = FrameState(requested: RequestedFrame(topLeft: target.topLeftCorner, size: target.size),
+                                 job: RunLoopJob(.cancellable), previousRect: start, envelopeBefore: env)
+        let widened = frameEnvelopeForResize(previous: pending, verified: start) { _ in screen }
+        #expect(widened?.settledSize == nil)
+        #expect(widened?.maxWidth == target.width)
+        pending.isCheckDeferred = true
+        #expect(frameEnvelopeForResize(previous: pending, verified: start) { _ in screen } == nil)
+    }
+
+    @Test func maximumSizeKeepsTheResizeJobForRecenteringOnlyAtItsRequestedPosition() {
+        let target = rect(339, 155, 750, 670)
+        let capped = rect(339, 155, 650, 670)
+        let requested = RequestedFrame(topLeft: target.topLeftCorner, size: target.size)
+        for floating in [false, true] {
+            let state = FrameState(requested: requested, isFloatingResize: floating, job: RunLoopJob(.cancellable))
+            state.completion.markApplied(at: .now)
+            #expect(state.checked(windowServerRect: capped)?.settled == (floating ? capped : nil))
+            #expect(state.checked(windowServerRect: rect(341, 156, 650, 670)) == nil)
+            #expect(state.checked(windowServerRect: nil) == nil)
+        }
+    }
+
+    @Test func aNewPlacementCanOvertakeAClampedResizeWithoutConfirmingItsIntermediateFrame() throws {
+        let now = ContinuousClock.now
+        let earlier = rect(564, 380, 300, 220)
+        let destination = rect(380, 287, 490, 360)
+        let state = FrameState(requested: RequestedFrame(topLeft: destination.topLeftCorner, size: destination.size),
+                               followsUnsettledResize: true, job: RunLoopJob(.cancellable),
+                               previousRect: rect(514, 330, 400, 320), earlierRequestedRects: [earlier])
+        state.completion.markApplied(at: now)
+        for partial in [rect(564, 380, 340, 220), rect(380, 287, 340, 220)] {
+            let check = try #require(state.checked(windowServerRect: partial, now: now + .milliseconds(10)))
+            #expect(check.settled == nil)
+            #expect(!check.canConfirmBorder(rect: partial, sampledAt: now + .milliseconds(10)))
+            #expect(check.checked(windowServerRect: destination)?.settled == destination)
+            #expect(state.checked(windowServerRect: partial, now: now + .milliseconds(110)) == nil)
+        }
+        #expect(state.checked(windowServerRect: rect(400, 350, 340, 220), now: now) == nil)
+    }
+
     @Test func envelopeOnceSettled() {
         let screen = rect(0, 0, 1728, 1117)
         let state = applied(requested: (Point(x: 28, y: 46), CGSize(width: 1000, height: 800)), previousRect: rect(3007, 1691, 700, 800))

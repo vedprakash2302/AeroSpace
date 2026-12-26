@@ -185,11 +185,14 @@ struct FocusedBorderChangesTest {
         let small = Rect(topLeftX: 125, topLeftY: 125, width: 550, height: 350)
         var now = ContinuousClock.now
         var request = FloatingResizeRequest(small, previous: nil, now: now)
+        #expect(!request.preferObservation)
+        request.preferObservation = true
         #expect(request.revealAt > now + .milliseconds(33))
         #expect(request.revealAt <= now + .milliseconds(45))
         for gap in [17, 32, 43, 65, 85, 95, 125] {
             now += .milliseconds(gap)
             let next = FloatingResizeRequest(large, previous: request, now: now)
+            #expect(next.preferObservation)
             request.finish() // An earlier size read finishes out of order.
             #expect(!next.canConfirm(small))
             #expect(next.revealAt > now + .milliseconds(gap))
@@ -197,7 +200,9 @@ struct FocusedBorderChangesTest {
             request = next
         }
         now += .milliseconds(500)
-        #expect(FloatingResizeRequest(small, previous: request, now: now).revealAt <= now + .milliseconds(45))
+        let single = FloatingResizeRequest(small, previous: request, now: now)
+        #expect(!single.preferObservation)
+        #expect(single.revealAt <= now + .milliseconds(45))
     }
 
     @Test func movesHideImmediatelyEvenWhenResumingDuringFadeIn() throws {

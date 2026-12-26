@@ -10,10 +10,10 @@ struct RefreshTest {
 
     @Test func logsOnlySlowShortcutsAndSeparatesFocusFromCommandTime() throws {
         let start = ContinuousClock.now
-        func report(_ ms: Int) -> String? {
+        func report(_ ms: Int, kind: CmdKind? = .resize) -> String? {
             slowShortcutMessage(
                 started: start, commandStarted: start + .milliseconds(10), commandEnded: start + .milliseconds(25),
-                layoutEnded: start + .milliseconds(90), finished: start + .milliseconds(ms),
+                layoutEnded: start + .milliseconds(90), finished: start + .milliseconds(ms), kind: kind,
             )
         }
         #expect(report(99) == nil)
@@ -22,6 +22,8 @@ struct RefreshTest {
         #expect(log.contains("command: 15"))
         #expect(log.contains("layout and activation: 65"))
         #expect(log.contains("tray and border: 10"))
+        #expect(log.contains("kind: resize"))
+        #expect(report(100, kind: nil)?.contains("kind: compound") == true)
     }
 
     @Test func mergeOptimisticPreLayout() {
