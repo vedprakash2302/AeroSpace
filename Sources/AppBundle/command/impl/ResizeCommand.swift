@@ -91,6 +91,9 @@ struct ResizeCommand: Command {
             )
         }
         let wantedFrame = centred(wanted)
+        let borderResize = hiddenRect == nil && wantedFrame != rect
+            ? FocusedWindowBorder.shared.willResizeFloatingWindow(window, to: wantedFrame)
+            : nil
         // Moved along with the new size: an app may not grow a window past the screen edge. A hidden window stays in its corner
         window.setAxFrame(hiddenRect == nil ? wantedFrame.topLeftCorner : nil, wanted)
         // The app may keep the window bigger than asked, e.g. at its minimum size: that size is centred, not the one asked for
@@ -102,6 +105,7 @@ struct ResizeCommand: Command {
             window.lastFloatingSize = frame.size
             window.setAxFrame(frame.topLeftCorner, frame.size)
         }
+        if let borderResize { FocusedWindowBorder.shared.didResizeFloatingWindow(borderResize) }
         onWindowResizedByUser(window, to: frame.size, width: dimension != .height, height: dimension != .width)
         // Unless it's already as big or small as it gets
         if frame.topLeftCorner != rect.topLeftCorner || frame.size != rect.size { forgetFloatingFill(window) }

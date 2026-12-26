@@ -165,6 +165,41 @@ struct FocusedBorderChangesTest {
         #expect(motion.revealDeadline(since: now) == now + .milliseconds(45))
     }
 
+    @Test func commandResizeWaitsForRecenteringButCanShowAnExactMatchEarly() {
+        let before = Rect(topLeftX: 100, topLeftY: 100, width: 600, height: 400)
+        let wanted = Rect(topLeftX: 125, topLeftY: 125, width: 550, height: 350)
+        let sizeOnly = Rect(topLeftX: 100, topLeftY: 100, width: 550, height: 350)
+        let clamped = Rect(topLeftX: 125, topLeftY: 125, width: 580, height: 350)
+        let centred = Rect(topLeftX: 110, topLeftY: 125, width: 580, height: 350)
+        let request = FloatingResizeRequest(wanted, previous: nil)
+        #expect(!request.canConfirm(before))
+        #expect(!request.canConfirm(sizeOnly))
+        #expect(!request.canConfirm(clamped))
+        #expect(request.canConfirm(wanted))
+        request.finish()
+        #expect(request.canConfirm(centred))
+    }
+
+    @Test func repeatedCommandResizesDebounceOnlyTheBorder() {
+        let large = Rect(topLeftX: 100, topLeftY: 100, width: 600, height: 400)
+        let small = Rect(topLeftX: 125, topLeftY: 125, width: 550, height: 350)
+        var now = ContinuousClock.now
+        var request = FloatingResizeRequest(small, previous: nil, now: now)
+        #expect(request.revealAt > now + .milliseconds(33))
+        #expect(request.revealAt <= now + .milliseconds(45))
+        for gap in [17, 32, 43, 65, 85, 95, 125] {
+            now += .milliseconds(gap)
+            let next = FloatingResizeRequest(large, previous: request, now: now)
+            request.finish() // An earlier size read finishes out of order.
+            #expect(!next.canConfirm(small))
+            #expect(next.revealAt > now + .milliseconds(gap))
+            #expect(next.revealAt <= now + .milliseconds(160))
+            request = next
+        }
+        now += .milliseconds(500)
+        #expect(FloatingResizeRequest(small, previous: request, now: now).revealAt <= now + .milliseconds(45))
+    }
+
     @Test func movesHideImmediatelyEvenWhenResumingDuringFadeIn() throws {
         CATransaction.begin()
         CATransaction.setDisableActions(true)

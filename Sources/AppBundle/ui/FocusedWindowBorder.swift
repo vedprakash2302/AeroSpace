@@ -49,6 +49,7 @@ final class FocusedWindowBorder {
     private var idleOrderOutJob: Task<Void, Never>? = nil
     private var targetRect: Rect?
     private weak var target: MacWindow?
+    private var commandResize: FloatingResizeRequest?
     private weak var draggedTarget: MacWindow?
     private var draggedTargetGeneration: UInt64? = nil
     private var dragMotion = BorderDragMotion()
@@ -100,6 +101,7 @@ final class FocusedWindowBorder {
 
     func hide() {
         target = nil
+        commandResize = nil
         orderInvalidated = false
         reorderJob?.cancel()
         reorderJob = nil
@@ -127,10 +129,39 @@ final class FocusedWindowBorder {
     /// Keep the overlay ordered during a drag so it can reappear without an orderOut/orderIn round trip.
     fileprivate func hideForDrag() {
         target = nil
+        commandResize = nil
         orderInvalidated = false
         reorderJob?.cancel()
         reorderJob = nil
-        withdraw(keepOrdered: true, forDrag: true)
+        withdraw(keepOrdered: true, fadeBackIn: true)
+    }
+
+    /// A centred resize moves all four edges at once. Hide the old outline before the first AX write,
+    /// and replace any delayed order check with a fresh confirmation of the new frame. Repeated commands
+    /// restart the quiet interval without delaying the resize itself.
+    func willResizeFloatingWindow(_ window: Window, to frame: Rect) -> FloatingResizeRequest? {
+        guard let target, target === window, target.isFloating, draggedTarget == nil, target.cornerRestore == nil,
+              let (focused, id) = focusedBorderTarget(config.focusedBorder), focused === target
+        else { return nil }
+        let resize = FloatingResizeRequest(frame, previous: commandResize)
+        commandResize = resize
+        target.borderVisibility.invalidate()
+        confirmedSizeCache = nil
+        withdraw(keepOrdered: true, fadeBackIn: true)
+        verify(target, nativeId: id, immediately: true, notBefore: resize.revealAt)
+        return resize
+    }
+
+    /// A slow size read can finish after another key press or a focus change. Only the current command
+    /// can release the guard against an intermediate, not-yet-centred frame.
+    func didResizeFloatingWindow(_ resize: FloatingResizeRequest) {
+        guard commandResize === resize else { return }
+        resize.finish()
+        if lastState == nil, .now >= resize.revealAt,
+           let (focused, id) = focusedBorderTarget(config.focusedBorder), focused === target
+        {
+            verify(focused, nativeId: id, immediately: true)
+        }
     }
 
     /// Called when an eligible focused window is already being manipulated (e.g. an unfocused floating window whose
@@ -236,7 +267,7 @@ final class FocusedWindowBorder {
                 }
                 if wasResize && !dragMotion.isResize && lastState == nil && isWindowOrdered {
                     // A grab near the top edge turned out to be a title-bar move. Cut the outgoing fade short.
-                    hideDragStroke()
+                    hideMotionStroke()
                 }
             }
             lastDragActivityAt = .now
@@ -363,7 +394,7 @@ final class FocusedWindowBorder {
         if let target, target.app.pid != pid { hide() }
     }
 
-    private func withdraw(keepOrdered: Bool, forDrag: Bool = false) {
+    private func withdraw(keepOrdered: Bool, fadeBackIn: Bool = false) {
         confirmed = nil
         targetRect = nil
         let wasVisible = lastState != nil
@@ -373,9 +404,9 @@ final class FocusedWindowBorder {
             orderOutWindow()
             return
         }
-        // A refresh can reach here repeatedly while waiting for the new frame. Keep the drag fade intact.
-        if wasVisible && forDrag {
-            hideDragStroke()
+        // Refreshes can reach here repeatedly while waiting for the new frame. Keep the fade intact.
+        if wasVisible && fadeBackIn {
+            hideMotionStroke()
         } else if wasVisible {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -387,11 +418,12 @@ final class FocusedWindowBorder {
         scheduleIdleOrderOutIfNeeded()
     }
 
-    private func hideDragStroke() {
-        if !dragMotion.isResize { window.alphaValue = 0 }
+    private func hideMotionStroke() {
+        let isEdgeResize = draggedTarget != nil && dragMotion.isResize
+        if !isEdgeResize { window.alphaValue = 0 }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        borderView.hideForDrag(isEdgeResize: dragMotion.isResize)
+        borderView.hideForDrag(isEdgeResize: isEdgeResize)
         CATransaction.commit()
         CATransaction.flush()
     }
@@ -560,6 +592,7 @@ final class FocusedWindowBorder {
             reorderJob?.cancel()
             reorderJob = nil
             target = window
+            commandResize = nil
             confirmed = nil
             windowGoneJob?.cancel()
         }
@@ -722,12 +755,16 @@ final class FocusedWindowBorder {
         immediately: Bool,
         resizeOnly: Bool = false,
         afterDrag: Bool = false,
+        notBefore start: ContinuousClock.Instant = .now,
     ) {
         reorderJob?.cancel()
         let isAfterDrag = afterDrag || draggedTarget === window
-        let start = ContinuousClock.now
         reorderJob = Task.startUnstructured { @MainActor in
             defer { if !Task.isCancelled { self.reorderJob = nil } }
+            if start > .now {
+                try? await Task.sleep(until: start, tolerance: .milliseconds(1), clock: .continuous)
+                if Task.isCancelled { return }
+            }
             let times = resizeOnly ? [Duration.milliseconds(100)] : borderCheckTimes(immediately: immediately, floating: window.isFloating)
             var result = BorderCheck.complete
             for delay in times {
@@ -827,7 +864,7 @@ final class FocusedWindowBorder {
         let frame = lastState?.frame
         let sampledAt = ContinuousClock.now
         // The pre-drag layout is known to be stale for floating windows. For snapped tiles, `layout` is the new slot.
-        let expected: Rect? = targetRect ?? (afterDrag && window.isFloating ? nil : layout)
+        let expected: Rect? = commandResize?.pendingFrame ?? targetRect ?? (afterDrag && window.isFloating ? nil : layout)
         let snapshots = await fetchWindowSnapshots([nativeId], expected: expected)
         guard !Task.isCancelled, target === window else { return .complete }
         guard let (current, id) = focusedBorderTarget(config.focusedBorder), current === window, id == nativeId else {
@@ -852,6 +889,7 @@ final class FocusedWindowBorder {
             dragged(window)
             return .complete
         }
+        if let commandResize, !commandResize.canConfirm(snapshot.rect) { return .settling }
         // The layout running alongside a drop can have learned this exact frame while the read was in flight.
         let latest = window.borderLayoutRect
         guard (latest == layout || latest == snapshot.rect),
@@ -908,6 +946,29 @@ private func isWindowDragOnGestureEnabled() -> Bool {
 private func isThreeFingerDragEnabled() -> Bool {
     CFPreferencesCopyAppValue("TrackpadThreeFingerDrag" as CFString, "com.apple.AppleMultitouchTrackpad" as CFString) as? Bool == true ||
         CFPreferencesCopyAppValue("TrackpadThreeFingerDrag" as CFString, "com.apple.driver.AppleBluetoothMultitouch.trackpad" as CFString) as? Bool == true
+}
+
+/// The target keeps its last command to distinguish a single press from a burst of repeats. While the app
+/// is reporting its minimum size, only an exact match can be revealed without waiting for recentering.
+@MainActor final class FloatingResizeRequest {
+    private let startedAt: ContinuousClock.Instant
+    let revealAt: ContinuousClock.Instant
+    private(set) var pendingFrame: Rect?
+
+    init(_ requested: Rect, previous: FloatingResizeRequest?, now: ContinuousClock.Instant = .now) {
+        startedAt = now
+        pendingFrame = requested
+        // Leave room for the next press at the current pace, but keep a single step responsive.
+        if let spacing = previous.map({ now - $0.startedAt }), spacing < .milliseconds(200) {
+            revealAt = now + min(.milliseconds(160), spacing + .milliseconds(35))
+        } else {
+            revealAt = now + .milliseconds(40)
+        }
+    }
+
+    func canConfirm(_ rect: Rect) -> Bool { pendingFrame == nil || pendingFrame == rect }
+
+    func finish() { pendingFrame = nil }
 }
 
 /// The grab point predicts a resize only until the first real change. A title bar can overlap the edge.
