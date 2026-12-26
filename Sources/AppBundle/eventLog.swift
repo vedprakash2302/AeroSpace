@@ -3,36 +3,57 @@ import Common
 
 /// What AeroSpace does to windows on its own, e.g. once the displays change, so that it can be told later why a window
 /// ended up where it is. A file a day in the app's state directory, under `logs`. Files older than a week are deleted
-@MainActor private var eventLogFile: (day: String, handle: FileHandle)? = nil
 private let eventLogDir = appStateDir.appending(path: "logs")
 private let eventLogFilePrefix = "\(aeroSpaceAppName.lowercased())-"
 private let eventLogRetention: TimeInterval = 7 * 24 * 60 * 60
 
-@MainActor private let eventLogDayFormatter: DateFormatter = {
+private func logFormatter(_ format: String) -> DateFormatter {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "yyyy-MM-dd"
+    formatter.dateFormat = format
     return formatter
-}()
+}
 
-@MainActor private let eventLogTimeFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "HH:mm:ss.SSS"
-    return formatter
+/// Some entries are emitted between hiding one app and activating the next. A single consumer keeps
+/// them in order without putting file writes, directory scans or midnight rotation on the main actor.
+private let eventLogEntries: AsyncStream<(Date, String)>.Continuation = {
+    let (entries, input) = AsyncStream<(Date, String)>.makeStream(bufferingPolicy: .bufferingNewest(1024))
+    Task.detached(priority: .utility) {
+        let dayFormatter = logFormatter("yyyy-MM-dd")
+        let timeFormatter = logFormatter("HH:mm:ss.SSS")
+        var file: (day: String, handle: FileHandle)?
+        for await (now, message) in entries {
+            let day = dayFormatter.string(from: now)
+            if file?.day != day {
+                try? file?.handle.close()
+                file = openEventLogFile(day: day)
+                deleteOldEventLogs(now: now)
+            }
+            let line = "\(timeFormatter.string(from: now)) \(message)\n"
+            try? file?.handle.write(contentsOf: Data(line.utf8))
+        }
+    }
+    return input
 }()
 
 @MainActor func eventLog(_ message: @autoclosure () -> String) {
     if isUnitTest { return }
-    let now = Date()
-    let day = eventLogDayFormatter.string(from: now)
-    if eventLogFile?.day != day {
-        try? eventLogFile?.handle.close()
-        eventLogFile = openEventLogFile(day: day)
-        deleteOldEventLogs(now: now)
-    }
-    let line = "\(eventLogTimeFormatter.string(from: now)) \(message())\n"
-    try? eventLogFile?.handle.write(contentsOf: Data(line.utf8))
+    eventLogEntries.yield((Date(), message()))
+}
+
+/// Log outliers only, without recording the key, command arguments or window title.
+func slowShortcutMessage(
+    started: ContinuousClock.Instant,
+    commandStarted: ContinuousClock.Instant,
+    commandEnded: ContinuousClock.Instant,
+    layoutEnded: ContinuousClock.Instant,
+    finished: ContinuousClock.Instant,
+) -> String? {
+    guard finished - started >= .milliseconds(100) else { return nil }
+    func ms(_ duration: Duration) -> Int { Int(duration / .milliseconds(1)) }
+    return "Slow shortcut: \(ms(finished - started)) ms (focus query and setup: \(ms(commandStarted - started)), " +
+        "command: \(ms(commandEnded - commandStarted)), layout and activation: \(ms(layoutEnded - commandEnded)), " +
+        "tray and border: \(ms(finished - layoutEnded)))"
 }
 
 private func openEventLogFile(day: String) -> (day: String, handle: FileHandle)? {

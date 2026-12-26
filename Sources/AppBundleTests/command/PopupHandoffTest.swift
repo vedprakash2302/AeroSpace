@@ -144,4 +144,38 @@ struct PopupHandoffTest {
         switchTo(second, at: .now)
         #expect(!PopupHandoff.isTarget(second))
     }
+
+    @Test func newerSwitchSupersedesTheOldFocusReplyAndCommand() async throws {
+        let popup = parseCommand("scratchpad chat").cmdOrDie
+        let browser = parseCommand("focus-app example.browser").cmdOrDie
+        let workspace = parseCommand("workspace 2").cmdOrDie
+        let staleApp = TestApp.fallback
+        staleApp.focusedWindow = editor
+        appForTests = staleApp
+        defer {
+            staleApp.beforeFocusReply = nil
+            appForTests = nil
+        }
+        for (older, newer) in [(popup, browser), (browser, popup), (browser, workspace), (popup, popup)] {
+            let pending = try #require(AppSwitchShortcut.register(older))
+            staleApp.beforeFocusReply = { _ = AppSwitchShortcut.register(newer) }
+            await #expect(throws: CancellationError.self) {
+                try await runLightSession(.hotkeyBinding, .forceRun, appSwitch: pending) {
+                    Issue.record("Executed a superseded app switch")
+                }
+            }
+            #expect(globalFocus.windowOrNil === first)
+            #expect(!isKnownNativeFocused(editor))
+        }
+    }
+
+    @Test func relativeActionsKeepEveryPress() throws {
+        let current = try #require(AppSwitchShortcut.register(parseCommand("focus-app example.editor").cmdOrDie))
+        for _ in 0 ..< 3 {
+            #expect(AppSwitchShortcut.register(parseCommand("resize smart +50").cmdOrDie) == nil)
+            try current.checkCurrent()
+        }
+        #expect(AppSwitchShortcut.register(parseCommand("focus left").cmdOrDie) == nil)
+        #expect(throws: CancellationError.self) { try current.checkCurrent() }
+    }
 }

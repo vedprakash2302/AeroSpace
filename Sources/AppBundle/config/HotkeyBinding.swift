@@ -4,7 +4,34 @@ import Foundation
 import HotKey
 
 @MainActor private var hotkeys: [String: HotKey] = [:]
-@MainActor private var latestPopupPress: UInt64 = 0
+
+/// A direct app switch can be superseded while the session asks macOS which window is focused.
+/// Relative navigation and repeated commands such as resize must still run once per press.
+@MainActor final class AppSwitchShortcut {
+    private static var latest: AppSwitchShortcut?
+
+    private init() {}
+
+    static func register(_ commands: Shell<any Command>?) -> AppSwitchShortcut? {
+        guard case .cmd(let command) = commands else { return nil }
+        switch command {
+            case let focus as FocusAppCommand where focus.args.cycle:
+                latest = nil
+            case is ScratchpadCommand, is FocusAppCommand:
+                let press = AppSwitchShortcut()
+                latest = press
+                return press
+            case is WorkspaceCommand, is WorkspaceBackAndForthCommand, is FocusCommand, is FocusMonitorCommand, is FocusBackAndForthCommand:
+                latest = nil
+            default: break
+        }
+        return nil
+    }
+
+    func checkCurrent() throws {
+        if self !== Self.latest { throw CancellationError() }
+    }
+}
 
 @MainActor func resetHotKeys() {
     // Explicitly unregister all hotkeys. We cannot always rely on destruction of the HotKey object to trigger
@@ -33,23 +60,17 @@ extension HotKey {
     let targetBindings = hotkeySuspensions > 0 ? [:] : targetMode.flatMap { config.modes[$0] }?.bindings ?? [:]
     for binding in targetBindings.values where !hotkeys.keys.contains(binding.descriptionWithKeyCode) {
         hotkeys[binding.descriptionWithKeyCode] = HotKey(key: binding.keyCode, modifiers: binding.modifiers, keyDownHandler: {
+            guard let activeMode else { return }
+            let press = AppSwitchShortcut.register(config.modes[activeMode]?.bindings[binding.descriptionWithKeyCode]?.commands)
             Task.startUnstructured {
-                if let activeMode {
-                    // Light sessions can finish their initial native focus queries out of order. An older direct
-                    // pop-up binding mustn't run after a newer one (or turn that newer summon into a dismissal).
-                    let commands = config.modes[activeMode]?.bindings[binding.descriptionWithKeyCode]?.commands
-                    let isPopupPress = if case .cmd(is ScratchpadCommand) = commands { true } else { false }
-                    if isPopupPress { latestPopupPress &+= 1 }
-                    let press = latestPopupPress
-                    broadcastEvent(.bindingTriggered(
-                        mode: activeMode,
-                        binding: binding.descriptionWithKeyNotation,
-                    ))
-                    try await runLightSession(.hotkeyBinding, .checkServerIsEnabledOrDie()) { () throws in
-                        if isPopupPress, press != latestPopupPress { return }
-                        _ = await config.modes[activeMode]?.bindings[binding.descriptionWithKeyCode]?.commands
-                            .run(.defaultEnv, .emptyStdin)
-                    }
+                guard let token = RunSessionGuard.isServerEnabled else { return }
+                broadcastEvent(.bindingTriggered(
+                    mode: activeMode,
+                    binding: binding.descriptionWithKeyNotation,
+                ))
+                try await runLightSession(.hotkeyBinding, token, appSwitch: press) {
+                    _ = await config.modes[activeMode]?.bindings[binding.descriptionWithKeyCode]?.commands
+                        .run(.defaultEnv, .emptyStdin)
                 }
             }
         })

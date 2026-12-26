@@ -240,6 +240,7 @@ struct SettingsRootView: View {
 
     @ViewBuilder private var detail: some View {
         switch model.section {
+            case .apps where model.isLoadingApps: ProgressView("Loading apps…")
             case .apps: AppsPane(model: model)
             case .shortcuts: ShortcutsPane(model: model)
             case .automations: AutomationsPane(model: model)

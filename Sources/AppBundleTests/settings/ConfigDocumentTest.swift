@@ -336,6 +336,19 @@ struct ConfigDocumentTest {
         model.doc = before
     }
 
+    @Test func settingsCanRefreshBeforeInstalledAppDiscoveryFinishes() async {
+        let model = SettingsModel()
+        model.refreshEnvironment()
+        model.refreshEnvironment()
+        #expect(model.isLoadingApps)
+        #expect(!model.workspaces.isEmpty)
+        await model.waitForAppDiscovery()
+        #expect(!model.isLoadingApps)
+        #expect(Set(model.knownApps.map(\.appId)).count == model.knownApps.count)
+        model.refreshEnvironment()
+        #expect(!model.isLoadingApps)
+    }
+
     @Test func popupSizeSaveSkipsAppDiscoveryAndConfigReload() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

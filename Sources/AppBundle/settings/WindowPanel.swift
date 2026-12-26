@@ -10,26 +10,43 @@ final class WindowPanel: NSObject, NSWindowDelegate {
     private var panel: KeyablePanel? = nil
     private var keyMonitor: Any? = nil
     private let state = WindowPanelState()
-    /// Tells a fade-out that the panel was shown again meanwhile
+    /// Includes pending opens: the title, window type and frame may each arrive after another shortcut.
     private var showCount = 0
+    private var requestedWindowId: OpaqueWindowId?
 
     override private init() {}
 
     var isShown: Bool { panel?.isVisible == true }
 
     func toggle(for window: Window) async {
-        if let panel, panel.isVisible, state.windowId == window.windowId {
+        if requestedWindowId == window.windowId {
             close()
             return
         }
+        showCount += 1
+        let request = showCount
+        requestedWindowId = window.windowId
+        let focused = globalFocus.windowOrNil
+        func stillRequested() -> Bool {
+            guard request == showCount else { return false }
+            guard !Task.isCancelled, globalFocus.windowOrNil === focused, Window.get(byId: window.windowId) === window else {
+                close()
+                return false
+            }
+            return true
+        }
         // The panel reads the app's settings, also before Settings has ever opened
         SettingsModel.shared.reloadIfFileChanged()
-        showCount += 1
-        await state.load(window)
+        let title = (try? await window.getTitle(.cancellable)) ?? ""
+        guard stillRequested() else { return }
+        let dialog = await isDialogWindow(window)
+        guard stillRequested() else { return }
+        state.load(window, title: title, isDialog: dialog)
         let panel = panel ?? makePanel()
         self.panel = panel
         if panel.contentView == nil { panel.contentView = makeContentView() }
         await place(panel, animated: false)
+        guard stillRequested() else { return }
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         NSAnimationContext.runAnimationGroup({ context in
@@ -40,6 +57,8 @@ final class WindowPanel: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        showCount += 1
+        requestedWindowId = nil
         guard let panel, panel.isVisible else { return }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
@@ -88,7 +107,9 @@ final class WindowPanel: NSObject, NSWindowDelegate {
         panel.contentView?.layoutSubtreeIfNeeded()
         let size = panel.contentView?.fittingSize ?? panel.frame.size
         guard let window = Window.get(byId: state.windowId) else { return }
-        let rect = try? await window.getAxRect(.nonCancellable)
+        let request = showCount
+        let rect = try? await window.getQuickRect(.cancellable)
+        guard request == showCount else { return }
         let mainHeight = mainMonitorInfo.height
         let center = rect.map { CGPoint(x: $0.topLeftX + $0.width / 2, y: mainHeight - ($0.topLeftY + $0.height / 2)) }
             ?? CGPoint(x: NSScreen.main?.frame.midX ?? 600, y: NSScreen.main?.frame.midY ?? 400)
@@ -137,12 +158,16 @@ final class WindowPanel: NSObject, NSWindowDelegate {
     }
 
     func perform(_ action: WindowPanelState.Action) {
+        let request = showCount
         Task.startUnstructured {
+            guard self.showCount == request else { return }
             await self.state.perform(action)
+            guard self.showCount == request else { return }
             if case .send = action {
                 self.close()
             } else if let panel = self.panel {
                 try await Task.sleep(for: .milliseconds(120)) // The window moves after the layout changes
+                guard self.showCount == request else { return }
                 await self.place(panel, animated: true)
             }
         }
@@ -150,9 +175,10 @@ final class WindowPanel: NSObject, NSWindowDelegate {
 
     func windowDidResignKey(_: Notification) {
         // A popover of the panel, e.g. about a shortcut that's taken, gets the keyboard right after
+        let request = showCount
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, let panel = self.panel, !panel.isKeyWindow else { return }
+                guard let self, self.showCount == request, let panel = self.panel, !panel.isKeyWindow else { return }
                 if let key = NSApp.keyWindow, key.parent === panel { return }
                 self.close()
             }
@@ -202,8 +228,7 @@ final class WindowPanelState: ObservableObject {
     @Published private(set) var workspaceNames: [String] = []
     @Published private(set) var problem: String? = nil
 
-    func load(_ window: Window) async {
-        let title = (try? await window.getTitle(.nonCancellable)) ?? ""
+    func load(_ window: Window, title: String, isDialog: Bool) {
         windowId = window.windowId
         let appId = window.app.rawAppBundleId ?? ""
         app = AppIdentity(appId: appId, name: window.app.name ?? appId)
@@ -213,7 +238,7 @@ final class WindowPanelState: ObservableObject {
         workspaceNames = SettingsModel.shared.workspaceNames
         isPopupApp = !appId.isEmpty && SettingsModel.shared.doc.scratchpadName(appId: appId) != nil
         appTiles = SettingsModel.shared.doc.behavior(of: app).layout == .tile
-        isDialog = await isDialogWindow(window)
+        self.isDialog = isDialog
         refreshAutoDetectedSharedWindows(force: true)
         refresh()
     }
@@ -303,7 +328,10 @@ final class WindowPanelState: ObservableObject {
         }
         if command.isEmpty { return }
         let problem = await SettingsModel.shared.run(command, windowId: windowId)
-        if remembers && canRememberAction { remember(action, app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow) }
+        if remembers && canRememberAction {
+            await SettingsModel.shared.waitForAppDiscovery()
+            remember(action, app: app, isCallWindow: isCallWindow, isExtraWindow: isExtraWindow)
+        }
         if windowId != self.windowId { return }
         self.problem = problem
         refresh()
@@ -326,6 +354,8 @@ final class WindowPanelState: ObservableObject {
         let app = app
         let windowId = windowId
         guard !app.appId.isEmpty, placement != self.placement else { return }
+        await model.waitForAppDiscovery()
+        guard windowId == self.windowId, placement != self.placement else { return }
         model.edit { doc in doc.setPlacement(placement, of: app, knownApps: model.knownApps) }
         model.saveNow()
         if placement == .popup {

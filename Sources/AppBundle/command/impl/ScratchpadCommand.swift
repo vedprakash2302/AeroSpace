@@ -11,7 +11,7 @@ struct ScratchpadCommand: Command {
             return .fail(io.err("Unknown scratchpad '\(name)'. Scratchpads are defined in [scratchpad.\(name)] config table"))
         }
         let request = PopupHandoff.newRequest()
-        let nsApp = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == scratchpad.appId && !$0.isTerminated }
+        let nsApp = NSRunningApplication.runningApplications(withBundleIdentifier: scratchpad.appId).first { !$0.isTerminated }
         let registered: MacApp? = if let nsApp { try? await MacApp.getOrRegister(nsApp) } else { nil }
         guard request == PopupHandoff.latestRequest else { return .succ }
         guard let nsApp, let app = registered else {

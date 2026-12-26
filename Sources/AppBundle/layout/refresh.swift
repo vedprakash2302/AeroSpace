@@ -194,8 +194,11 @@ func runHeavyCompleteRefreshSession(
 func runLightSession<T>(
     _ event: RefreshSessionEvent,
     _: RunSessionGuard,
+    appSwitch: AppSwitchShortcut? = nil,
     body: @MainActor () async throws -> T,
 ) async throws -> T {
+    try appSwitch?.checkCurrent()
+    let started = ContinuousClock.now
     let state = signposter.beginInterval(#function, "event: \(event) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
     defer { signposter.endInterval(#function, state) }
     activeRefreshTask?.cancel() // Give priority to runSession
@@ -217,15 +220,22 @@ func runLightSession<T>(
                 frontmostPid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
                 currentFocusedPid: globalFocus.windowOrNil?.app.pid,
             )
-        if !isDragging, let nativeFocused = try await getNativeFocusedWindow(timeout: focusTimeout) {
+        let nativeFocused = !isDragging ? try await getNativeFocusedWindow(timeout: focusTimeout) : nil
+        try appSwitch?.checkCurrent()
+        if let nativeFocused {
             if let window = nativeFocused.value { try await debugWindowsIfRecording(window, .cancellable) }
+            // Updating the focus cache itself can summon a pop-up or dismiss the new one.
+            try appSwitch?.checkCurrent()
             updateFocusCache(nativeFocused.value)
         }
         if !isDragging { refreshAutoDetectedSharedWindows() }
         let focusBefore = globalFocus.windowOrNil
 
         await refreshModel_nonCancellable()
+        try appSwitch?.checkCurrent()
+        let commandStarted = ContinuousClock.now
         let result = try await body()
+        let commandEnded = ContinuousClock.now
         await refreshModel_nonCancellable()
 
         let focusAfter = globalFocus.windowOrNil
@@ -236,6 +246,7 @@ func runLightSession<T>(
             if !event.isFocusFollowsMouse { try await layoutWorkspaces(focusing: pendingFocus) }
             pendingFocus.focusIfPending()
         }
+        let layoutEnded = ContinuousClock.now
         let trayState = signposter.beginInterval("updateTrayText")
         updateTrayText()
         signposter.endInterval("updateTrayText", trayState)
@@ -243,6 +254,12 @@ func runLightSession<T>(
         let borderState = signposter.beginInterval("updateFocusedWindowBorder")
         updateFocusedWindowBorder()
         signposter.endInterval("updateFocusedWindowBorder", borderState)
+        if case .hotkeyBinding = event,
+           let message = slowShortcutMessage(started: started, commandStarted: commandStarted, commandEnded: commandEnded,
+                                             layoutEnded: layoutEnded, finished: .now)
+        {
+            eventLog(message)
+        }
         // A drag gets one when the mouse button goes up. See: resetManipulatedWithMouseIfPossible
         if !event.isFocusFollowsMouse && !isDraggingWindowWithMouse { trailingRefresh = event }
         return result
@@ -257,10 +274,6 @@ enum RunSessionGuard: Sendable {
     @MainActor
     static func isServerEnabled(orIsEnableCommand command: (any Command)?) -> Self? {
         command is EnableCommand ? .forceRun : .isServerEnabled
-    }
-    @MainActor
-    static func checkServerIsEnabledOrDie(fileId: MyFileId = #myFileId) -> Self {
-        .isServerEnabled ?? dieT("server is disabled", fileId: fileId)
     }
 }
 
@@ -695,7 +708,7 @@ private func hideWindowsOfInvisibleWorkspaces(
 ) async throws -> Set<pid_t> {
     let focusedAppPid = globalFocus.windowOrNil?.app.pid
     let keptOpenPopupPids = keptOpenPopupPidsRightNow()
-    var toHide: [(window: MacWindow, corner: OptimalHideCorner)] = []
+    var toHide: [(window: MacWindow, workspace: Workspace, corner: OptimalHideCorner)] = []
     var popupsToHide: [MacWindow] = []
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
@@ -714,7 +727,7 @@ private func hideWindowsOfInvisibleWorkspaces(
                 case .hidePopupApp:
                     popupsToHide.append(window)
                 case .hideInCorner:
-                    toHide.append((window, corner))
+                    toHide.append((window, workspace, corner))
             }
         }
     }
@@ -722,7 +735,7 @@ private func hideWindowsOfInvisibleWorkspaces(
     // whose frames aren't known are asked for, all in one request
     var knownRects: [OpaqueWindowId: Rect] = [:]
     var nativeWindowIdsToAskFor: [UInt32] = []
-    for (window, corner) in toHide where !window.macApp.hasPendingFrameChange(window.windowId) {
+    for (window, _, corner) in toHide where !window.macApp.hasPendingFrameChange(window.windowId) {
         if window.isHiddenInCorner {
             // Only the bottom left corner depends on the window's size. See: MacWindow.hideInCorner
             guard corner == .bottomLeftCorner, window.macApp.settledRect(window.windowId) == nil else { continue }
@@ -742,9 +755,9 @@ private func hideWindowsOfInvisibleWorkspaces(
     }
     // The windows' sizes are kept for when they're shown again
     let rects = windowServerRectsOfUnscaledWindows(nativeWindowIdsToAskFor)
-    for (window, corner) in toHide {
+    for (window, workspace, corner) in toHide {
         let prefetchedRect = knownRects[window.windowId] ?? window.macApp.nativeWindowId(of: window.windowId).flatMap { rects[$0] }
-        try await window.hideInCorner(corner, prefetchedRect: prefetchedRect)
+        try await window.hideInCorner(corner, on: workspace, prefetchedRect: prefetchedRect)
     }
     // Hide unhidden pop-ups right before `.nativeFocus` activates the incoming window, so active pop-ups hide instantly.
     // Revalidate after the await loop above in case another session summoned or focused the pop-up meanwhile, and

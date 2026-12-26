@@ -51,5 +51,10 @@ final class TestApp: AbstractApp {
             _focusedWindow = newValue
         }
     }
-    @MainActor func getFocusedWindow(_ cm: CancellationMode) -> Window? { _focusedWindow }
+    @MainActor var beforeFocusReply: (() -> Void)?
+    @MainActor func getFocusedWindow(_ cm: CancellationMode) -> Window? {
+        let result = _focusedWindow
+        beforeFocusReply?()
+        return result
+    }
 }

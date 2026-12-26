@@ -8,6 +8,22 @@ import Testing
 struct RefreshTest {
     init() { setUpWorkspacesForTests() }
 
+    @Test func logsOnlySlowShortcutsAndSeparatesFocusFromCommandTime() throws {
+        let start = ContinuousClock.now
+        func report(_ ms: Int) -> String? {
+            slowShortcutMessage(
+                started: start, commandStarted: start + .milliseconds(10), commandEnded: start + .milliseconds(25),
+                layoutEnded: start + .milliseconds(90), finished: start + .milliseconds(ms),
+            )
+        }
+        #expect(report(99) == nil)
+        let log = try #require(report(100))
+        #expect(log.contains("focus query and setup: 10"))
+        #expect(log.contains("command: 15"))
+        #expect(log.contains("layout and activation: 65"))
+        #expect(log.contains("tray and border: 10"))
+    }
+
     @Test func mergeOptimisticPreLayout() {
         assertEquals(OptimisticPreLayout.no.merged(withNewer: .no), .no)
         assertEquals(OptimisticPreLayout.no.merged(withNewer: .yes), .yes)
@@ -239,6 +255,25 @@ struct RefreshTest {
         assertEquals(known.lastObservedFloatingRect?.topLeftY, 150)
         assertEquals(other.lastObservedFloatingRect?.topLeftX, 100)
         assertEquals(other.lastObservedFloatingRect?.topLeftY, 100)
+    }
+
+    @Test func staleLayoutCannotParkAWindowAfterAWorkspaceSwitch() {
+        let first = Workspace.get(byName: "a")
+        let second = Workspace.get(byName: "b")
+        let third = Workspace.get(byName: "c")
+        let window = TestWindow.new(id: 1, parent: first.floatingWindowsContainer)
+        _ = second.focusWorkspace()
+        #expect(window.canHideInCorner(on: first))
+        // A delayed frame read returns after we have already switched back.
+        _ = first.focusWorkspace()
+        #expect(!window.canHideInCorner(on: first))
+        // Even when both workspaces are hidden, the old one cannot decide where to park it.
+        _ = second.focusWorkspace()
+        window.bindAsFloatingWindow(to: third)
+        #expect(!window.canHideInCorner(on: first))
+        #expect(window.canHideInCorner(on: third))
+        config.scratchpads["chat"] = Scratchpad(appId: window.app.rawAppBundleId!)
+        #expect(!window.canHideInCorner(on: third))
     }
 
     @Test func knownRectsOfWindowsToHide() {

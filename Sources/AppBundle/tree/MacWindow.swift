@@ -169,41 +169,40 @@ final class MacWindow: Window {
     // todo it's part of the window layout and should be moved to layoutRecursive.swift
     /// `prefetchedRect`: the window's frame from the window server, asked for along with the frames of other windows
     @MainActor
-    func hideInCorner(_ corner: OptimalHideCorner, prefetchedRect: Rect? = nil) async throws {
-        guard let nodeMonitorInfo else { return }
+    func hideInCorner(_ corner: OptimalHideCorner, on workspace: Workspace, prefetchedRect: Rect? = nil) async throws {
+        guard canHideInCorner(on: workspace), let nodeMonitorInfo else { return }
         var knownRect: Rect? = nil
         // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
         if !isHiddenInCorner {
-            let rect: Rect? = if let prefetchedRect, !macApp.hasPendingFrameChange(windowId) {
-                prefetchedRect
+            let rect: Rect?
+            if let prefetchedRect, !macApp.hasPendingFrameChange(windowId) {
+                rect = prefetchedRect
             } else {
-                try await getQuickRect(.cancellable, toKeep: true)
+                rect = try await getQuickRect(.cancellable, toKeep: true)
+                guard canHideInCorner(on: workspace), !isHiddenInCorner else { return }
             }
             guard let windowRect = rect else { return }
             knownRect = windowRect
-            // Check for isHiddenInCorner for the second time because of the suspension point above
-            if !isHiddenInCorner {
-                invalidateVisibility()
-                let topLeftCorner = windowRect.topLeftCorner
-                let monitorRect = windowRect.center.monitorApproximation.rect // Similar to layoutFloatingWindow. Non idempotent
-                let absolutePoint = topLeftCorner - monitorRect.topLeftCorner
-                prevUnhiddenProportionalPositionInsideWorkspaceRect =
-                    Point(x: absolutePoint.x / monitorRect.width, y: absolutePoint.y / monitorRect.height)
-                if isFloating {
-                    lastFloatingSize = windowRect.size
-                }
-            }
+            invalidateVisibility()
+            let topLeftCorner = windowRect.topLeftCorner
+            let monitorRect = windowRect.center.monitorApproximation.rect // Similar to layoutFloatingWindow. Non idempotent
+            let absolutePoint = topLeftCorner - monitorRect.topLeftCorner
+            prevUnhiddenProportionalPositionInsideWorkspaceRect =
+                Point(x: absolutePoint.x / monitorRect.width, y: absolutePoint.y / monitorRect.height)
+            if isFloating { lastFloatingSize = windowRect.size }
         }
         let p: Point
         switch corner {
             case .bottomLeftCorner:
                 // A window that is hidden already isn't asked about again, e.g. on every refresh
-                let size: CGSize? = if let size = knownRect?.size ?? macApp.settledRect(windowId)?.size {
-                    size
+                let size: CGSize?
+                if let knownSize = knownRect?.size ?? macApp.settledRect(windowId)?.size {
+                    size = knownSize
                 } else if let prefetchedRect, !macApp.hasPendingFrameChange(windowId) {
-                    prefetchedRect.size
+                    size = prefetchedRect.size
                 } else {
-                    try await getQuickRect(.cancellable, toKeep: true)?.size
+                    size = try await getQuickRect(.cancellable, toKeep: true)?.size
+                    guard canHideInCorner(on: workspace), isHiddenInCorner else { return }
                 }
                 guard let s = size else { fallthrough }
                 // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
@@ -296,6 +295,7 @@ final class MacWindow: Window {
     /// rather than back to where it was once it's unhidden from the corner. See: unhideFromCorner
     @MainActor
     func placeOnVisibleWorkspace(_ rect: Rect) {
+        FocusedWindowBorder.shared.willPlaceFloatingWindow(self, at: rect)
         if isHiddenInCorner, let nodeWorkspace {
             cornerRestore = CornerRestore(workspace: nodeWorkspace, floatingPosition: rect.topLeftCorner)
         }
@@ -349,6 +349,12 @@ final class MacWindow: Window {
 }
 
 extension Window {
+    /// A second shortcut can reveal the workspace or move the window while this layout waits for a frame.
+    @MainActor func canHideInCorner(on workspace: Workspace) -> Bool {
+        nodeWorkspace === workspace && !workspace.isVisible && lifeStatus != .dead && !isKeptLive &&
+            !(parent is MacosHiddenAppsWindowsContainer) && (scratchpad == nil || app.isPopupKeptOpen)
+    }
+
     @MainActor
     func relayoutWindow(on workspace: Workspace, _ cm: CancellationMode, forceTile: Bool = false) async throws {
         let data = forceTile

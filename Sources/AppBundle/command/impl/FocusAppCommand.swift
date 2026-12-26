@@ -56,8 +56,10 @@ struct FocusAppCommand: Command {
             _ = nsApp.unhide()
             // Its windows come back to their workspaces before one of them is chosen
             try? await syncWindowsOfApp(pid: pid, isHidden: false)
+            guard request == PopupHandoff.latestRequest else { return .succ }
         }
         let macApp = try? await MacApp.getOrRegister(nsApp)
+        guard request == PopupHandoff.latestRequest else { return .succ }
 
         let windows = MacWindow.allWindows.filter { $0.app.pid == pid && $0.isFocusAppCandidate }
         let candidates = windows.map(\.focusAppWindowCandidate)

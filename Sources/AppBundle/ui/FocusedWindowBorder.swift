@@ -49,6 +49,7 @@ final class FocusedWindowBorder {
     private var idleOrderOutJob: Task<Void, Never>? = nil
     private var targetRect: Rect?
     private weak var target: MacWindow?
+    private var focusChangedAt: ContinuousClock.Instant?
     private var commandResize: FloatingResizeRequest?
     private weak var draggedTarget: MacWindow?
     private var draggedTargetGeneration: UInt64? = nil
@@ -101,6 +102,7 @@ final class FocusedWindowBorder {
 
     func hide() {
         target = nil
+        focusChangedAt = nil
         commandResize = nil
         orderInvalidated = false
         reorderJob?.cancel()
@@ -129,6 +131,7 @@ final class FocusedWindowBorder {
     /// Keep the overlay ordered during a drag so it can reappear without an orderOut/orderIn round trip.
     fileprivate func hideForDrag() {
         target = nil
+        focusChangedAt = nil
         commandResize = nil
         orderInvalidated = false
         reorderJob?.cancel()
@@ -162,6 +165,13 @@ final class FocusedWindowBorder {
         {
             verify(focused, nativeId: id, immediately: true)
         }
+    }
+
+    /// Center, fill, restore and pop-up placement issue one frame request. Unlike `resize`, there is
+    /// no second centering step. Still wait for WindowServer to confirm where the window ended up.
+    func willPlaceFloatingWindow(_ window: MacWindow, at frame: Rect) {
+        guard target === window, targetRect != frame else { return }
+        willResizeFloatingWindow(window, to: frame)?.finish()
     }
 
     /// Called when an eligible focused window is already being manipulated (e.g. an unfocused floating window whose
@@ -598,6 +608,7 @@ final class FocusedWindowBorder {
             reorderJob?.cancel()
             reorderJob = nil
             target = window
+            focusChangedAt = afterDrag ? nil : .now
             commandResize = nil
             confirmed = nil
             windowGoneJob?.cancel()
@@ -677,6 +688,14 @@ final class FocusedWindowBorder {
         }
         isWindowOrdered = true
         CATransaction.flush()
+        // The shortcut can finish before the first WindowServer confirmation or workspace restore.
+        if let start = focusChangedAt {
+            focusChangedAt = nil
+            let elapsed = ContinuousClock.now - start
+            if elapsed >= .milliseconds(100) {
+                eventLog("Slow focus border: \(Int(elapsed / .milliseconds(1))) ms until first presentation (floating: \(floating))")
+            }
+        }
     }
 
     private func scheduleDragSettle(for window: MacWindow, generation: UInt64) {

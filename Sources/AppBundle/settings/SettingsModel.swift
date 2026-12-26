@@ -97,6 +97,9 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var windowCounts: [String: Int] = [:]
     /// Installed and running apps
     @Published private(set) var knownApps: [AppIdentity] = []
+    private var installedApps: [AppIdentity]?
+    private var appScan: Task<Void, Never>?
+    var isLoadingApps: Bool { installedApps == nil }
     /// While a key recorder is active, AeroSpace's own hotkeys are off, so that they can be recorded
     @Published private(set) var isRecordingKey = false
 
@@ -519,6 +522,15 @@ final class SettingsModel: ObservableObject {
     // MARK: - Live state
 
     func refreshEnvironment() {
+        // Opening Settings or the window panel shouldn't stop the window manager while LaunchServices
+        // reads every installed bundle. Running apps are available immediately, including the panel's app.
+        if installedApps == nil, appScan == nil {
+            appScan = Task.startUnstructured { @MainActor in
+                self.installedApps = await Self.discoverInstalledApps()
+                self.appScan = nil
+                self.refreshEnvironment()
+            }
+        }
         desks = rememberedDesks().sorted { ($0.isCurrent ? 0 : 1, $0.monitorNames.joined()) < ($1.isCurrent ? 0 : 1, $1.monitorNames.joined()) }
         let sortedMonitors = globalSortedMonitorInfos
         displays = sortedMonitors.map { monitor in
@@ -550,7 +562,7 @@ final class SettingsModel: ObservableObject {
         windowCounts = counts
         let running = NSWorkspace.shared.runningApplications.filter { $0.processIdentifier != myPid && $0.activationPolicy == .regular }
         runningAppIds = Set(running.compactMap(\.bundleIdentifier))
-        var apps = installedApps
+        var apps = installedApps ?? []
         for app in running {
             if let appId = app.bundleIdentifier, !apps.contains(where: { $0.appId == appId }) {
                 apps.append(AppIdentity(appId: appId, name: app.localizedName ?? appId))
@@ -559,7 +571,12 @@ final class SettingsModel: ObservableObject {
         knownApps = apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    private lazy var installedApps: [AppIdentity] = {
+    /// An app-name rule can also match an app that isn't running. Wait for the complete list before changing one.
+    func waitForAppDiscovery() async {
+        await appScan?.value
+    }
+
+    @concurrent private static func discoverInstalledApps() async -> [AppIdentity] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let dirs = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", "\(home)/Applications"]
         var result: [AppIdentity] = []
@@ -573,7 +590,7 @@ final class SettingsModel: ObservableObject {
             }
         }
         return result
-    }()
+    }
 
     func app(_ appId: String) -> AppIdentity {
         knownApps.first { $0.appId == appId } ?? AppIdentity(appId: appId, name: appId)

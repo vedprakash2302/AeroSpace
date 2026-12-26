@@ -28,6 +28,7 @@ struct CenterCommand: Command {
 /// Moves the floating window to `rect`, also if its workspace isn't shown. `from`: where it is, if it's known
 @MainActor func placeFloating(_ window: Window, _ rect: Rect, on workspace: Workspace, from: Rect? = nil) {
     if let window = window as? MacWindow {
+        FocusedWindowBorder.shared.willPlaceFloatingWindow(window, at: rect)
         window.placeFloatingWindow(rect, on: workspace, from: from)
     } else {
         window.lastFloatingSize = rect.size
