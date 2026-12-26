@@ -336,6 +336,83 @@ struct ConfigDocumentTest {
         model.doc = before
     }
 
+    @Test func popupSizeSaveSkipsAppDiscoveryAndConfigReload() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let original = configUrl
+        defer {
+            configUrl = original
+            try? FileManager.default.removeItem(at: directory)
+        }
+        configUrl = directory.appending(path: "config.toml")
+        let model = SettingsModel(backupDir: directory.appending(path: "backups"))
+        let previous = Scratchpad(appId: "chat", widthPercent: 59, heightPercent: 66)
+        let intermediate = Scratchpad(appId: "chat", widthPercent: 61, heightPercent: 66)
+        let resized = Scratchpad(appId: "chat", widthPercent: 61, heightPercent: 70)
+        var file = ConfigDocument()
+        file.setScratchpad("chat", previous)
+        try file.toml.write(to: configUrl, atomically: true, encoding: .utf8)
+        config.scratchpads = ["chat": resized, "other": Scratchpad(appId: "other")]
+        model.schedulePopupSizeSave("chat", from: previous, to: intermediate)
+        model.schedulePopupSizeSave("chat", from: intermediate, to: resized)
+        #expect(model.diskText.isEmpty)
+        #expect(try String(contentsOf: configUrl, encoding: .utf8) == file.toml)
+        await model.savePopupSizes()
+        #expect(model.knownApps.isEmpty)
+        #expect(model.workspaces.isEmpty)
+        #expect(model.saveState == .saved)
+        #expect(config.scratchpads["other"] != nil)
+        let backup = try #require(model.backups.first)
+        #expect(try String(contentsOf: backup, encoding: .utf8) == file.toml)
+        file.setScratchpad("chat", resized)
+        #expect(model.savedDoc == file)
+        #expect(try String(contentsOf: configUrl, encoding: .utf8) == file.toml)
+    }
+
+    @Test func popupSizeSavePreservesManualEditsAndNewerSettings() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let original = configUrl
+        defer {
+            configUrl = original
+            try? FileManager.default.removeItem(at: directory)
+        }
+        configUrl = directory.appending(path: "config.toml")
+        let model = SettingsModel(backupDir: directory.appending(path: "backups"))
+        let previous = Scratchpad(appId: "chat", widthPercent: 59, heightPercent: 66)
+        let resized = Scratchpad(appId: "chat", widthPercent: 61, heightPercent: 70)
+        config.scratchpads["chat"] = resized
+        var file = ConfigDocument()
+        file.setScratchpad("chat", previous)
+        let commented = "# user comment\n" + file.toml
+        try commented.write(to: configUrl, atomically: true, encoding: .utf8)
+        model.schedulePopupSizeSave("chat", from: previous, to: resized)
+        await model.savePopupSizes()
+        #expect(try String(contentsOf: configUrl, encoding: .utf8) == commented)
+
+        file.setScratchpad("chat", Scratchpad(appId: "other"))
+        try file.toml.write(to: configUrl, atomically: true, encoding: .utf8)
+        model.schedulePopupSizeSave("chat", from: previous, to: resized)
+        await model.savePopupSizes()
+        #expect(try String(contentsOf: configUrl, encoding: .utf8) == file.toml)
+
+        file.setScratchpad("chat", previous)
+        try file.toml.write(to: configUrl, atomically: true, encoding: .utf8)
+        model.schedulePopupSizeSave("chat", from: previous, to: resized)
+        config.scratchpads["chat"] = Scratchpad(appId: "other")
+        await model.savePopupSizes()
+        #expect(try String(contentsOf: configUrl, encoding: .utf8) == file.toml)
+
+        config.scratchpads["chat"] = resized
+        model.editRawToml("start-at-login = [")
+        model.flushRawEdit()
+        model.schedulePopupSizeSave("chat", from: previous, to: resized)
+        await model.savePopupSizes()
+        #expect(!model.rawErrors.isEmpty)
+        #expect(try String(contentsOf: configUrl, encoding: .utf8) == file.toml)
+        #expect(model.backups.isEmpty)
+    }
+
     @Test func testInvalidConfigIsNotSaved() {
         let model = SettingsModel.shared
         let before = model.doc

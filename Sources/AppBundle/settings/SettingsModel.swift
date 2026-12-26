@@ -110,6 +110,7 @@ final class SettingsModel: ObservableObject {
     private var isReplacingDoc = false
     private var saveJob: Task<(), any Error>? = nil
     private var isSaving = false
+    private var pendingPopupSizes: [String: (url: URL, before: Scratchpad, after: Scratchpad)] = [:]
     /// The file is backed up before the first save after it's loaded
     private var isBackedUp = false
 
@@ -123,7 +124,11 @@ final class SettingsModel: ObservableObject {
 
     var allErrors: [String] { rawErrors + errors }
 
-    private init() {}
+    private let backupDir: URL
+
+    init(backupDir: URL = appStateDir.appending(path: "config-backups")) {
+        self.backupDir = backupDir
+    }
 
     /// The file that Settings edits. A symlinked config is edited in place, so the link stays intact
     var fileUrl: URL {
@@ -132,7 +137,7 @@ final class SettingsModel: ObservableObject {
 
     // MARK: - Loading
 
-    func loadFromDisk() {
+    private func loadFromDisk() {
         saveJob?.cancel()
         cancelRawEdit()
         let url = fileUrl
@@ -162,7 +167,6 @@ final class SettingsModel: ObservableObject {
         diskText = text
         captureCommittedAppearance()
         replaceDoc(ConfigDocument(root: root))
-        refreshEnvironment()
     }
 
     private func setLoadProblem(_ problem: String, diskText: String) {
@@ -171,7 +175,6 @@ final class SettingsModel: ObservableObject {
         captureCommittedAppearance()
         replaceDoc(ConfigDocument())
         isShowingConfigEditor = true
-        refreshEnvironment()
     }
 
     /// A new starting point: the history is cleared and nothing is saved
@@ -192,12 +195,15 @@ final class SettingsModel: ObservableObject {
 
     /// Picks up edits made in a text editor, unless there are unsaved changes
     func reloadIfFileChanged() {
-        // Unsaved changes, even invalid ones, aren't thrown away
-        if saveState == .pending || isSaving || rawEditIsPending || !rawErrors.isEmpty || doc != savedDoc {
-            return refreshEnvironment()
-        }
-        if !isLoaded { return loadFromDisk() }
+        reloadDocumentIfChanged()
         refreshEnvironment()
+    }
+
+    /// Only the Settings UI needs the list of installed apps, running apps, displays and workspaces.
+    private func reloadDocumentIfChanged() {
+        // Unsaved changes, even invalid ones, aren't thrown away
+        if saveState == .pending || isSaving || rawEditIsPending || !rawErrors.isEmpty || doc != savedDoc { return }
+        if !isLoaded { return loadFromDisk() }
         let url = FileManager.default.fileExists(atPath: fileUrl.path) ? fileUrl : defaultConfigUrl
         if (try? String(contentsOf: url, encoding: .utf8)) != diskText { loadFromDisk() }
     }
@@ -207,12 +213,46 @@ final class SettingsModel: ObservableObject {
     /// The file is exactly what Settings writes for it, and Settings has no changes of its own to save, so saving loses
     /// nothing: the file has no layout or comments of its own to keep. Changes that the user didn't make in Settings or the
     /// window panel are only saved to such a file
-    func isFileWrittenBySettings() -> Bool {
-        reloadIfFileChanged()
+    private func isFileWrittenBySettings() -> Bool {
+        reloadDocumentIfChanged()
         guard loadProblem == nil, doc == savedDoc, saveState == .saved, !isSaving, !rawEditIsPending, rawErrors.isEmpty,
               let text = try? String(contentsOf: fileUrl, encoding: .utf8)
         else { return false }
         return text == diskText && text == savedDoc.toml
+    }
+
+    /// The next summon already knows the size. Give macOS time to focus and draw the incoming window
+    /// before reading, validating or backing up the file. Several pop-ups can be hidden in one session.
+    func schedulePopupSizeSave(_ name: String, from previous: Scratchpad, to resized: Scratchpad) {
+        if pendingPopupSizes.isEmpty && !isUnitTest {
+            Task.startUnstructured { @MainActor in
+                try await Task.sleep(for: .milliseconds(150))
+                await self.savePopupSizes()
+            }
+        }
+        if let pending = pendingPopupSizes[name], pending.url == configUrl, pending.after == previous {
+            pendingPopupSizes[name]?.after = resized
+        } else {
+            pendingPopupSizes[name] = (configUrl, previous, resized)
+        }
+    }
+
+    /// Preserve newer edits, including a pop-up reassigned or resized since the hide.
+    func savePopupSizes() async {
+        let sizes = pendingPopupSizes.filter { name, change in
+            configUrl == change.url && config.scratchpads[name] == change.after
+        }
+        pendingPopupSizes.removeAll()
+        guard !sizes.isEmpty, isFileWrittenBySettings() else { return }
+        var updated = doc
+        for (name, pad) in doc.scratchpads {
+            if let change = sizes[name], change.before == pad { updated.setScratchpad(name, change.after) }
+        }
+        guard updated != doc else { return }
+        doc = updated
+        guard saveState == .pending else { return }
+        saveJob?.cancel()
+        await save(alreadyApplied: true)
     }
 
     /// Changes the config from outside the Settings window, e.g. from the window panel
@@ -340,7 +380,7 @@ final class SettingsModel: ObservableObject {
         }
     }
 
-    private func save() async {
+    private func save(alreadyApplied: Bool = false) async {
         guard !isSaving else { return scheduleSave() }
         guard doc != savedDoc, errors.isEmpty, loadProblem == nil else { return }
         isSaving = true
@@ -362,6 +402,12 @@ final class SettingsModel: ObservableObject {
         }
         diskText = text
         savedDoc = snapshot
+        if alreadyApplied {
+            // The atomic write replaced the watched file. No need to re-register hotkeys or rerun layout.
+            syncConfigFileWatcher()
+            saveState = .saved
+            return
+        }
         let result: ReloadConfigResult? = if let token: RunSessionGuard = .isServerEnabled {
             try? await runLightSession(.menuBarButton, token) { await reloadConfig_nonCancellable() }
         } else {
@@ -379,10 +425,6 @@ final class SettingsModel: ObservableObject {
     }
 
     // MARK: - Backups
-
-    private var backupDir: URL {
-        appStateDir.appending(path: "config-backups")
-    }
 
     private func backUp(_ text: String) throws {
         try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)

@@ -90,6 +90,8 @@ final class MacApp: AbstractApp {
         guard !nsApp.isTerminated else { return false }
         setOptimisticHidden(true)
         pendingHideUntil = optimisticHidden?.expiresAt
+        // macOS can remove the app's windows before the main actor receives the hide notification.
+        FocusedWindowBorder.shared.willHideApp(pid)
         _ = nsApp.hide()
         return true
     }

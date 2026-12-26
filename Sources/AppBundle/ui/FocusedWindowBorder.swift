@@ -394,6 +394,12 @@ final class FocusedWindowBorder {
         if let target, target.app.pid != pid { hide() }
     }
 
+    /// A pop-up can be dismissed either before or after the incoming app gets its border.
+    func willHideApp(_ pid: pid_t) {
+        guard let owner = target ?? draggedTarget, owner.app.pid == pid else { return }
+        owner.invalidateVisibility()
+    }
+
     private func withdraw(keepOrdered: Bool, fadeBackIn: Bool = false) {
         confirmed = nil
         targetRect = nil

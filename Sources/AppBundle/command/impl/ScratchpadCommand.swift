@@ -754,18 +754,9 @@ struct PopupMouseGesture {
     for (windowId, last) in popupConfigSizes where last.name == name {
         popupConfigSizes[windowId] = (name, last.appId, resized.widthPercent, resized.heightPercent)
     }
-    config.scratchpads[name] = resized // Until the config is reloaded
+    config.scratchpads[name] = resized
     if isUnitTest { return }
-    // Saving rewrites the whole file. That's only done unasked to a file that Settings wrote, as it is
-    let model = SettingsModel.shared
-    guard model.isFileWrittenBySettings() else { return }
-    model.edit { doc in
-        guard var pad = doc.scratchpads.first(where: { $0.name == name })?.scratchpad else { return }
-        if let width = chosen.widthPercent { pad.widthPercent = width }
-        if let height = chosen.heightPercent { pad.heightPercent = height }
-        doc.setScratchpad(name, pad)
-    }
-    model.saveNow()
+    SettingsModel.shared.schedulePopupSizeSave(name, from: scratchpad, to: resized)
 }
 
 extension Scratchpad {
