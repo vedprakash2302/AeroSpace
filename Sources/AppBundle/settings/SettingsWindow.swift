@@ -18,7 +18,10 @@ func settingsRecallFrame(_ frame: CGRect, on visible: CGRect, minimum: CGSize) -
     )
 }
 
-/// The single, unmanaged Settings window. Dock presence and Keep on Top last until it closes.
+/// The single, unmanaged Settings window. Keep on Top lasts until it closes.
+/// Aeroman stays `.accessory` even while Settings is open: on macOS 14+, cooperative activation silently
+/// ignores `NSRunningApplication.activate()` from a background `.regular` app, which would break all
+/// pop-up and focus shortcuts whenever Settings is left open behind another window.
 @MainActor
 final class SettingsWindowController: NSObject, NSWindowDelegate, ObservableObject {
     static let shared = SettingsWindowController()
@@ -44,7 +47,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, ObservableObje
             )
         }
         guard let window else { return }
-        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        if NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }
         if NSApp.isHidden { NSApp.unhide(nil) }
         if window.isMiniaturized { window.deminiaturize(nil) }
         if let target, !window.styleMask.contains(.fullScreen) {
@@ -174,8 +177,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, ObservableObje
                 }
                 closingWindow.contentView = nil
                 if self?.window == nil {
-                    // Changing policy while AppKit is closing the window can disrupt a rapid reopen.
-                    NSApp.setActivationPolicy(.accessory)
                     SettingsModel.shared.endAllKeyRecordings()
                 }
             }

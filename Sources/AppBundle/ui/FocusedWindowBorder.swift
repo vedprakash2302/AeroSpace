@@ -51,11 +51,9 @@ final class FocusedWindowBorder {
     private weak var target: MacWindow?
     private weak var draggedTarget: MacWindow?
     private var draggedTargetGeneration: UInt64? = nil
-    /// The size that the dragged window had when the border was hidden. If it changes, the window is resized, not moved
+    /// The size that the dragged window had when the drag started. If it changes, the window is being resized
     private var draggedTargetSize: CGSize? = nil
-    private var liveResize: LiveResize? = nil
-    private var liveResizeEndJob: Task<Void, Never>? = nil
-    private var resizeSlackJob: Task<Void, Never>? = nil
+    private var draggedTargetWasResized = false
     private var activeDrag: ActiveDrag? = nil
     /// Last release generation handled by `dragEnded`, deduplicating tap + AppKit global monitor deliveries.
     private var lastEndedUpGeneration: UInt64? = nil
@@ -83,23 +81,10 @@ final class FocusedWindowBorder {
         let startPoint: CGPoint
         let gestureWindowDrag: Bool
         let isLikelyThreeFingerDrag: Bool
+        /// True when the drag grabbed a window edge (or the window's size changed during the drag).
+        var isEdgeResize: Bool
         /// Target already evaluated against a live `targetRect` when `dragBegan` ran; never re-evaluated during text selection.
         let evaluatedTargetWindowId: OpaqueWindowId?
-    }
-
-    /// While the user drags a window's edge, the border stays and follows the window, so that nothing has to come back
-    /// after the release: macOS tells about the release of a three-finger drag ~660 ms late, and some apps, e.g. WhatsApp,
-    /// are still resizing by then. It ends once the window settles after the release
-    private struct LiveResize {
-        weak var window: MacWindow?
-        let nativeId: CGWindowID
-        let generation: UInt64
-        let startRect: Rect
-        /// The edge was grabbed, but the window is yet to change. It can still turn out to be a move
-        var hasResized: Bool
-        var changedAt: ContinuousClock.Instant
-        var lastRect: Rect
-        var isReleased = false
     }
 
     private struct PendingTiledSnap {
@@ -113,7 +98,6 @@ final class FocusedWindowBorder {
 
     func hide() {
         target = nil
-        endLiveResize()
         orderInvalidated = false
         reorderJob?.cancel()
         reorderJob = nil
@@ -127,9 +111,10 @@ final class FocusedWindowBorder {
 
     /// Clear drag-suppression state when AeroSpace is disabled mid-drag.
     func resetDragState() {
-        endLiveResize()
         draggedTarget = nil
         draggedTargetGeneration = nil
+        draggedTargetSize = nil
+        draggedTargetWasResized = false
         activeDrag = nil
         pendingTiledSnap = nil
         settledDuringDrag = false
@@ -138,23 +123,23 @@ final class FocusedWindowBorder {
         clearNotifyMainOnNextDrag()
     }
 
-    /// Hide while a drag is actively suppressing the border. Keeps the window ordered at alpha 0 so macOS 26 does not
-    /// pay the 7–60 ms `orderOut` + `UIIntelligenceSupport`/`CoreSpotlight` XPC churn and 34 ms WindowServer re-realization.
+    /// Hide while a drag or resize is actively suppressing the border. Fades out smoothly on the GPU and keeps the
+    /// window ordered so macOS does not pay `orderOut` XPC churn and WindowServer re-realization on return.
     fileprivate func hideForDrag() {
         target = nil
         orderInvalidated = false
         reorderJob?.cancel()
         reorderJob = nil
-        withdraw(keepOrdered: true)
+        withdraw(keepOrdered: true, animated: true)
     }
 
     /// Called when an eligible focused window is already being manipulated (e.g. an unfocused floating window whose
     /// `AXMoved` arrived before it became `target`), ensuring drag ownership and 3-finger settle are established.
     fileprivate func suppressForDrag(_ window: MacWindow) {
-        if startLiveResizeIfPossible(window) { return }
         if draggedTarget !== window {
             draggedTarget = window
             draggedTargetSize = liveRect(of: window)?.size
+            draggedTargetWasResized = isEdgeGrabbed(for: window)
             draggedTargetGeneration = currentMousePressGeneration()
             settledDuringDrag = false
             clearNotifyMainOnNextDrag()
@@ -171,6 +156,8 @@ final class FocusedWindowBorder {
         if wasDragged {
             draggedTarget = nil
             draggedTargetGeneration = nil
+            draggedTargetSize = nil
+            draggedTargetWasResized = false
             settledDuringDrag = false
             dragSettleJob?.cancel()
             dragSettleJob = nil
@@ -202,30 +189,35 @@ final class FocusedWindowBorder {
         if draggedTargetGeneration != gesture.generation {
             draggedTarget = nil
             draggedTargetGeneration = nil
+            draggedTargetSize = nil
+            draggedTargetWasResized = false
         }
 
         let resolvedGestureDrag = gesture.hasWindowDragModifiers && isWindowDragOnGestureEnabled()
         let evaluatedTargetWindowId = targetRect != nil ? target?.windowId : nil
+        let targetFrame = target.flatMap { targetRect ?? $0.fastBorderRect ?? $0.borderLayoutRect }
+        let grabbedEdgeResize = (!resolvedGestureDrag && targetFrame.map { isResizeGrab(gesture.startPoint, frame: $0) } == true) ||
+            windowGrabbedByEdge() != nil
         activeDrag = ActiveDrag(
             generation: gesture.generation,
             startPoint: gesture.startPoint,
             gestureWindowDrag: resolvedGestureDrag,
             isLikelyThreeFingerDrag: gesture.isLikelyThreeFingerDrag,
+            isEdgeResize: grabbedEdgeResize,
             evaluatedTargetWindowId: evaluatedTargetWindowId,
         )
         lastDragActivityAt = .now
         if let draggedTarget {
+            if grabbedEdgeResize { draggedTargetWasResized = true }
             scheduleDragSettleIfEligible(for: draggedTarget)
             return
         }
-        endLiveResize()
-        guard let target, let frame = targetRect ?? target.fastBorderRect ?? target.borderLayoutRect else { return }
-        if !resolvedGestureDrag, isResizeGrab(gesture.startPoint, frame: frame), startLiveResize(target, from: frame, hasResized: false) { return }
+        guard let target, let frame = targetFrame else { return }
         guard isBorderDragStart(gesture.startPoint, frame: frame, gestureWindowDrag: resolvedGestureDrag) else { return }
         dragged(target)
     }
 
-    /// A floating three-finger drag resumed after settling quietly: re-hide in the same display frame.
+    /// A three-finger drag resumed after settling quietly: smoothly fade back out.
     func dragResumed(generation: UInt64) {
         guard let activeDrag, activeDrag.generation == generation,
               let window = draggedTarget, settledDuringDrag
@@ -240,12 +232,15 @@ final class FocusedWindowBorder {
     func dragged(_ window: Window) {
         lastDragActivityAt = .now
         guard let macWindow = window as? MacWindow else { return }
-        if isResizedLive(macWindow) {
-            followLiveResize()
-            return
+        if isEdgeGrabbed(for: macWindow) {
+            draggedTargetWasResized = true
+            activeDrag?.isEdgeResize = true
         }
-        if startLiveResizeIfPossible(macWindow) { return }
         if draggedTarget === macWindow {
+            if let startSize = draggedTargetSize, let rect = liveRect(of: macWindow), rect.size != startSize {
+                draggedTargetWasResized = true
+                activeDrag?.isEdgeResize = true
+            }
             if settledDuringDrag {
                 settledDuringDrag = false
                 clearNotifyMainOnNextDrag()
@@ -260,8 +255,16 @@ final class FocusedWindowBorder {
         guard target === macWindow || globalFocus.windowOrNil === macWindow || currentlyManipulatedWithMouseWindowId == macWindow.windowId else {
             return
         }
+        let initialRect = target === macWindow ? targetRect : nil
+        let observedSize = liveRect(of: macWindow)?.size
         draggedTarget = macWindow
-        draggedTargetSize = target === macWindow ? targetRect?.size ?? liveRect(of: macWindow)?.size : liveRect(of: macWindow)?.size
+        draggedTargetSize = initialRect?.size ?? observedSize
+        if let initial = initialRect?.size, let observedSize, observedSize != initial {
+            draggedTargetWasResized = true
+            activeDrag?.isEdgeResize = true
+        } else if activeDrag?.isEdgeResize == true || isEdgeGrabbed(for: macWindow) {
+            draggedTargetWasResized = true
+        }
         draggedTargetGeneration = activeDrag?.generation ?? currentMousePressGeneration()
         settledDuringDrag = false
         pendingTiledSnap = nil
@@ -273,7 +276,6 @@ final class FocusedWindowBorder {
 
     func isBeingDragged(_ window: Window) -> Bool {
         if settledDuringDrag && draggedTarget === window { return false }
-        if isResizedLive(window) { return false }
         // Bounded suppression while waiting for AppKit's global `.leftMouseUp` to run `resetManipulatedWithMouseIfPossible()`.
         if !window.isFloating,
            let snap = pendingTiledSnap,
@@ -302,23 +304,18 @@ final class FocusedWindowBorder {
 
         let previousDraggedTarget = draggedTarget
         let wasSettled = settledDuringDrag
+        let wasEdgeResize = activeDrag?.isEdgeResize == true || draggedTargetWasResized
         draggedTarget = nil
         draggedTargetGeneration = nil
+        draggedTargetSize = nil
+        draggedTargetWasResized = false
         activeDrag = nil
         settledDuringDrag = false
         dragSettleJob?.cancel()
         dragSettleJob = nil
         clearNotifyMainOnNextDrag()
 
-        if liveResize != nil {
-            liveResize?.isReleased = true
-            liveResize?.changedAt = .now
-            followLiveResize()
-            endLiveResizeOnceSettled()
-            return
-        }
-
-        // If a floating three-finger drag already settled cleanly, verify in place without flashing the border off.
+        // If a three-finger drag or resize already settled cleanly, verify in place without flashing the border off.
         if wasSettled, let current = target, current === previousDraggedTarget, lastState != nil {
             if let (focused, id) = focusedBorderTarget(config.focusedBorder), focused === current {
                 verify(current, nativeId: id, immediately: true, afterDrag: true)
@@ -334,8 +331,10 @@ final class FocusedWindowBorder {
             return
         }
         let now = ContinuousClock.now
-        // The drag-end pre-layout snaps a tile into its slot. Don't flash its free-drag frame first.
-        if let manipulatedId = currentlyManipulatedWithMouseWindowId,
+        // The drag-end pre-layout snaps a moved tile back into its slot. Don't flash its free-drag frame first.
+        // An edge resize already updates the tiled layout live, so its border can fade back in right away.
+        if !wasEdgeResize,
+           let manipulatedId = currentlyManipulatedWithMouseWindowId,
            let focused = globalFocus.windowOrNil as? MacWindow,
            !focused.isFloating, focused.windowId == manipulatedId
         {
@@ -353,9 +352,9 @@ final class FocusedWindowBorder {
             if lastState == nil && isWindowOrdered { withdraw(keepOrdered: false) }
             return
         }
-        // For a short tiled drag released before AX set `currentlyManipulatedWithMouseWindowId`, still guard against
+        // For a short tiled move released before AX set `currentlyManipulatedWithMouseWindowId`, still guard against
         // confirming an unsnapped free-drag frame against a stale pre-drag `appliedAt`.
-        if !current.isFloating {
+        if !current.isFloating && !wasEdgeResize {
             pendingTiledSnap = PendingTiledSnap(
                 windowId: current.windowId,
                 startedAt: now,
@@ -371,7 +370,7 @@ final class FocusedWindowBorder {
         if let target, target.app.pid != pid { hide() }
     }
 
-    private func withdraw(keepOrdered: Bool) {
+    private func withdraw(keepOrdered: Bool, animated: Bool = false) {
         confirmed = nil
         targetRect = nil
         let wasVisible = lastState != nil
@@ -381,13 +380,37 @@ final class FocusedWindowBorder {
             orderOutWindow()
             return
         }
-        if wasVisible {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            borderView.layer?.isHidden = true
-            CATransaction.commit()
-            window.alphaValue = 0
-            CATransaction.flush()
+        let hasFadeAnimation = borderView.layer?.animation(forKey: BorderDragFade.animationKey) != nil
+        if wasVisible || (!animated && hasFadeAnimation) {
+            if animated, let layer = borderView.layer {
+                let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.removeAnimation(forKey: BorderDragFade.animationKey)
+                layer.opacity = 0
+                if currentOpacity > 0 {
+                    let fade = CABasicAnimation(keyPath: "opacity")
+                    fade.fromValue = currentOpacity
+                    fade.toValue = Float(0)
+                    fade.duration = BorderDragFade.fadeOutDuration * Double(currentOpacity)
+                    fade.timingFunction = BorderDragFade.timingFunction
+                    layer.add(fade, forKey: BorderDragFade.animationKey)
+                } else {
+                    layer.isHidden = true
+                    window.alphaValue = 0
+                }
+                CATransaction.commit()
+                CATransaction.flush()
+            } else {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                borderView.layer?.removeAnimation(forKey: BorderDragFade.animationKey)
+                borderView.layer?.opacity = 0
+                borderView.layer?.isHidden = true
+                CATransaction.commit()
+                window.alphaValue = 0
+                CATransaction.flush()
+            }
         }
         scheduleIdleOrderOutIfNeeded()
     }
@@ -402,6 +425,8 @@ final class FocusedWindowBorder {
         isWindowOrdered = false
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        borderView.layer?.removeAnimation(forKey: BorderDragFade.animationKey)
+        borderView.layer?.opacity = 0
         borderView.layer?.isHidden = true
         CATransaction.commit()
         window.alphaValue = 0
@@ -428,6 +453,7 @@ final class FocusedWindowBorder {
         guard let activeDrag,
               DragSettlePolicy.shouldSettleWhileButtonHeld(
                   isFloating: window.isFloating,
+                  isEdgeResize: activeDrag.isEdgeResize || draggedTargetWasResized,
                   isLikelyThreeFingerDrag: activeDrag.isLikelyThreeFingerDrag,
                   isThreeFingerDragEnabled: isThreeFingerDragEnabled(),
               )
@@ -464,10 +490,23 @@ final class FocusedWindowBorder {
                 }
                 if observedIds.contains(id), lastState == nil { updateFocusedWindowBorder() }
             case .frameChanged(let id):
-                if let liveResize {
-                    if liveResize.nativeId == id { followLiveResize() }
-                } else if let draggedTarget, draggedTarget.macApp.nativeWindowId(of: draggedTarget.windowId) == id {
-                    startLiveResizeIfPossible(draggedTarget)
+                guard let draggedTarget, draggedTarget.macApp.nativeWindowId(of: draggedTarget.windowId) == id else { return }
+                lastDragActivityAt = .now
+                if let startSize = draggedTargetSize,
+                   let rect = WindowOrderObserver.shared.currentRect(of: id),
+                   rect.size != startSize
+                {
+                    draggedTargetWasResized = true
+                    activeDrag?.isEdgeResize = true
+                }
+                if settledDuringDrag {
+                    settledDuringDrag = false
+                    clearNotifyMainOnNextDrag()
+                    draggedTarget.borderVisibility.invalidate()
+                    hideForDrag()
+                    scheduleDragSettleIfEligible(for: draggedTarget)
+                } else if dragSettleJob == nil {
+                    scheduleDragSettleIfEligible(for: draggedTarget)
                 }
             case .gone(let id):
                 if id == goneWindowId, id != observedIds.first { // Only hidden before, destroyed now. The border is elsewhere
@@ -493,104 +532,9 @@ final class FocusedWindowBorder {
         return WindowOrderObserver.shared.currentRect(of: nativeId)
     }
 
-    private func isResizedLive(_ window: Window) -> Bool {
-        guard let liveResize, liveResize.window === window else { return false }
-        return liveResize.isReleased || liveResize.generation == currentMousePressGeneration()
-    }
-
-    /// The edge of the tile was grabbed, or the dragged window changed its size
-    @discardableResult
-    private func startLiveResizeIfPossible(_ window: MacWindow) -> Bool {
-        guard isLeftMouseButtonDown, eligibleBorderTarget(config.focusedBorder)?.0 === window, let rect = liveRect(of: window) else { return false }
-        let isEdgeGrabbed = windowGrabbedByEdge().map { $0 == window.macApp.nativeWindowId(of: window.windowId) } ?? false
-        let hasResized = draggedTarget === window && draggedTargetSize.map { $0 != rect.size } ?? false
-        return (isEdgeGrabbed || hasResized) && startLiveResize(window, from: rect, hasResized: true)
-    }
-
-    private func startLiveResize(_ window: MacWindow, from startRect: Rect, hasResized: Bool) -> Bool {
-        guard liveRect(of: window) != nil, let nativeId = window.macApp.nativeWindowId(of: window.windowId) else { return false }
-        reorderJob?.cancel()
-        reorderJob = nil
-        dragSettleJob?.cancel()
-        dragSettleJob = nil
-        settledDuringDrag = false
-        pendingTiledSnap = nil
-        draggedTarget = nil
-        draggedTargetGeneration = nil
-        liveResizeEndJob?.cancel()
-        liveResize = LiveResize(
-            window: window,
-            nativeId: nativeId,
-            generation: currentMousePressGeneration(),
-            startRect: startRect,
-            hasResized: hasResized,
-            changedAt: .now,
-            lastRect: startRect,
-        )
-        followLiveResize()
-        return true
-    }
-
-    private func followLiveResize() {
-        guard let resize = liveResize, let window = resize.window,
-              let rect = WindowOrderObserver.shared.currentRect(of: resize.nativeId) else { return }
-        if !resize.hasResized {
-            if rect == resize.startRect { return }
-            if rect.size == resize.startRect.size {
-                endLiveResize()
-                if !resize.isReleased { dragged(window) }
-                return
-            }
-            liveResize?.hasResized = true
-        }
-        var slack = ResizeSlack.none
-        if rect != resize.lastRect {
-            let now = ContinuousClock.now
-            let interval = now - resize.changedAt
-            if !resize.isReleased { slack = .after(step: resize.lastRect, rect, interval: interval) }
-            liveResize?.changedAt = now
-            liveResize?.lastRect = rect
-            resizeSlackJob?.cancel()
-            resizeSlackJob = slack == .none ? nil : Task.startUnstructured { @MainActor in
-                try? await Task.sleep(for: ResizeSlack.duration(interval: interval))
-                if Task.isCancelled { return }
-                self.resizeSlackJob = nil
-                self.followLiveResize()
-            }
-        } else if resizeSlackJob != nil {
-            return // The same step again
-        }
-        target = window
-        confirmed = (window.borderLayoutRect, rect)
-        confirmedSizeCache = (window.windowId, rect.size)
-        window.borderVisibility = .visible
-        show(around: rect, belowNativeWindowId: resize.nativeId, floating: window.isFloating, isResizing: true, slack: slack)
-    }
-
-    private func endLiveResize() {
-        liveResize = nil
-        resizeSlackJob?.cancel()
-        resizeSlackJob = nil
-        liveResizeEndJob?.cancel()
-        liveResizeEndJob = nil
-    }
-
-    private func endLiveResizeOnceSettled() {
-        liveResizeEndJob?.cancel()
-        let releasedAt = ContinuousClock.now
-        liveResizeEndJob = Task.startUnstructured { @MainActor in
-            while !Task.isCancelled, let resize = self.liveResize, let window = resize.window {
-                let isPending = window.macApp.hasPendingFrameChange(window.windowId) || currentlyManipulatedWithMouseWindowId == window.windowId
-                let now = ContinuousClock.now
-                if LiveResizePolicy.isSettled(releasedAt: releasedAt, changedAt: resize.changedAt, isFramePending: isPending, now: now) { break }
-                try? await Task.sleep(for: LiveResizePolicy.checkInterval)
-            }
-            if Task.isCancelled { return }
-            self.endLiveResize()
-            // The usual check of the final frame and order, with the border in place
-            self.invalidateOrder()
-            updateFocusedWindowBorder()
-        }
+    private func isEdgeGrabbed(for window: MacWindow) -> Bool {
+        guard let grabbed = windowGrabbedByEdge() else { return false }
+        return grabbed == window.macApp.nativeWindowId(of: window.windowId)
     }
 
     private func windowGone(_ window: MacWindow, _ nativeId: CGWindowID) {
@@ -643,13 +587,8 @@ final class FocusedWindowBorder {
             target = window
             confirmed = nil
             windowGoneJob?.cancel()
-            if liveResize?.window !== window { endLiveResize() }
         }
         observeOrder(of: nativeId)
-        if isResizedLive(window) {
-            followLiveResize()
-            return
-        }
         // A returning workspace has one check for all its windows. Don't order against a predicted slot in the meantime.
         if let restore = window.cornerRestore {
             // A cancelled layout may have queued the frame and never reached the batch at the end of the session.
@@ -680,21 +619,14 @@ final class FocusedWindowBorder {
         orderInvalidated = false
     }
 
-    private func show(around rect: Rect, belowNativeWindowId: UInt32, floating: Bool, reorder: Bool = false, isResizing: Bool = false, slack: ResizeSlack = .none) {
+    private func show(around rect: Rect, belowNativeWindowId: UInt32, floating: Bool, reorder: Bool = false, fadeIn: Bool = false) {
         guard let target else { return }
         let cfg = config.focusedBorder
         let color = floating ? cfg.floatingColor ?? cfg.color : cfg.color
         let width = CGFloat(cfg.width)
         targetRect = rect
-        let geometry = target.borderGeometry(around: rect, width: width, isResizing: isResizing)
-        // On top of the window, a wider stroke would hide its content
-        let slack = geometry.drawAbove ? .none : slack
-        let bounds = Rect(
-            topLeftX: geometry.bounds.minX - slack.left,
-            topLeftY: geometry.bounds.minY - slack.top,
-            width: geometry.bounds.width + slack.left + slack.right,
-            height: geometry.bounds.height + slack.top + slack.bottom,
-        )
+        let geometry = target.borderGeometry(around: rect, width: width)
+        let bounds = geometry.bounds
         // AX coordinates have the origin in the top left corner of the main monitor. AppKit has it in the bottom left corner
         let frame = NSRect(
             x: bounds.minX,
@@ -702,31 +634,46 @@ final class FocusedWindowBorder {
             width: bounds.width,
             height: bounds.height,
         )
-        let needsReveal = lastState == nil || !isWindowOrdered || window.alphaValue < 1
+        let needsReveal = lastState == nil || !isWindowOrdered || window.alphaValue < 1 || (borderView.layer?.opacity ?? 1) < 1
         let state = FocusedBorderState(frame: frame, color: color, width: cfg.width, radius: cfg.radius,
-                                       belowNativeWindowId: belowNativeWindowId, drawAbove: geometry.drawAbove, extraStroke: slack.stroke)
+                                       belowNativeWindowId: belowNativeWindowId, drawAbove: geometry.drawAbove)
         let changes = FocusedBorderChanges(from: needsReveal ? nil : lastState, to: state, orderInvalidated: reorder)
         if changes.isEmpty { return }
         idleOrderOutJob?.cancel()
         idleOrderOutJob = nil
-        let previous = lastState
         lastState = state
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if let layer = borderView.layer {
+            layer.removeAnimation(forKey: BorderDragFade.animationKey)
+            if needsReveal { layer.opacity = 0 }
+        }
         if changes.contains(.style) {
-            borderView.setStyle(color: color.nsColor.cgColor, width: width, radius: CGFloat(cfg.radius), extraStroke: slack.stroke)
+            borderView.setStyle(color: color.nsColor.cgColor, width: width, radius: CGFloat(cfg.radius))
         }
         // The content view follows the size of the window, and its layer follows the size of the view
         if changes.contains(.frame) { window.setFrame(frame, display: false) }
-        if !isResizing || needsReveal || previous?.belowNativeWindowId != belowNativeWindowId || previous?.drawAbove != geometry.drawAbove {
-            window.order(geometry.drawAbove ? .above : .below, relativeTo: Int(belowNativeWindowId))
-        }
+        window.order(geometry.drawAbove ? .above : .below, relativeTo: Int(belowNativeWindowId))
         borderView.layer?.isHidden = false
         CATransaction.commit()
         if needsReveal {
-            // Flush geometry/layer changes while alpha is 0 so an old frame can never flash before revealing.
+            // Flush geometry/layer changes while opacity is 0 so an old frame can never flash before revealing.
             CATransaction.flush()
-            window.alphaValue = 1
+            if window.alphaValue < 1 { window.alphaValue = 1 }
+            if let layer = borderView.layer {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                if fadeIn {
+                    let fade = CABasicAnimation(keyPath: "opacity")
+                    fade.fromValue = Float(0)
+                    fade.toValue = Float(1)
+                    fade.duration = BorderDragFade.fadeInDuration
+                    fade.timingFunction = BorderDragFade.timingFunction
+                    layer.add(fade, forKey: BorderDragFade.animationKey)
+                }
+                layer.opacity = 1
+                CATransaction.commit()
+            }
         }
         isWindowOrdered = true
         CATransaction.flush()
@@ -737,10 +684,11 @@ final class FocusedWindowBorder {
         dragSettleJob = Task.startUnstructured { @MainActor in
             defer { if !Task.isCancelled { self.dragSettleJob = nil } }
             while !Task.isCancelled {
-                guard self.activeDrag?.generation == generation,
+                guard let activeDrag = self.activeDrag,
+                      activeDrag.generation == generation,
                       currentMousePressGeneration() == generation,
                       self.draggedTarget === window,
-                      window.isFloating,
+                      window.isFloating || activeDrag.isEdgeResize || self.draggedTargetWasResized,
                       self.lastState == nil
                 else { return }
                 let lastInput = latestMouseDragTimestamp(forGeneration: generation)
@@ -750,21 +698,22 @@ final class FocusedWindowBorder {
                     try? await Task.sleep(until: deadline, clock: .continuous)
                     continue
                 }
-                await self.restoreSettledFloatingDrag(window, generation: generation, quietSince: lastActivity)
+                await self.restoreSettledDrag(window, generation: generation, quietSince: lastActivity)
                 return
             }
         }
     }
 
-    private func restoreSettledFloatingDrag(_ window: MacWindow, generation: UInt64, quietSince: ContinuousClock.Instant) async {
+    private func restoreSettledDrag(_ window: MacWindow, generation: UInt64, quietSince: ContinuousClock.Instant) async {
         guard let nativeId = window.macApp.nativeWindowId(of: window.windowId), nativeId != kCGNullWindowID else { return }
         let sampledAt = ContinuousClock.now
         let snapshots = await fetchWindowSnapshots([nativeId], expected: nil)
         guard !Task.isCancelled,
-              activeDrag?.generation == generation,
+              let activeDrag,
+              activeDrag.generation == generation,
               currentMousePressGeneration() == generation,
               draggedTarget === window,
-              window.isFloating,
+              window.isFloating || activeDrag.isEdgeResize || draggedTargetWasResized,
               lastState == nil
         else { return }
         let latestActivity = maxInstant(lastDragActivityAt, latestMouseDragTimestamp(forGeneration: generation))
@@ -791,7 +740,7 @@ final class FocusedWindowBorder {
         confirmed = (window.borderLayoutRect, snapshot.rect)
         confirmedSizeCache = (window.windowId, snapshot.rect.size)
         window.borderVisibility = .visible
-        show(around: snapshot.rect, belowNativeWindowId: nativeId, floating: true, reorder: true)
+        show(around: snapshot.rect, belowNativeWindowId: nativeId, floating: window.isFloating, reorder: true, fadeIn: true)
     }
 
     /// Some apps raise themselves well after activation. Keep the retries tied to the target, not to a particular
@@ -951,7 +900,7 @@ final class FocusedWindowBorder {
         confirmed = (latest, snapshot.rect)
         confirmedSizeCache = (window.windowId, snapshot.rect.size)
         window.borderVisibility = .visible
-        show(around: snapshot.rect, belowNativeWindowId: nativeId, floating: window.isFloating, reorder: reorder)
+        show(around: snapshot.rect, belowNativeWindowId: nativeId, floating: window.isFloating, reorder: reorder, fadeIn: afterDrag)
         return .complete
     }
 }
@@ -990,18 +939,30 @@ private func isThreeFingerDragEnabled() -> Bool {
         CFPreferencesCopyAppValue("TrackpadThreeFingerDrag" as CFString, "com.apple.driver.AppleBluetoothMultitouch.trackpad" as CFString) as? Bool == true
 }
 
-/// While macOS's Three-Finger Drag holds `leftMouseDown` for ~660 ms after fingers lift, restore a floating window's
-/// border once drag input and AX geometry notifications have been quiet.
+/// GPU opacity fade used when the border dissolves on drag/resize start and returns once settled.
+enum BorderDragFade {
+    static let animationKey = "focusedBorderDragOpacity"
+    static let fadeOutDuration: CFTimeInterval = 0.11
+    static let fadeInDuration: CFTimeInterval = 0.12
+    /// Steep ease-out ramp: drops visibly on the very first frames so the border melts away cleanly without trailing.
+    static var timingFunction: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+    }
+}
+
+/// While macOS's Three-Finger Drag holds `leftMouseDown` for ~660 ms after fingers lift, restore the border for
+/// floating drags and tiled edge resizes once drag input and geometry notifications have been quiet.
 enum DragSettlePolicy {
     static let quietInterval: Duration = .milliseconds(100)
     static let maxThreeFingerFirstDragDeltaNs: UInt64 = 3_000_000
 
     static func shouldSettleWhileButtonHeld(
         isFloating: Bool,
+        isEdgeResize: Bool = false,
         isLikelyThreeFingerDrag: Bool,
         isThreeFingerDragEnabled: Bool,
     ) -> Bool {
-        isFloating && isLikelyThreeFingerDrag && isThreeFingerDragEnabled
+        (isFloating || isEdgeResize) && isLikelyThreeFingerDrag && isThreeFingerDragEnabled
     }
 }
 
@@ -1069,31 +1030,13 @@ func isBorderDragStart(_ point: CGPoint, frame: Rect, gestureWindowDrag: Bool = 
         point.x <= frame.minX + edge || point.x >= frame.maxX - edge
 }
 
-/// Whether macOS resizes the window by a drag from `point`, rather than moves it. If it's wrong about a point just inside
-/// the window, the first change of the window tells
+/// Whether macOS resizes the window by a drag from `point`, rather than moves it.
 func isResizeGrab(_ point: CGPoint, frame: Rect) -> Bool {
     let (inside, outside): (CGFloat, CGFloat) = (5, 12)
     guard point.x >= frame.minX - outside, point.x <= frame.maxX + outside,
           point.y >= frame.minY - outside, point.y <= frame.maxY + outside else { return false }
     return point.x <= frame.minX + inside || point.x >= frame.maxX - inside ||
         point.y <= frame.minY + inside || point.y >= frame.maxY - inside
-}
-
-enum LiveResizePolicy {
-    static let checkInterval: Duration = .milliseconds(50)
-    /// Some apps tell about the last steps of a resize well after the release
-    static let quietInterval: Duration = .milliseconds(300)
-    static let maxTail: Duration = .seconds(2)
-
-    static func isSettled(
-        releasedAt: ContinuousClock.Instant,
-        changedAt: ContinuousClock.Instant,
-        isFramePending: Bool,
-        now: ContinuousClock.Instant,
-    ) -> Bool {
-        if now - releasedAt >= maxTail { return true }
-        return !isFramePending && now - changedAt >= quietInterval
-    }
 }
 
 private let firstReorderMs = 80
@@ -1118,7 +1061,6 @@ struct FocusedBorderState: Equatable {
     let radius: Int
     let belowNativeWindowId: UInt32
     var drawAbove = false
-    var extraStroke: CGFloat = 0
 }
 
 /// What has to be done to show the border in the new state, after the old one
@@ -1143,7 +1085,7 @@ struct FocusedBorderChanges: OptionSet {
         }
         var changes: FocusedBorderChanges = []
         if old.frame != new.frame { changes.insert(.frame) }
-        if old.color != new.color || old.width != new.width || old.radius != new.radius || old.extraStroke != new.extraStroke { changes.insert(.style) }
+        if old.color != new.color || old.width != new.width || old.radius != new.radius { changes.insert(.style) }
         if !changes.isEmpty || orderInvalidated || old.belowNativeWindowId != new.belowNativeWindowId || old.drawAbove != new.drawAbove { changes.insert(.order) }
         self = changes
     }
@@ -1167,11 +1109,11 @@ private final class BorderView: NSView {
     /// The same as stroking the rounded rect that is inset by half of `width` with `radius + width / 2`: the outer edge is
     /// the bounds with `radius + width`, and the inner edge is inset by `width` with `radius`. The layer draws its border
     /// inside the bounds
-    func setStyle(color: CGColor, width: CGFloat, radius: CGFloat, extraStroke: CGFloat) {
+    func setStyle(color: CGColor, width: CGFloat, radius: CGFloat) {
         guard let layer else { return }
         layer.backgroundColor = nil
         layer.borderColor = color
-        layer.borderWidth = width + extraStroke
+        layer.borderWidth = width
         layer.cornerRadius = radius + width
         layer.cornerCurve = .circular
     }

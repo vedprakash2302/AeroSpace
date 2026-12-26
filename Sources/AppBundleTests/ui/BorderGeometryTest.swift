@@ -8,22 +8,6 @@ import Testing
 struct BorderGeometryTest {
     init() { setUpWorkspacesForTests() }
 
-    @Test func resizeSlackCoversAStepOfTheMovingEdgesOnly() {
-        let old = Rect(topLeftX: 100, topLeftY: 100, width: 500, height: 400)
-        let interval = Duration.milliseconds(8)
-        let grown = Rect(topLeftX: 100, topLeftY: 100, width: 506, height: 400)
-        assertEquals(ResizeSlack.after(step: old, grown, interval: interval), ResizeSlack(right: 6, stroke: 6))
-        assertEquals(ResizeSlack.after(step: grown, old, interval: interval), ResizeSlack(stroke: 6)) // Shrinks: only inwards
-        let left = Rect(topLeftX: 96, topLeftY: 100, width: 504, height: 402)
-        assertEquals(ResizeSlack.after(step: old, left, interval: interval), ResizeSlack(left: 4, bottom: 2, stroke: 6))
-        let fast = Rect(topLeftX: 100, topLeftY: 100, width: 530, height: 400)
-        assertEquals(ResizeSlack.after(step: old, fast, interval: interval), ResizeSlack(right: 6, stroke: 6)) // Never a flash
-        let jump = Rect(topLeftX: 100, topLeftY: 100, width: 900, height: 400)
-        assertEquals(ResizeSlack.after(step: old, jump, interval: interval), .none)
-        assertEquals(ResizeSlack.after(step: old, grown, interval: .milliseconds(120)), .none)
-        assertEquals(ResizeSlack.after(step: old, old, interval: interval), .none)
-    }
-
     @Test func fullscreenKeyFollowsTheMonitorAndGapPolicyWithoutChangingTheTilingSlot() async throws {
         let workspace = Workspace.get(byName: name)
         let tile = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)

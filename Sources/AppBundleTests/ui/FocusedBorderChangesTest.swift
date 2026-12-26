@@ -26,18 +26,6 @@ struct FocusedBorderChangesTest {
         assertFalse(isResizeGrab(CGPoint(x: 1480, y: 500), frame: window)) // Another tile
     }
 
-    @Test func liveResizeOutlastsLateStepsOfTheApp() {
-        let t0 = ContinuousClock.now
-        func isSettled(changed: Int, pending: Bool = false, now: Int) -> Bool {
-            LiveResizePolicy.isSettled(releasedAt: t0, changedAt: t0 + .milliseconds(changed), isFramePending: pending, now: t0 + .milliseconds(now))
-        }
-        assertFalse(isSettled(changed: 0, now: 200))
-        assertTrue(isSettled(changed: 0, now: 300))
-        assertFalse(isSettled(changed: 200, now: 400)) // The app took another step
-        assertFalse(isSettled(changed: 0, pending: true, now: 900))
-        assertTrue(isSettled(changed: 1990, pending: true, now: 2000)) // Never forever
-    }
-
     @Test func dragOnDisplayLeftOfAndAboveMain() {
         let frame = Rect(topLeftX: -1800, topLeftY: -400, width: 1400, height: 960)
         assertTrue(isBorderDragStart(CGPoint(x: -1720, y: -378), frame: frame))
@@ -121,20 +109,30 @@ struct FocusedBorderChangesTest {
             isLikelyThreeFingerDrag: true,
             isThreeFingerDragEnabled: true,
         ))
-        // Never restore border mid-drag on a tiled window before snap layout runs.
+        // Tiled edge resizes update the layout live, so they can settle once quiet without waiting for 3-finger mouse-up.
+        assertTrue(DragSettlePolicy.shouldSettleWhileButtonHeld(
+            isFloating: false,
+            isEdgeResize: true,
+            isLikelyThreeFingerDrag: true,
+            isThreeFingerDragEnabled: true,
+        ))
+        // Never restore border mid-drag on a tiled title-bar move before snap layout runs.
         assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
             isFloating: false,
+            isEdgeResize: false,
             isLikelyThreeFingerDrag: true,
             isThreeFingerDragEnabled: true,
         ))
         // Never restore mid-drag while the user physically holds a mouse button.
         assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
             isFloating: true,
+            isEdgeResize: true,
             isLikelyThreeFingerDrag: false,
             isThreeFingerDragEnabled: true,
         ))
         assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
             isFloating: true,
+            isEdgeResize: true,
             isLikelyThreeFingerDrag: true,
             isThreeFingerDragEnabled: false,
         ))
