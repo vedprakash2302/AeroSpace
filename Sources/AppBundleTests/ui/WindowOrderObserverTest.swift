@@ -11,7 +11,9 @@ struct WindowOrderObserverTest {
         assertEquals(WindowOrderEvent(rawEvent: 804, windowId: 7), .gone(7))
         assertEquals(WindowOrderEvent(rawEvent: 816, windowId: 7), .gone(7))
         assertEquals(WindowOrderEvent(rawEvent: 815, windowId: 7), .shown(7))
-        assertEquals(WindowOrderEvent(rawEvent: 806, windowId: 7), nil)
+        assertEquals(WindowOrderEvent(rawEvent: 806, windowId: 7), .frameChanged(7))
+        assertEquals(WindowOrderEvent(rawEvent: 807, windowId: 7), .frameChanged(7))
+        assertEquals(WindowOrderEvent(rawEvent: 808, windowId: 7), nil)
     }
 
     @Test func onlyAnotherWindowOfTheAppInTheSamePlaceReplacesIt() {

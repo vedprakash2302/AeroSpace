@@ -15,6 +15,29 @@ struct FocusedBorderChangesTest {
         assertFalse(isBorderDragStart(CGPoint(x: 120, y: 194), frame: popup)) // Another window
     }
 
+    @Test func onlyTheEdgesResize() {
+        let window = Rect(topLeftX: 248, topLeftY: 164, width: 1210, height: 867)
+        assertTrue(isResizeGrab(CGPoint(x: 1462, y: 500), frame: window)) // Right edge, from outside
+        assertTrue(isResizeGrab(CGPoint(x: 250, y: 500), frame: window))
+        assertTrue(isResizeGrab(CGPoint(x: 700, y: 1035), frame: window))
+        assertTrue(isResizeGrab(CGPoint(x: 1460, y: 1033), frame: window)) // Corner
+        assertFalse(isResizeGrab(CGPoint(x: 700, y: 190), frame: window)) // Title bar: a move
+        assertFalse(isResizeGrab(CGPoint(x: 700, y: 500), frame: window))
+        assertFalse(isResizeGrab(CGPoint(x: 1480, y: 500), frame: window)) // Another tile
+    }
+
+    @Test func liveResizeOutlastsLateStepsOfTheApp() {
+        let t0 = ContinuousClock.now
+        func isSettled(changed: Int, pending: Bool = false, now: Int) -> Bool {
+            LiveResizePolicy.isSettled(releasedAt: t0, changedAt: t0 + .milliseconds(changed), isFramePending: pending, now: t0 + .milliseconds(now))
+        }
+        assertFalse(isSettled(changed: 0, now: 200))
+        assertTrue(isSettled(changed: 0, now: 300))
+        assertFalse(isSettled(changed: 200, now: 400)) // The app took another step
+        assertFalse(isSettled(changed: 0, pending: true, now: 900))
+        assertTrue(isSettled(changed: 1990, pending: true, now: 2000)) // Never forever
+    }
+
     @Test func dragOnDisplayLeftOfAndAboveMain() {
         let frame = Rect(topLeftX: -1800, topLeftY: -400, width: 1400, height: 960)
         assertTrue(isBorderDragStart(CGPoint(x: -1720, y: -378), frame: frame))
