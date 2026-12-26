@@ -21,6 +21,37 @@ enum BorderVisibility: Equatable {
     var canVerify: Bool { self == .visible || self == .unverified }
 }
 
+/// Only reusable while the same native window is being observed. A layout can catch up to a
+/// user-driven resize after the border has already been verified at the new position.
+struct ConfirmedBorderFrame {
+    let nativeId: CGWindowID
+    let layout: Rect?
+    let rect: Rect
+    private let checkedAt: ContinuousClock.Instant
+
+    init(_ nativeId: CGWindowID, layout: Rect?, rect: Rect, now: ContinuousClock.Instant = .now) {
+        self.nativeId = nativeId
+        self.layout = layout
+        self.rect = rect
+        checkedAt = now
+    }
+
+    func matches(_ id: CGWindowID, layout current: Rect?) -> Bool {
+        nativeId == id && (current == layout || current == rect)
+    }
+
+    /// An alpha change need not emit an order or frame notification. Recheck on the next refresh,
+    /// coalescing bursts of events without scheduling any work while idle.
+    func nextVisibilityCheck(now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant {
+        max(now, checkedAt + .milliseconds(16))
+    }
+
+    static func matchesObservation(_ rect: Rect, live: Rect?) -> Bool {
+        guard let live else { return false }
+        return RequestedFrame(topLeft: rect.topLeftCorner, size: rect.size).matches(live)
+    }
+}
+
 /// A focus reply can identify the next tile before the closed tile has been removed from the tree.
 /// Hold only that workspace's tiled border until layout runs. A cancelled layout mustn't strand it.
 @MainActor struct PendingTileRemoval {
@@ -91,7 +122,9 @@ final class FocusedWindowBorder {
     private var settledDuringDrag = false
     private var lastDragActivityAt: ContinuousClock.Instant = .now
     private var dragSettleJob: Task<Void, Never>? = nil
-    private var confirmed: (layout: Rect?, rect: Rect)?
+    private var confirmed: ConfirmedBorderFrame?
+    private var checkingOverview = false
+    private var awaitingOrderIn: CGWindowID?
     /// Single source of truth for zero-IPC popup gesture sizing on mouse-down; invalidated on resize/hide.
     private var confirmedSizeCache: (windowId: OpaqueWindowId, size: CGSize)? = nil
     /// The focused window may have been raised since the border was ordered, leaving the border behind other windows.
@@ -183,6 +216,7 @@ final class FocusedWindowBorder {
         else { return nil }
         let resize = FloatingResizeRequest(frame, previous: commandResize)
         commandResize = resize
+        movingRect = nil
         target.borderVisibility.invalidate()
         confirmedSizeCache = nil
         withdraw(keepOrdered: true, fadeBackIn: true)
@@ -283,7 +317,7 @@ final class FocusedWindowBorder {
             scheduleDragSettleIfEligible(for: draggedTarget)
             return
         }
-        guard let target, let frame = targetRect ?? target.fastBorderRect ?? target.borderLayoutRect else { return }
+        guard let target, let frame = targetRect ?? liveRect(of: target) ?? target.borderLayoutRect else { return }
         guard isBorderDragStart(gesture.startPoint, frame: frame, gestureWindowDrag: resolvedGestureDrag) else { return }
         dragged(target)
     }
@@ -441,7 +475,7 @@ final class FocusedWindowBorder {
     }
 
     func hideUnlessOwned(by pid: pid_t) {
-        if let target, target.app.pid != pid { hide() }
+        if let owner = target ?? draggedTarget, owner.app.pid != pid { hide(ifTarget: owner) }
     }
 
     /// A pop-up can be dismissed either before or after the incoming app gets its border.
@@ -560,6 +594,13 @@ final class FocusedWindowBorder {
                     goneWindowId = nil
                     if id == observedIds.first { pendingTileRemoval = nil }
                     if TrayMenuModel.shared.isEnabled { scheduleCancellableCompleteRefreshSession(.ax("window shown again")) }
+                }
+                // The first read can beat the app's order-in. Wake that check without cutting short
+                // a resize debounce or the wait for a closed tile to be removed from layout.
+                if id == awaitingOrderIn, let target, target.cornerRestore == nil,
+                   target.macApp.nativeWindowId(of: target.windowId) == id
+                {
+                    verify(target, nativeId: id, immediately: true)
                 }
                 if observedIds.contains(id), lastState == nil { updateFocusedWindowBorder() }
             case .frameChanged(let id):
@@ -690,7 +731,14 @@ final class FocusedWindowBorder {
 
     func restored(_ window: MacWindow, rect: Rect) {
         guard target === window, let (current, id) = focusedBorderTarget(config.focusedBorder), current === window else { return }
-        confirmed = (window.borderLayoutRect, rect)
+        // A restore batch can have sampled this window before a subsequent move or resize.
+        if let live = WindowOrderObserver.shared.currentRect(of: id), !ConfirmedBorderFrame.matchesObservation(rect, live: live) {
+            window.borderVisibility.invalidate()
+            withdraw(keepOrdered: true)
+            verify(window, nativeId: id, immediately: true)
+            return
+        }
+        confirmed = ConfirmedBorderFrame(id, layout: window.borderLayoutRect, rect: rect)
         confirmedSizeCache = (window.windowId, rect.size)
         show(around: rect, belowNativeWindowId: id, floating: window.isFloating)
         orderInvalidated = false
@@ -718,8 +766,12 @@ final class FocusedWindowBorder {
     }
 
     fileprivate func update(_ window: MacWindow, nativeId: CGWindowID, afterDrag: Bool = false) {
-        let changed = target !== window
+        let changed = target !== window || confirmed.map { $0.nativeId != nativeId } == true
         if changed {
+            // A replacement tab is already observed and verified in place. Every other change of
+            // target loses continuity: a background window can have closed, moved or been parked.
+            let tabRect = tabReplacement == nativeId && target?.app.pid == window.app.pid ? targetRect : nil
+            if lastState == nil, isWindowOrdered, borderView.isFadingOutAnotherWindow(than: nativeId) { orderOutWindow() }
             cancelDisappearanceCheck()
             movingRect = nil
             reorderJob?.cancel()
@@ -727,7 +779,8 @@ final class FocusedWindowBorder {
             target = window
             focusChangedAt = afterDrag ? nil : .now
             commandResize = nil
-            confirmed = nil
+            confirmed = tabRect.map { ConfirmedBorderFrame(nativeId, layout: window.borderLayoutRect, rect: $0) }
+            if tabRect != nil { window.borderVisibility = .visible }
         } else if windowGoneJob != nil || tabReplacement != nil {
             return // The old window can still be AX-focused while it is already ordered out.
         }
@@ -750,29 +803,26 @@ final class FocusedWindowBorder {
         // slot could be on the other side of the screen while the app still shows the window under the pointer.
         if let snap = pendingTiledSnap, snap.windowId == window.windowId, lastState?.belowNativeWindowId == nativeId,
            ContinuousClock.now < snap.confirmUntil, reorderJob != nil { return }
-        if confirmed?.layout != layout { confirmed = nil }
-        // The first update can also come *after* layout, or a background tile may have closed.
-        // Never paint a predicted new slot while AX is still changing the survivor's frame.
-        let unconfirmedTile = confirmed == nil && window.borderVisibility == .visible && !window.isFloating &&
-            window.macApp.hasUnconfirmedFrame(window.windowId)
-        if unconfirmedTile { window.borderVisibility.invalidate() }
-        let rect = confirmed?.rect ?? window.fastBorderRect
-        let needsSample = window.borderVisibility != .visible || rect == nil
-        let previous = lastState
-        if !needsSample, let rect {
-            // No IPC to obtain geometry when switching visible tiles or resizing. Recheck an invalidated order before
-            // using it again: e.g. AXMainWindowChanged may arrive before AXUIElementDestroyed.
-            if changed || !orderInvalidated { show(around: rect, belowNativeWindowId: nativeId, floating: window.isFloating) }
-        } else if changed || window.borderVisibility != .visible {
+        if let confirmed, !confirmed.matches(nativeId, layout: layout) ||
+            !window.macApp.canConfirmBorder(window.windowId, rect: confirmed.rect, sampledAt: .now)
+        {
+            self.confirmed = nil
+        }
+        let lostConfirmation = confirmed == nil && window.borderVisibility == .visible
+        if lostConfirmation { window.borderVisibility.invalidate() }
+        let needsSample = window.borderVisibility != .visible || confirmed == nil
+        if !needsSample, let confirmed {
+            // AXMainWindowChanged can arrive before AXUIElementDestroyed.
+            if changed || !orderInvalidated { show(around: confirmed.rect, belowNativeWindowId: nativeId, floating: window.isFloating) }
+        } else {
             withdraw(keepOrdered: true)
         }
         // Activation, unhide and AX focus events often land together. Don't cancel an in-flight first sample for
         // the same window: its first successful presentation always orders the border anyway.
-        if changed || unconfirmedTile || (orderInvalidated && lastState != nil) || (reorderJob == nil && (needsSample || orderInvalidated)) {
+        if changed || lostConfirmation || (orderInvalidated && lastState != nil) || (reorderJob == nil && (needsSample || orderInvalidated)) {
             verify(window, nativeId: nativeId, immediately: needsSample || orderInvalidated, afterDrag: afterDrag)
-        } else if reorderJob == nil, previous?.frame != lastState?.frame {
-            // A resize alone doesn't raise the window. Check for e.g. a clamped size once, without reordering it.
-            verify(window, nativeId: nativeId, immediately: false, resizeOnly: true)
+        } else if reorderJob == nil, let confirmed {
+            verify(window, nativeId: nativeId, immediately: true, reorder: false, notBefore: confirmed.nextVisibilityCheck())
         }
         orderInvalidated = false
     }
@@ -780,6 +830,7 @@ final class FocusedWindowBorder {
     private func show(around rect: Rect, belowNativeWindowId: UInt32, floating: Bool, reorder: Bool = false) {
         guard let target else { return }
         movingRect = nil
+        awaitingOrderIn = nil
         let cfg = config.focusedBorder
         let color = floating ? cfg.floatingColor ?? cfg.color : cfg.color
         let width = CGFloat(cfg.width)
@@ -896,7 +947,7 @@ final class FocusedWindowBorder {
         settledDuringDrag = true
         dragMotion.record(snapshot.rect)
         target = window
-        confirmed = (window.borderLayoutRect, snapshot.rect)
+        confirmed = ConfirmedBorderFrame(nativeId, layout: window.borderLayoutRect, rect: snapshot.rect)
         confirmedSizeCache = (window.windowId, snapshot.rect.size)
         window.borderVisibility = .visible
         show(around: snapshot.rect, belowNativeWindowId: nativeId, floating: window.isFloating, reorder: true)
@@ -908,11 +959,12 @@ final class FocusedWindowBorder {
         _ window: MacWindow,
         nativeId: CGWindowID,
         immediately: Bool,
-        resizeOnly: Bool = false,
+        reorder: Bool = true,
         afterDrag: Bool = false,
         notBefore start: ContinuousClock.Instant = .now,
     ) {
         reorderJob?.cancel()
+        awaitingOrderIn = nil
         let isAfterDrag = afterDrag || draggedTarget === window
         reorderJob = Task.startUnstructured { @MainActor in
             defer { if !Task.isCancelled { self.reorderJob = nil } }
@@ -920,17 +972,17 @@ final class FocusedWindowBorder {
                 try? await Task.sleep(until: start, tolerance: .milliseconds(1), clock: .continuous)
                 if Task.isCancelled { return }
             }
-            let times = resizeOnly ? [Duration.milliseconds(100)] : borderCheckTimes(immediately: immediately, floating: window.isFloating)
+            let times = reorder ? borderCheckTimes(immediately: immediately, floating: window.isFloating) : [.zero]
             var result = BorderCheck.complete
             for delay in times {
                 // Don't replay missed deadlines if a WindowServer read took longer than a frame.
                 if !shouldCheckBorder(at: delay, elapsed: start.duration(to: .now), hasBorder: self.lastState != nil) { continue }
                 if delay != .zero { try? await Task.sleep(until: start + delay, clock: .continuous) }
                 if Task.isCancelled { return }
-                result = await self.check(window, nativeId: nativeId, reorder: !resizeOnly, afterDrag: isAfterDrag)
+                result = await self.check(window, nativeId: nativeId, reorder: reorder, afterDrag: isAfterDrag)
                 if Task.isCancelled { return }
                 if delay == .zero, result == .settling, self.lastState == nil {
-                    result = await self.settlePendingFrame(window, nativeId: nativeId, reorder: !resizeOnly, afterDrag: isAfterDrag)
+                    result = await self.settlePendingFrame(window, nativeId: nativeId, reorder: reorder, afterDrag: isAfterDrag)
                     if Task.isCancelled { return }
                 }
             }
@@ -951,7 +1003,7 @@ final class FocusedWindowBorder {
                         try? await Task.sleep(for: .milliseconds(100))
                 }
                 if Task.isCancelled { return }
-                result = await self.check(window, nativeId: nativeId, reorder: !resizeOnly)
+                result = await self.check(window, nativeId: nativeId, reorder: reorder)
             }
         }
     }
@@ -1020,7 +1072,8 @@ final class FocusedWindowBorder {
         let sampledAt = ContinuousClock.now
         // The pre-drag layout is known to be stale for floating windows. For snapped tiles, `layout` is the new slot.
         let expected: Rect? = commandResize?.pendingFrame ?? targetRect ?? (afterDrag && window.isFloating ? nil : layout)
-        let snapshots = await fetchWindowSnapshots([nativeId], expected: expected)
+        let generation = moveWakeGeneration
+        let snapshots = await fetchWindowSnapshots([nativeId], expected: checkingOverview ? nil : expected)
         guard !Task.isCancelled, target === window else { return .complete }
         guard let (current, id) = focusedBorderTarget(config.focusedBorder), current === window, id == nativeId else {
             if let focused = eligibleBorderTarget(config.focusedBorder)?.0, isBeingDragged(focused) {
@@ -1030,12 +1083,15 @@ final class FocusedWindowBorder {
             }
             return .complete
         }
+        checkingOverview = snapshots == nil
         guard let snapshots else {
+            window.borderVisibility.invalidate()
             withdraw(keepOrdered: false)
             return .overview
         }
         guard lastState?.frame == frame else { return .settling }
         guard let snapshot = snapshots[nativeId], snapshot.placement(for: window.app.pid, on: globalUnsortedMonitorInfos.map(\.visibleRect)) == .visible else {
+            awaitingOrderIn = nativeId
             window.borderVisibility.invalidate()
             withdraw(keepOrdered: false)
             return .complete
@@ -1045,6 +1101,12 @@ final class FocusedWindowBorder {
             return .complete
         }
         if let commandResize, !commandResize.canConfirm(snapshot.rect) { return .settling }
+        // If a frame notification arrived during the read, the reply can already be out of date.
+        if generation != moveWakeGeneration,
+           !ConfirmedBorderFrame.matchesObservation(snapshot.rect, live: WindowOrderObserver.shared.currentRect(of: nativeId))
+        {
+            return .settling
+        }
         // The layout running alongside a drop can have learned this exact frame while the read was in flight.
         let latest = window.borderLayoutRect
         guard (latest == layout || latest == snapshot.rect),
@@ -1061,7 +1123,7 @@ final class FocusedWindowBorder {
             }
             pendingTiledSnap = nil
         }
-        confirmed = (latest, snapshot.rect)
+        confirmed = ConfirmedBorderFrame(nativeId, layout: latest, rect: snapshot.rect)
         confirmedSizeCache = (window.windowId, snapshot.rect.size)
         window.borderVisibility = .visible
         show(around: snapshot.rect, belowNativeWindowId: nativeId, floating: window.isFloating, reorder: reorder)
@@ -1211,22 +1273,6 @@ enum SettlingCheckSchedule {
     }
 }
 
-private extension MacWindow {
-    /// Use a confirmed frame or a reliable layout prediction. A clamped tile or floating window
-    /// moved by the user needs a sample, not a blocking AX read.
-    @MainActor var fastBorderRect: Rect? {
-        let known = isFloating ? (macApp.hasPendingFrameChange(windowId) ? lastObservedFloatingRect : nil) : macApp.settledRect(windowId)
-        if let known {
-            guard known.width > 1, known.height > 1, globalUnsortedMonitorInfos.contains(where: { known.isVisible(on: $0.visibleRect) }) else { return nil }
-            return known
-        }
-        if isFloating { return nil }
-        guard let slot = borderLayoutRect, slot.width > 1, slot.height > 1,
-              learnedMinimumSize.width <= slot.width + 2, learnedMinimumSize.height <= slot.height + 2 else { return nil }
-        return slot
-    }
-}
-
 /// Mac apps often combine a toolbar and title bar. Leave content selection and dragging files alone.
 /// When macOS's `NSWindowShouldDragOnGesture` (`Cmd+Ctrl+Drag`) is active, dragging anywhere inside the
 /// window moves it.
@@ -1326,6 +1372,10 @@ final class BorderView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {}
+
+    func isFadingOutAnotherWindow(than id: CGWindowID) -> Bool {
+        owner != nil && owner != id && stroke.opacity == 0 && stroke.animation(forKey: "opacity") != nil
+    }
 
     /// A moving window would leave a fading outline behind. Keep ownership so the same window still fades
     /// in at its destination, including when the user resumes a move partway through that fade.

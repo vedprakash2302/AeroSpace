@@ -19,6 +19,41 @@ struct BorderVisibilityTest {
     private let main = Rect(topLeftX: 0, topLeftY: 38, width: 1728, height: 1079)
     private let other = Rect(topLeftX: -1920, topLeftY: -400, width: 1920, height: 1080)
 
+    @Test func frameConfirmationBelongsToTheObservedWindowAndLayout() {
+        let resized = Rect(topLeftX: 28, topLeftY: 49, width: 820, height: 760)
+        let sample = ConfirmedBorderFrame(10, layout: main, rect: resized)
+        #expect(sample.matches(10, layout: main)) // An app can clamp its size.
+        #expect(sample.matches(10, layout: resized)) // Layout caught up after a drag.
+        #expect(!sample.matches(11, layout: main)) // Another native window of the same app.
+        #expect(!sample.matches(10, layout: other)) // The workspace moved displays.
+        #expect(!sample.matches(10, layout: nil)) // A tile became floating.
+        let floating = ConfirmedBorderFrame(10, layout: nil, rect: resized)
+        #expect(floating.matches(10, layout: nil))
+        #expect(!floating.matches(10, layout: main))
+    }
+
+    @Test func interruptedReadCannotConfirmAnEarlierMoveOrResize() {
+        var current = main
+        current.topLeftX += 0.5
+        #expect(ConfirmedBorderFrame.matchesObservation(main, live: current)) // AX rounding
+        current.topLeftX += 1
+        #expect(!ConfirmedBorderFrame.matchesObservation(main, live: current))
+        current = main
+        current.width -= 1
+        #expect(!ConfirmedBorderFrame.matchesObservation(main, live: current))
+        #expect(!ConfirmedBorderFrame.matchesObservation(main, live: nil))
+    }
+
+    @Test func repeatedRefreshesShareTheSameVisibilityDeadline() {
+        let start = ContinuousClock.now
+        let sample = ConfirmedBorderFrame(10, layout: main, rect: main, now: start)
+        let deadline = sample.nextVisibilityCheck(now: start)
+        #expect(deadline == start + .milliseconds(16))
+        #expect(sample.nextVisibilityCheck(now: start + .milliseconds(12)) == deadline)
+        let later = start + .seconds(5)
+        #expect(sample.nextVisibilityCheck(now: later) == later)
+    }
+
     @Test func parkedWindowsAreReportedOnScreenEvenWithOnlyASliverShowing() {
         for x: CGFloat in [1727, -1671] {
             let parked = Rect(topLeftX: x, topLeftY: 1085, width: 1672, height: 1039)
