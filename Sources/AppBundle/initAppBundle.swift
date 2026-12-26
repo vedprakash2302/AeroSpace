@@ -17,7 +17,7 @@ import Foundation
         initServerArgs()
         // Apps that AeroSpace launches, e.g. with focus-app, get its environment. Started from an Electron app's terminal,
         // it would make Electron apps run as plain Node.js, which quits at once
-        unsetenv("ELECTRON_RUN_AS_NODE")
+        unsafe unsetenv("ELECTRON_RUN_AS_NODE")
         eventLog("Started \(aeroSpaceAppName) \(aeroSpaceAppVersion)")
         await waitForAccessibilityPermission_nonCancellable()
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), axMessagingTimeoutSeconds)
