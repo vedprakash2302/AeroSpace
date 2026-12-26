@@ -103,52 +103,48 @@ struct FocusedBorderChangesTest {
         ))
     }
 
-    @Test func edgeResizeCanSettleEvenWhenTheFirstMovementWasLate() {
-        for floating in [true, false] {
-            for quickStart in [true, false] {
-                #expect(DragSettlePolicy.shouldSettleWhileButtonHeld(
-                    isFloating: floating,
-                    isEdgeResize: true,
-                    isLikelyThreeFingerDrag: quickStart,
-                    isThreeFingerDragEnabled: true,
-                ))
-            }
-            #expect(!DragSettlePolicy.shouldSettleWhileButtonHeld(
-                isFloating: floating,
-                isEdgeResize: true,
-                isLikelyThreeFingerDrag: true,
-                isThreeFingerDragEnabled: false,
-            ))
-        }
-        #expect(DragSettlePolicy.quietInterval(isEdgeResize: true) < .milliseconds(60))
+    @Test func actualMotionOverridesEdgeHitAndDuplicateReportsDoNotProlongADrag() {
+        let start = Rect(topLeftX: 50, topLeftY: 60, width: 600, height: 500)
+        let moved = Rect(topLeftX: 120, topLeftY: 90, width: 600, height: 500)
+        var motion = BorderDragMotion(initialRect: start, grabbedEdge: true)
+        #expect(motion.isResize)
+        assertFalse(motion.record(start))
+        assertTrue(motion.record(moved))
+        #expect(!motion.isResize)
+        #expect(motion.quietInterval <= .milliseconds(20))
+        assertFalse(motion.record(moved))
     }
 
-    @Test func onlyFloatingThreeFingerMovesSettleBeforeMouseUp() {
-        assertTrue(DragSettlePolicy.shouldSettleWhileButtonHeld(
-            isFloating: true,
-            isLikelyThreeFingerDrag: true,
-            isThreeFingerDragEnabled: true,
-        ))
-        // Never restore border mid-drag on a tiled title-bar move before snap layout runs.
-        assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
-            isFloating: false,
-            isEdgeResize: false,
-            isLikelyThreeFingerDrag: true,
-            isThreeFingerDragEnabled: true,
-        ))
-        // Never restore mid-drag while the user physically holds a mouse button.
-        assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
-            isFloating: true,
-            isEdgeResize: false,
-            isLikelyThreeFingerDrag: false,
-            isThreeFingerDragEnabled: true,
-        ))
-        assertFalse(DragSettlePolicy.shouldSettleWhileButtonHeld(
-            isFloating: true,
-            isEdgeResize: false,
-            isLikelyThreeFingerDrag: true,
-            isThreeFingerDragEnabled: false,
-        ))
+    @Test func resizeKeepsItsTimingEvenWhenPositionAndSizeChangeSeparately() {
+        let start = Rect(topLeftX: 50, topLeftY: 60, width: 600, height: 500)
+        var motion = BorderDragMotion(initialRect: start)
+        #expect(!motion.isResize)
+        motion.record(Rect(topLeftX: 50, topLeftY: 60, width: 590, height: 500))
+        #expect(motion.isResize)
+        motion.record(Rect(topLeftX: 60, topLeftY: 60, width: 590, height: 500))
+        #expect(motion.isResize)
+        #expect(motion.quietInterval == .milliseconds(45))
+    }
+
+    @Test func movesHideImmediatelyEvenWhenResumingDuringFadeIn() throws {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let view = BorderView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        view.reveal(for: 7)
+        for _ in 0 ..< 2 {
+            view.hideForDrag(isEdgeResize: false)
+            #expect(view.stroke.animation(forKey: "opacity") == nil)
+            #expect(view.stroke.opacity == 0)
+            view.reveal(for: 7)
+            let fade = try #require(view.stroke.animation(forKey: "opacity") as? CABasicAnimation)
+            #expect(fade.fromValue as? Float == 0)
+            #expect(fade.toValue as? Float == 1)
+        }
+        view.hideForDrag(isEdgeResize: false)
+        view.reveal(for: 8)
+        #expect(view.stroke.animation(forKey: "opacity") == nil)
+        #expect(view.stroke.opacity == 1)
     }
 
     @Test func resizeFadeSurvivesOrderChecksAndNeverChangesStrokeWidth() throws {
@@ -159,7 +155,7 @@ struct FocusedBorderChangesTest {
         view.setStyle(color: NSColor.systemPink.cgColor, width: 3, radius: 16)
         view.reveal(for: 7)
         #expect(view.stroke.animation(forKey: "opacity") == nil)
-        view.fadeOutForDrag()
+        view.hideForDrag(isEdgeResize: true)
         let fadeOut = try #require(view.stroke.animation(forKey: "opacity") as? CABasicAnimation)
         #expect(fadeOut.toValue as? Float == 0)
         #expect(view.stroke.opacity == 0)
@@ -174,7 +170,7 @@ struct FocusedBorderChangesTest {
         view.reveal(for: 8)
         #expect(view.stroke.animation(forKey: "opacity") == nil)
         #expect(view.stroke.opacity == 1)
-        view.fadeOutForDrag()
+        view.hideForDrag(isEdgeResize: true)
         view.clear()
         #expect(view.stroke.animation(forKey: "opacity") == nil)
         #expect(view.stroke.opacity == 0)

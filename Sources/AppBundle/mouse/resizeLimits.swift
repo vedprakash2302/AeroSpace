@@ -164,8 +164,6 @@ struct MouseDragGesture: Sendable, Equatable {
     let startPoint: CGPoint
     /// `Cmd+Ctrl` held while starting the drag (for macOS's `NSWindowShouldDragOnGesture`).
     let hasWindowDragModifiers: Bool
-    /// macOS's Three-Finger Drag emits `.leftMouseDown` and `.leftMouseDragged` back-to-back (~8–20 µs apart).
-    let isLikelyThreeFingerDrag: Bool
 }
 
 private struct MouseDragState: Sendable {
@@ -175,12 +173,11 @@ private struct MouseDragState: Sendable {
     var pressGeneration: UInt64 = 0
     var buttonState = TapMouseButtonState()
     var mouseDown: CGPoint? = nil
-    var mouseDownTimestampNs: UInt64 = 0
     var mouseDownFlags: CGEventFlags = []
     var sentDragStart = false
     var activeDragGeneration: UInt64? = nil
     var lastDragAt: ContinuousClock.Instant? = nil
-    /// Armed only after a floating three-finger drag settled quietly, so the first resumed drag re-hides immediately.
+    /// Armed after a quiet drag, so the first resumed movement re-hides the border immediately.
     var notifyMainOnNextDrag = false
     var clamp: CursorClamp? = nil
     /// The tile whose edge the mouse went down on
@@ -220,7 +217,6 @@ private func resizeLimitTapCallback(_: CGEventTapProxy, type: CGEventType, event
     switch type {
         case .leftMouseDown:
             let location = event.location
-            let timestamp = event.timestamp
             let flags = event.flags
             let now = ContinuousClock.now
             let (tiles, knownWindows) = mouseDragState.withLock { ($0.tiles, $0.knownWindows) }
@@ -229,7 +225,6 @@ private func resizeLimitTapCallback(_: CGEventTapProxy, type: CGEventType, event
                 $0.pressGeneration &+= 1
                 $0.buttonState = TapMouseButtonState(isDown: true, changedAt: now)
                 $0.mouseDown = location
-                $0.mouseDownTimestampNs = timestamp
                 $0.mouseDownFlags = flags
                 $0.sentDragStart = false
                 $0.activeDragGeneration = nil
@@ -239,7 +234,6 @@ private func resizeLimitTapCallback(_: CGEventTapProxy, type: CGEventType, event
                 $0.grabbedWindow = grab?.windowNumber
             }
         case .leftMouseDragged:
-            let timestamp = event.timestamp
             let flags = event.flags
             let now = ContinuousClock.now
             let (clamp, startedGesture, resumedGeneration): (CursorClamp?, MouseDragGesture?, UInt64?) = mouseDragState.withLock { state in
@@ -247,13 +241,11 @@ private func resizeLimitTapCallback(_: CGEventTapProxy, type: CGEventType, event
                 if !state.sentDragStart, let start = state.mouseDown {
                     state.sentDragStart = true
                     state.activeDragGeneration = state.pressGeneration
-                    let deltaNs = timestamp >= state.mouseDownTimestampNs ? timestamp - state.mouseDownTimestampNs : 0
                     let combinedFlags = state.mouseDownFlags.union(flags)
                     let gesture = MouseDragGesture(
                         generation: state.pressGeneration,
                         startPoint: start,
                         hasWindowDragModifiers: combinedFlags.contains([.maskCommand, .maskControl]),
-                        isLikelyThreeFingerDrag: deltaNs <= DragSettlePolicy.maxThreeFingerFirstDragDeltaNs,
                     )
                     return (state.clamp, gesture, nil)
                 }
@@ -284,7 +276,6 @@ private func resizeLimitTapCallback(_: CGEventTapProxy, type: CGEventType, event
                 state.pressGeneration &+= 1
                 state.buttonState = TapMouseButtonState(isDown: false, changedAt: now)
                 state.mouseDown = nil
-                state.mouseDownTimestampNs = 0
                 state.mouseDownFlags = []
                 state.clamp = nil
                 state.grabbedWindow = nil
